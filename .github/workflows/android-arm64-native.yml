@@ -3,6 +3,10 @@ name: Android arm64 native
 on:
   workflow_call:
   workflow_dispatch:
+  push:
+    branches:
+      - "feat/android-arm64-*"
+      - "android/**"
 
 permissions:
   contents: read
