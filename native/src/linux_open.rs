@@ -3,7 +3,9 @@ use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::sync::OnceLock;
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat, openat, openat2};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, openat};
+#[cfg(not(target_os = "android"))]
+use rustix::fs::{ResolveFlags, openat2};
 
 use crate::unix::{borrowed, os_error};
 use crate::{NativeResult, native_error};
@@ -15,19 +17,32 @@ pub(crate) fn openat2_available() -> bool {
         if std::env::var_os("FS_SAFE_TEST_NO_OPENAT2").is_some_and(|value| value == "1") {
             return false;
         }
-        // Probe a harmless directory lookup, not an application pathname:
-        // EPERM on an actual operation must never select a fallback.
-        let probe = openat2(
-            rustix::fs::CWD,
-            ".",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-        );
-        !matches!(
-            probe,
-            Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM)
-        )
+        // Android: the application seccomp policy TRAPS openat2(RESOLVE_BENEATH)
+        // and delivers SIGSYS, whose default disposition terminates the process.
+        // The trap is not observable as an errno, so it cannot be probed for and
+        // cannot be caught afterwards - the capability check below would kill the
+        // process instead of reporting "unavailable". Never call openat2 here on
+        // Android: take the open_fallback path unconditionally.
+        #[cfg(target_os = "android")]
+        {
+            false
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            // Probe a harmless directory lookup, not an application pathname:
+            // EPERM on an actual operation must never select a fallback.
+            let probe = openat2(
+                rustix::fs::CWD,
+                ".",
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+            );
+            !matches!(
+                probe,
+                Err(rustix::io::Errno::NOSYS | rustix::io::Errno::PERM)
+            )
+        }
     })
 }
 
