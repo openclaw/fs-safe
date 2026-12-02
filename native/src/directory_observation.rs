@@ -25,7 +25,7 @@ mod platform {
     use super::{ExactDirectoryFdObservation, ExactDirectoryObservation};
     use crate::{NativeResult, native_error, unix::{borrowed, os_error}};
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn observation_open_flags() -> OFlags {
         OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
     }
@@ -38,7 +38,7 @@ mod platform {
             | OFlags::CLOEXEC
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     pub(super) fn canonical_path(fd: i32, link_count: u64) -> NativeResult<String> {
         // procfs appends " (deleted)" to an unlinked handle, but that suffix
         // is also a valid live basename. The retained handle's link count is
@@ -145,7 +145,7 @@ mod platform {
         if real_path != expected_path {
             return Err(native_error("path-mismatch", "observed directory name changed"));
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if real_path.ends_with(" (deleted)") {
             // An attacker could rename a literal-suffix directory before
             // unlinking it; disambiguate procfs text after the final read.
@@ -188,7 +188,7 @@ mod platform {
             && named.st_dev as u64 == dev && named.st_ino as u64 == ino
             && retained.st_dev as u64 == dev && retained.st_ino as u64 == ino;
         if !matches || canonical_path(fd, retained.st_nlink as u64)? != path { return Ok(false); }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if path.ends_with(" (deleted)") {
             let after = rustix::fs::fstat(borrowed(fd))
                 .map_err(|error| os_error(error, "confirm staged directory link count"))?;
@@ -207,7 +207,7 @@ mod platform {
             return Err(native_error("ENOTDIR", "observed path is not a directory"));
         }
         let real_path = canonical_path(directory.as_raw_fd(), stat.st_nlink as u64)?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if real_path.ends_with(" (deleted)") {
             // The suffix alone is ambiguous. Recheck the same retained handle
             // after reading procfs so an unlink racing the first fstat cannot

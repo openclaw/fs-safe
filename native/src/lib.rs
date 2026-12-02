@@ -5,7 +5,7 @@
 #[cfg(not(target_os = "freebsd"))]
 include!("bindings.rs");
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd", target_os = "android"))]
 mod pipe;
 #[cfg(target_os = "freebsd")]
 pub use pipe::{NativePipe, create_pipe};

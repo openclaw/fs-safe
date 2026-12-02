@@ -17,7 +17,7 @@ pub(crate) fn open(parent_fd: i32, name: &str) -> NativeResult<i32> {
     if !FileType::from_raw_mode(before.st_mode).is_symlink() || before.st_nlink != 1 {
         return Err(native_error("EINVAL", "stage must be a singly linked symlink"));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     #[cfg(target_os = "macos")]
     let flags = OFlags::from_bits_retain(libc::O_EVTONLY as u32)
@@ -52,7 +52,7 @@ fn target(parent_fd: i32, name: &str, link_fd: i32) -> NativeResult<String> {
     if !matches(parent_fd, name, link_fd)? {
         return Err(native_error("EINVAL", "staged symlink identity changed"));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let result = rustix::fs::readlinkat(borrowed(link_fd), "", Vec::new());
     #[cfg(target_os = "macos")]
     let result = rustix::fs::readlinkat(borrowed(parent_fd), name, Vec::new());

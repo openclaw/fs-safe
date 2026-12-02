@@ -21,7 +21,7 @@ mod platform {
             if !path.starts_with('/') || path.as_bytes().contains(&0) {
                 return Err(native_error("EINVAL", "root verification requires an absolute path"));
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let access = OFlags::PATH;
             #[cfg(target_os = "macos")]
             let access = OFlags::from_bits_retain(0x40000000); // Darwin O_SEARCH.
@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(result.fallback_fd, None);
     }
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86_64"))]
     #[test]
     fn retained_root_open_preserves_the_openat_syscall_contract() {
         const TEST: &str = "root_verification::tests::retained_root_open_preserves_the_openat_syscall_contract";

@@ -30,7 +30,7 @@ enum CloneMode {
     Always,
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 #[path = "file_copy_btrfs_tests.rs"]
 mod btrfs_tests;
 
@@ -199,7 +199,7 @@ impl FileCopyTask {
 
     fn copy_contents(&self, source: &OwnedFd, target: &OwnedFd) -> NativeResult<&'static str> {
         let mut offset = 0_u64;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.clone_mode == CloneMode::Auto {
             offset = match copy_file_ranges(
                 source.as_raw_fd(),
@@ -252,13 +252,13 @@ fn unsupported(code: &str) -> bool {
     matches!(code, "ENOTSUP" | "ENOSYS" | "EXDEV" | "EINVAL")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) enum RangeCopyOutcome {
     Complete(u64),
     Unsupported { offset: u64, error: crate::NativeError },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn copy_file_ranges(
     source_fd: i32,
     target_fd: i32,
@@ -386,7 +386,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
     use crate::test_support::{isolated_admission_test, temp_path};
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     use crate::test_support::deny_ficlone_with_eperm;
 
     struct Fixture {
@@ -656,7 +656,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn seccomp_denied_ficlone_retries_ordinary_copy_only_in_auto_mode() {
         isolated_admission_test(
             "file_copy::tests::seccomp_denied_ficlone_retries_ordinary_copy_only_in_auto_mode",
@@ -696,7 +696,7 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn assert_ficlone_recovery(errno: i32) {
         crate::test_support::deny_ficlone_with_errno(errno);
         for mode in [CloneMode::Auto, CloneMode::Always] {
@@ -719,7 +719,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn ficlone_eio_recovers_before_publication() {
         isolated_admission_test("file_copy::tests::ficlone_eio_recovers_before_publication", || {
             assert_ficlone_recovery(libc::EIO);
@@ -727,7 +727,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn ficlone_eagain_recovers_before_publication() {
         isolated_admission_test("file_copy::tests::ficlone_eagain_recovers_before_publication", || {
             assert_ficlone_recovery(libc::EAGAIN);
@@ -735,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn ficlone_eio_preserves_byte_copy_failure() {
         isolated_admission_test("file_copy::tests::ficlone_eio_preserves_byte_copy_failure", || {
             use crate::test_support::{deny_ficlone_with_errno, deny_syscall_with_errno};
@@ -766,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn filesystem_inspection_failure_is_terminal_before_clone() {
         isolated_admission_test("file_copy::tests::filesystem_inspection_failure_is_terminal_before_clone", || {
             let fixture = Fixture::new();
@@ -779,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn denied_filesystem_inspection_recreates_an_ordinary_copy() {
         isolated_admission_test("file_copy::tests::denied_filesystem_inspection_recreates_an_ordinary_copy", || {
             let fixture = Fixture::new();

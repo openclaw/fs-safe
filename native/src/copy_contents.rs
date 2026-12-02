@@ -2,7 +2,7 @@ use napi::bindgen_prelude::{AbortSignal, AsyncTask};
 use napi_derive::napi;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use crate::copy_linux::copy_contents;
 #[cfg(windows)]
 use crate::copy_windows::copy_contents;

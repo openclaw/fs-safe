@@ -34,7 +34,7 @@ fn last_error(operation: &str) -> crate::NativeError {
 
 fn create() -> NativeResult<NativePipe> {
     let mut fds = [-1; 2];
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
     // SAFETY: pipe2 writes exactly two descriptors into the provided array.
     let result = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) };
     #[cfg(target_os = "macos")]

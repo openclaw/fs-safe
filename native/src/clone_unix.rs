@@ -7,7 +7,7 @@ pub fn probe(parent_fd: i32) -> NativeResult<Option<String>> {
     let parent_fd = nonnegative_fd(parent_fd, "inspect clone filesystem")?;
     let stats = rustix::fs::fstatfs(borrowed(parent_fd))
         .map_err(|error| os_error(error, "inspect clone filesystem"))?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let supported = match stats.f_type as u64 {
         0x9123_683e => Some("btrfs"),
         0x5846_5342 => Some("xfs"),
@@ -130,17 +130,17 @@ fn restore_apfs_directory_timestamps(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct BtrfsVolumeArgs {
     fd: i64,
     name: [u8; 4088],
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const _: () = assert!(std::mem::size_of::<BtrfsVolumeArgs>() == 4096);
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn btrfs_mutation<const OPCODE: rustix::ioctl::Opcode>(
     parent_fd: i32,
     basename: &str,
@@ -172,7 +172,7 @@ fn btrfs_mutation<const OPCODE: rustix::ioctl::Opcode>(
 pub fn create_source(parent_fd: i32, basename: &str) -> NativeResult<()> {
     validate_child_basename(basename)?;
     let _filesystem = require_supported(parent_fd)?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if matches!(_filesystem.as_str(), "xfs" | "zfs") {
             return rustix::fs::mkdirat(
@@ -213,7 +213,7 @@ pub fn clone_tree(
     if !rustix::fs::FileType::from_raw_mode(source.st_mode).is_dir() {
         return Err(native_error("ENOTDIR", "clone source must be a directory"));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if matches!(_filesystem.as_str(), "xfs" | "zfs") {
             return crate::clone_linux::clone_tree(

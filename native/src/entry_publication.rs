@@ -25,7 +25,7 @@ fn filesystem(fd: i32) -> NativeResult<String> {
             _ => return Err(native_error("ENOTSUP", "publication requires local APFS or HFS")),
         }
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let name = match info.f_type as u64 {
         0xef53 => "ext", 0x58465342 => "xfs", 0x9123683e => "btrfs", 0x01021994 => "tmpfs",
         _ => return Err(native_error("ENOTSUP", "publication requires ext, XFS, Btrfs or tmpfs")),
@@ -40,7 +40,7 @@ pub fn is_9p_filesystem(env: Env, parent_fd: i32) -> Result<bool> {
         unix::nonnegative_fd(parent_fd, "inspect publication filesystem")?;
         let _info = rustix::fs::fstatfs(unix::borrowed(parent_fd))
             .map_err(|e| unix::os_error(e, "inspect publication filesystem"))?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         return Ok(_info.f_type as u64 == 0x0102_1997);
         #[cfg(target_os = "macos")]
         return Ok(false);
