@@ -611,7 +611,9 @@ On POSIX, admission uses no-follow and nonblocking open flags, so a FIFO swap
 does not block the helper. Windows retains Node's guarded pathname-open behavior
 because Node has no portable no-follow flag there; metadata is checked before
 and after opening, and unknown Windows identities fail closed after one bounded
-re-inspection without reopening. These helpers remain available with native
+re-inspection without reopening. Compatible Windows cleanup also preserves a
+child whose identity remains unknown; if producer admission and cleanup both
+fail, the existing `AggregateError` retains both failures. These helpers remain available with native
 mode `off`; they do not acquire the native-required retained-directory contract
 of [`stageFileInDirectory`](staged-file.md).
 
