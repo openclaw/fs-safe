@@ -5,7 +5,7 @@ export {
   type CopyRootFileSyncOptions,
   type CopiedRootFileSync,
 } from "./copy-root-file-sync.js";
-export { copyFileHandle, copyFileDescriptorSync, type CopyFileHandleOptions } from "./file-handle-transfer.js";
+export { copyFileHandle, copyFileDescriptorSync, type CopyFileHandleOptions, type CopyFileDescriptorSyncOptions } from "./file-handle-transfer.js";
 export {
   readFileDescriptorBounded,
   readFileDescriptorBoundedSync,
@@ -29,3 +29,4 @@ export {
   type RootFileOpenResult,
 } from "./root-file.js";
 export { createRootFileOpenBatchSync, type RootFileOpenBatchSync } from "./root-file-open-batch-sync.js";
+export type { ZeroRange } from "./zero-ranges.js";
