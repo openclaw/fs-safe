@@ -4,6 +4,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { guardedRm, guardedRmSync } from "../src/guarded-mutation.js";
+import { removePathSync } from "../src/remove-path.js";
 import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
 import { tempFile } from "../src/temp-target.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
@@ -45,6 +46,74 @@ async function fixture() {
 }
 
 describe("Windows junction-safe removal algorithm", () => {
+  it.for(["async", "sync"] as const)("accepts stored directory casing during %s cleanup", async (kind, context) => {
+    const f = await fixture();
+    const directory = path.join(f.base, "tree");
+    const target = path.join(f.base, "TREE");
+    await fs.mkdir(directory);
+    try { await fs.lstat(target); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return context.skip("case-sensitive fixture volume");
+      throw error;
+    }
+    await f.populate(directory);
+    refuseRecursiveRm();
+    vi.stubGlobal("process", new Proxy(process, { get: (target, key) => key === "platform" ? "win32" : Reflect.get(target, key) }));
+    if (kind === "async") await guardedRm({ target, recursive: true });
+    else guardedRmSync({ target, recursive: true });
+    await expect(fs.lstat(directory)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(f.outside, "keep.txt"), "utf8")).toBe("outside sentinel");
+  });
+
+  it("refuses a different child when a junction parent is retargeted during admission", async () => {
+    const f = await fixture();
+    const parent = path.join(f.base, "parent");
+    const replacement = path.join(f.base, "replacement");
+    const alias = path.join(f.base, "parent-link");
+    for (const directory of [parent, replacement]) {
+      await fs.mkdir(path.join(directory, "tree"), { recursive: true });
+      await fs.writeFile(path.join(directory, "tree", "keep"), "sentinel");
+    }
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    await fs.symlink(parent, alias, kind);
+    const canonical = fsSync.realpathSync.native.bind(fsSync.realpathSync);
+    vi.spyOn(fsSync.realpathSync, "native").mockImplementation((input, options) => {
+      if (input === alias) {
+        fsSync.unlinkSync(alias);
+        fsSync.symlinkSync(replacement, alias, kind);
+      }
+      return canonical(input, options);
+    });
+    refuseRecursiveRm();
+    vi.stubGlobal("process", new Proxy(process, { get: (target, key) => key === "platform" ? "win32" : Reflect.get(target, key) }));
+    expect(() => removePathSync(path.join(alias, "tree"), { recursive: true })).toThrow(
+      expect.objectContaining({ code: "path-mismatch" }),
+    );
+    for (const directory of [parent, replacement]) {
+      expect(await fs.readFile(path.join(directory, "tree", "keep"), "utf8")).toBe("sentinel");
+    }
+  });
+
+  it.each(["temp", "temp-exit", "sync"] as const)("cleans beneath a junction-backed parent (%s)", async kind => {
+    const f = await fixture();
+    const parent = path.join(f.base, "parent");
+    const alias = path.join(f.base, "parent-link");
+    await fs.mkdir(parent);
+    await fs.symlink(parent, alias, process.platform === "win32" ? "junction" : "dir");
+    const temp = kind === "sync" ? undefined : await tempFile({ rootDir: alias, prefix: "owned-" });
+    const target = temp?.dir ?? path.join(alias, "tree");
+    if (!temp) await fs.mkdir(target);
+    await f.populate(target);
+    refuseRecursiveRm();
+    vi.stubGlobal("process", new Proxy(process, { get: (target, key) => key === "platform" ? "win32" : Reflect.get(target, key) }));
+    if (kind === "temp") await temp!.cleanup();
+    else if (kind === "temp-exit") __cleanupRegisteredTempPathForTest(target);
+    else removePathSync(target, { recursive: true });
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
+    expect(await fs.readFile(path.join(f.outside, "keep.txt"), "utf8")).toBe("outside sentinel");
+  }, 30_000);
+
   it.each(["async", "sync", "exit", "move-async", "move-exit"] as const)("removes guarded trees and staging links without recursive rm (%s)", async kind => {
     const f = await fixture();
     const target = path.join(f.base, "tree");

@@ -8,6 +8,7 @@ import { FsSafeError } from "./errors.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { assertNoWindowsPathAlias } from "./windows-path-alias.js";
 import { createSuppressedError } from "./suppressed-error.js";
+import { realpathSync } from "./realpath.js";
 
 type RemoveOptions = { recursive?: boolean; force?: boolean; assertBeforeMutation?: () => void };
 function rmOptions(options: RemoveOptions): { recursive?: boolean; force?: boolean } {
@@ -37,7 +38,24 @@ const syncIo: RemovalIo = {
 function* removeWindowsTree(io: RemovalIo, target: string, options: RemoveOptions): Procedure<void> {
   target = directoryEntryPath(target);
   assertNoWindowsPathAlias(target, "filesystem");
-  const guards: AnyAsyncDirectoryGuard[] = [captureDirectoryGuard(path.dirname(target), "native", { bigint: true })];
+  const parent = path.dirname(target);
+  const parentStat = inspectFileIdentitySync(() => fsSync.lstatSync(parent, { bigint: true }));
+  let expected: BigIntStats | undefined;
+  let parentGuard: AnyAsyncDirectoryGuard;
+  if (parentStat.isSymbolicLink()) {
+    // Compatible temp roots may be junctions. Bind their selected child before
+    // resolving the parent; links inside the selected tree remain leaves.
+    try { expected = inspectFileIdentitySync(() => fsSync.lstatSync(target, { bigint: true })); }
+    catch (error) {
+      if (options.force && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") return;
+      throw error;
+    }
+    parentGuard = captureDirectoryGuard(realpathSync.native(parent), "native", { bigint: true });
+    target = path.join(parentGuard.realPath, path.basename(target));
+  } else {
+    parentGuard = captureDirectoryGuard(parent, "native", { bigint: true, initial: parentStat });
+  }
+  const guards: AnyAsyncDirectoryGuard[] = [parentGuard];
   function assertCurrent(): void {
     for (const guard of guards) {
       try { assertDirectoryGuard(guard, "native"); }
@@ -48,10 +66,10 @@ function* removeWindowsTree(io: RemovalIo, target: string, options: RemoveOption
     assertCurrent();
     return inspectFileIdentitySync(() => fsSync.lstatSync(target, { bigint: true }), expected);
   }
-  function* visit(target: string): Procedure<void> {
+  function* visit(target: string, expected?: BigIntStats): Procedure<void> {
     assertNoWindowsPathAlias(target, "filesystem");
     let initial: BigIntStats;
-    try { initial = inspect(target); }
+    try { initial = inspect(target, expected); }
     catch (error) {
       if (options.force && (error as NodeJS.ErrnoException | null)?.code === "ENOENT") return;
       throw error;
@@ -60,8 +78,14 @@ function* removeWindowsTree(io: RemovalIo, target: string, options: RemoveOption
     // dangling links. Never enumerate their targets or rely on Dirent hints.
     if (initial.isDirectory() && !initial.isSymbolicLink()) {
       const guard = captureDirectoryGuard(target, "native", { bigint: true, initial });
-      if (guard.realPath !== path.join(guards[guards.length - 1]!.realPath, path.basename(target))) {
-        throw new FsSafeError("path-mismatch", "cleanup directory resolves through a reparse point");
+      const expectedPath = path.join(guards[guards.length - 1]!.realPath, path.basename(target));
+      if (guard.realPath !== expectedPath) {
+        if (path.win32.relative(expectedPath, guard.realPath) !== "") {
+          throw new FsSafeError("path-mismatch", "cleanup directory resolves through a reparse point");
+        }
+        // Windows preserves stored casing. Case-only aliases must still name
+        // this exact directory, including under case-sensitive parents.
+        inspectFileIdentitySync(() => fsSync.lstatSync(guard.realPath, { bigint: true }), initial);
       }
       guards.push(guard);
       try {
@@ -95,7 +119,7 @@ function* removeWindowsTree(io: RemovalIo, target: string, options: RemoveOption
     }
     assertCurrent();
   }
-  yield* visit(target);
+  yield* visit(target, expected);
 }
 
 export async function removePath(target: string, options: RemoveOptions = {}): Promise<void> {
