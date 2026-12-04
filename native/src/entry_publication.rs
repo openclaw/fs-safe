@@ -53,6 +53,7 @@ fn is_nfs_name(name: &[libc::c_char]) -> bool {
     name.iter().take_while(|c| **c != 0).map(|c| *c as u8).eq(b"nfs".iter().copied())
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[napi(js_name = "isNfsFilesystem")]
 pub fn is_nfs_filesystem(env: Env, parent_fd: i32) -> Result<bool> {
     let result = (|| {
