@@ -1516,7 +1516,7 @@ jobs:
       - name: Test Windows descriptor ACL admission with required native binding
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/secure-file-windows-descriptor.test.ts test/secure-file-windows-native.test.ts test/owner-dacl-batch.windows.test.ts
+        run: pnpm test test/secure-file-windows-descriptor.test.ts test/secure-file-windows-native.test.ts test/owner-dacl-batch.windows.test.ts test/permissions-windows-callback.test.ts test/windows-callback-facts.test.ts
 
       - name: Test Windows owner benchmark control with required native binding
         if: runner.os == 'Windows'
@@ -1783,7 +1783,7 @@ jobs:
       - name: Run native suite including real Node Workers
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test native
+        run: pnpm test native test/permissions-windows-callback.test.ts test/windows-callback-facts.test.ts
 
       - name: Prove Windows long paths and unchanged historical reproduction
         env:
