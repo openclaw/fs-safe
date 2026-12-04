@@ -3,10 +3,6 @@ name: Android arm64 native
 on:
   workflow_call:
   workflow_dispatch:
-  push:
-    branches:
-      - "feat/android-arm64-*"
-      - "android/**"
 
 permissions:
   contents: read
@@ -18,42 +14,78 @@ concurrency:
 jobs:
   native:
     name: Build aarch64-linux-android native helper
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Install the Android NDK (r27b)
-        run: |
-          set -euo pipefail
-          ndk_dir="$RUNNER_TEMP/android-ndk-r27b"
-          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" \
-            https://dl.google.com/android/repository/android-ndk-r27b-linux.zip
-          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
-          echo "NDK_PATH=$ndk_dir" >> "$GITHUB_ENV"
-          "$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang" --version
-      - name: Install the Rust toolchain
-        run: |
-          set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain stable \
-                --target aarch64-linux-android
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: 24
+      - uses: ./.github/actions/setup-android-ndk
+      - run: rustup target add aarch64-linux-android wasm32-unknown-unknown
+      - uses: ./.github/actions/setup-archive-llvm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
       - name: Build the native helper for aarch64-linux-android
-        working-directory: native
+        run: node scripts/build-native.mjs --release --target aarch64-linux-android --output-dir ../artifacts
+      - name: Compile Android native tests
         run: |
           set -euo pipefail
-          mkdir -p .cargo
-          cat > .cargo/config.toml <<EOF
-          [target.aarch64-linux-android]
-          linker = "$NDK_PATH/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-          EOF
-          cargo build --release
+          cargo test --locked -p fs-safe-native --target aarch64-linux-android --no-run
+          for binary in target/aarch64-linux-android/debug/deps/fs_safe_native-*; do
+            if [ -f "$binary" ] && [ -x "$binary" ]; then cp "$binary" artifacts/android-native-tests; fi
+          done
+          test -x artifacts/android-native-tests
+      - name: Build syscall-denial proof launcher
+        run: |
+          set -euo pipefail
+          "$CC_aarch64_linux_android" -Wall -Wextra -Werror test/fixtures/android-seccomp.c -o artifacts/android-seccomp
+          "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" -h artifacts/fs-safe-native.android-arm64.node
+          "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" --dyn-syms --wide artifacts/fs-safe-native.android-arm64.node > artifacts/android-symbols.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fs-safe-native-aarch64-linux-android
-          path: target/release/libfs_safe_native.so
+          path: |
+            artifacts/
+            dist/
+            package.json
+            packages/android-arm64/package.json
+            test/fixtures/android-native-proof.mjs
           if-no-files-found: error
           retention-days: 7
+
+  termux:
+    name: Android arm64 Termux behavior
+    needs: native
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fs-safe-native-aarch64-linux-android
+      - name: Run native confinement, publication and lock proof under bionic
+        run: |
+          set -euo pipefail
+          chmod +x artifacts/android-seccomp artifacts/android-native-tests
+          docker run --rm --security-opt seccomp=unconfined \
+            -v "$PWD:/proof:ro" \
+            termux/termux-docker@sha256:eb5108b5d2b1385a31a5ab9fd3de02f2f7a28c6c916992603b0f9adaca31ad14 \
+            bash -euo pipefail -c '
+              pkg update -y
+              pkg install -y nodejs-lts
+              cp -r /proof "$HOME/proof"
+              cd "$HOME/proof"
+              mkdir -p node_modules/@openclaw/fs-safe-android-arm64
+              cp packages/android-arm64/package.json node_modules/@openclaw/fs-safe-android-arm64/
+              cp artifacts/fs-safe-native.android-arm64.node node_modules/@openclaw/fs-safe-android-arm64/fs-safe-native.node
+              set +e
+              ./artifacts/android-seccomp --probe
+              probe_exit=$?
+              set -e
+              test "$probe_exit" -eq 159
+              ./artifacts/android-seccomp ./artifacts/android-native-tests android_open_tests --nocapture
+              ./artifacts/android-seccomp "$(command -v node)" --test test/fixtures/android-native-proof.mjs
+            '

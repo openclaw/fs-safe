@@ -92,6 +92,7 @@ fn duplicate_cloexec(fd: i32) -> NativeResult<OwnedFd> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn open_owned_beneath(root_fd: i32, rel_path: &str, flags: i32) -> NativeResult<OwnedFd> {
+    #[cfg(target_os = "linux")]
     use rustix::fs::{ResolveFlags, openat2};
 
     validate_beneath_path(rel_path)?;
@@ -110,23 +111,28 @@ pub(crate) fn open_owned_beneath(root_fd: i32, rel_path: &str, flags: i32) -> Na
     } else {
         Mode::empty()
     };
-    if !crate::linux_open::openat2_available() {
-        return crate::linux_open::open_fallback(root_fd, rel_path, oflags, mode);
+    #[cfg(target_os = "android")]
+    return crate::linux_open::open_fallback(root_fd, rel_path, oflags, mode);
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::linux_open::openat2_available() {
+            return crate::linux_open::open_fallback(root_fd, rel_path, oflags, mode);
+        }
+        openat2(
+            borrowed(root_fd),
+            rel_path,
+            oflags,
+            mode,
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        )
+        .map_err(|error| match error {
+            rustix::io::Errno::NOSYS => native_error(
+                "ENOTSUP",
+                "openat2 became unavailable after capability admission",
+            ),
+            error => os_error(error, "openat2 beneath root"),
+        })
     }
-    openat2(
-        borrowed(root_fd),
-        rel_path,
-        oflags,
-        mode,
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map_err(|error| match error {
-        rustix::io::Errno::NOSYS => native_error(
-            "ENOTSUP",
-            "openat2 became unavailable after capability admission",
-        ),
-        error => os_error(error, "openat2 beneath root"),
-    })
 }
 
 #[cfg(target_os = "macos")]
@@ -143,7 +149,7 @@ pub fn open_create_beneath(parent_fd: i32, name: &str, flags: i32, mode: u32) ->
     nonnegative_fd(parent_fd, "create beneath parent")?;
     crate::validate_child_basename(name)?;
     let flags = OFlags::from_bits_retain(flags as u32) | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(target_os = "linux")]
     let opened = {
         if crate::linux_open::openat2_available() {
             rustix::fs::openat2(borrowed(parent_fd), name, flags, Mode::from_bits_retain(mode as _),
@@ -153,6 +159,8 @@ pub fn open_create_beneath(parent_fd: i32, name: &str, flags: i32, mode: u32) ->
             crate::linux_open::open_fallback(parent_fd, name, flags, Mode::from_bits_retain(mode as _))
         }
     };
+    #[cfg(target_os = "android")]
+    let opened = crate::linux_open::open_fallback(parent_fd, name, flags, Mode::from_bits_retain(mode as _));
     #[cfg(target_os = "macos")]
     let opened = macos::open_beneath_with_mode(parent_fd, name, flags.bits() as i32, mode);
     opened.map(OwnedFd::into_raw_fd)
@@ -613,7 +621,7 @@ pub fn owned_tree_removal_available(parent_fd: i32) -> bool {
         && rustix::fs::fstatfs(borrowed(parent_fd)).is_ok()
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResult<OwnedFd> {
     use rustix::fs::{ResolveFlags, openat2};
 
@@ -634,6 +642,11 @@ pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResul
         rustix::io::Errno::NOSYS => native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"),
         error => os_error(error, "open owned cleanup child without mount crossing"),
     })
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn open_cleanup_directory(_parent_fd: i32, _name: &CStr) -> NativeResult<OwnedFd> {
+    Err(native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"))
 }
 
 #[cfg(target_os = "macos")]

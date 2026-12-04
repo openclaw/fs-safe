@@ -157,7 +157,7 @@ async function materializeTree(
         signal: options.signal,
         concurrency: options.concurrency ?? (process.platform === "win32" ? 4 : 1),
         copyFileContents:
-          process.platform === "win32" || process.platform === "linux"
+          process.platform === "win32" || process.platform === "linux" || process.platform === "android"
             ? native?.copyFileContents
             : undefined,
       });

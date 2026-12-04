@@ -66,3 +66,23 @@ it("reports the unsupported Linux target with its detected libc without resolvin
   expect(mocked.load).not.toHaveBeenCalled();
   expect(mocked.resolve).not.toHaveBeenCalled();
 });
+
+it.each(["missing", "unloadable"])("falls back cleanly when the Android package is %s", (kind) => {
+  Object.defineProperty(process, "platform", { value: "android" });
+  Object.defineProperty(process, "arch", { value: "arm64" });
+  const androidPackage = "@openclaw/fs-safe-android-arm64";
+  const failure = Object.assign(new Error(kind === "missing"
+    ? `Cannot find module '${androidPackage}'` : "dlopen failed"), {
+    code: kind === "missing" ? "MODULE_NOT_FOUND" : "ERR_DLOPEN_FAILED",
+  });
+  mocked.load.mockImplementation(() => { throw failure; });
+  mocked.resolve.mockImplementation(() => { if (kind === "missing") throw failure; return "installed"; });
+  expect(getNativeBinding()).toBeUndefined();
+  expect(getNativeFallbackDiagnostic()).toMatchObject({
+    reason: kind === "missing" ? "package-missing" : "load-failed",
+    target: "android-arm64", packageName: androidPackage,
+  });
+  expect(mocked.load).toHaveBeenCalledExactlyOnceWith(androidPackage);
+  configureFsSafeNative({ mode: "require" });
+  expect(() => getNativeBinding()).toThrow(expect.objectContaining({ code: "helper-unavailable", cause: failure }));
+});

@@ -2,6 +2,13 @@ import { resolve } from "node:path";
 import { expect, test } from "vitest";
 import { configuredRustflagsOutput, nativeBuildOutput } from "../scripts/build-native.mjs";
 
+test("selects the Android cdylib reported by Cargo rather than a host library", () => {
+  const android = resolve("android-target", "aarch64-linux-android", "release", "libfs_safe_native.so");
+  const host = resolve("host-target", "release", "libdependency.so");
+  expect(nativeBuildOutput(messages(artifact(host, resolve("dependency", "Cargo.toml")), artifact(android)), manifest, ".so").artifact).toBe(android);
+  expect(() => nativeBuildOutput(messages(artifact(resolve("host.dylib"))), manifest, ".so")).toThrow("exactly one native shared library");
+});
+
 const manifest = resolve("native", "Cargo.toml");
 const artifact = (file: string, source = manifest) => ({
   reason: "compiler-artifact", manifest_path: source,

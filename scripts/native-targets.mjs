@@ -1,5 +1,13 @@
 export const nativeTargets = [
   {
+    label: "android-arm64",
+    package: "@openclaw/fs-safe-android-arm64",
+    os: "android",
+    cpu: "arm64",
+    rust: "aarch64-linux-android",
+    artifact: "fs-safe-native.android-arm64.node",
+  },
+  {
     label: "win32-arm64-msvc",
     package: "@openclaw/fs-safe-win32-arm64-msvc",
     os: "win32",
@@ -91,7 +99,7 @@ export function nativePackageDirectory(target) {
 
 export function hostNativeTarget() {
   const platformArch = `${process.platform}-${process.arch}`;
-  if (["darwin-x64", "darwin-arm64", "freebsd-x64", "freebsd-arm64"].includes(platformArch)) {
+  if (["android-arm64", "darwin-x64", "darwin-arm64", "freebsd-x64", "freebsd-arm64"].includes(platformArch)) {
     return nativeTargets.find((target) => target.label === platformArch);
   }
   if (platformArch === "win32-x64" || platformArch === "win32-arm64") {

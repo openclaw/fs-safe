@@ -7,6 +7,8 @@ mod archive_zip_name;
 mod task;
 #[cfg(test)]
 mod test_support;
+#[cfg(all(test, target_os = "android"))]
+mod android_open_tests;
 #[cfg(any(target_os = "linux", target_os = "macos", windows, target_os = "android"))]
 mod watch;
 mod fast_file;
@@ -71,15 +73,15 @@ use fs_safe_archive_core::tar_meter;
 mod unix;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux_open;
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 mod file_write_lease;
 #[cfg(windows)]
 mod windows_test_hooks;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod move_noreplace;
-#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+#[cfg(all(test, target_os = "linux"))]
 mod move_noreplace_tests;
-#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+#[cfg(all(test, target_os = "linux"))]
 mod rename_noreplace_tests;
 #[cfg(windows)]
 mod windows;

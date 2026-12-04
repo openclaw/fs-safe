@@ -201,6 +201,7 @@
     "archive:interop:writer": "cargo run --locked --quiet -p fs-safe-archive-core --example directory-link-reproducer"
   },
   "optionalDependencies": {
+    "@openclaw/fs-safe-android-arm64": "0.28.2",
     "@openclaw/fs-safe-darwin-arm64": "0.28.2",
     "@openclaw/fs-safe-darwin-x64": "0.28.2",
     "@openclaw/fs-safe-freebsd-arm64": "0.28.2",

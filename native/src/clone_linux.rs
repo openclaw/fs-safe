@@ -486,7 +486,7 @@ pub fn clone_tree(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::test_support::{deny_ficlone_with_eperm, isolated_admission_test, temp_path};

@@ -33,6 +33,38 @@ on Windows ARM64 uses the x64 binding under emulation.
 Native-only operations fail explicitly
 instead of substituting a weaker implementation.
 
+## Android arm64 (API 26 and newer)
+
+Android arm64 uses `@openclaw/fs-safe-android-arm64`, built with NDK r27b
+(27.1.12297006) for API 26. Android never compiles or probes `openat2`: the app
+seccomp policy can terminate the process instead of returning an errno. Beneath
+opens use the same [guarded component walk](#linux-without-openat2) as Linux
+without `openat2`, including no-follow opens, retained components and exact
+post-open identity checks. Containment is always `best-effort`; Android never
+claims kernel-enforced `RESOLVE_BENEATH`. Bounded native tree cleanup is
+unavailable, and strict callers fail closed.
+
+The backend uses bionic rather than glibc or musl. Native watch registration and
+directory observations use the process's own `/proc/self/fd` namespace; denial
+by SELinux or filesystem policy remains an error or selects the operation's
+existing fallback. They do not inspect other processes' procfs entries.
+Linux write leases, WSL/DrvFS recovery and Linux UID-map exceptions stay
+Linux-only. Filesystem-specific clone/publication allowlists remain unchanged;
+f2fs does not gain an unsupported clone or retained-entry publication guarantee.
+
+App-data filesystems can reject hard links with `EACCES`. Sidecar locks retain
+their existing exclusive-create fallback and never reclaim an unverifiable
+owner. Staged publication uses no-replace rename; operations without the
+required native capability retain their documented fallback or refusal.
+Missing or unloadable optional packages select guarded JavaScript in `auto`;
+`require` reports `helper-unavailable`. No additional environment switch is
+needed.
+
+PR CI cross-compiles the addon and native tests, then runs focused Node tests
+in the official arm64 Termux container under bionic, trapping unsupported
+syscalls and denying hard links. That container shares the runner's Linux
+kernel; it does not qualify every device's SELinux or vendor seccomp policy.
+
 ## FreeBSD 14.4 and newer
 
 The FreeBSD x64 and arm64 packages provide native anonymous pipes, descriptor

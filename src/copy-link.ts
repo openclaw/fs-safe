@@ -126,7 +126,7 @@ export async function copyLinkAtParent(
         renameNoReplace(native.fd, temporaryName, native.fd, params.basename);
       } catch (error) {
         const unavailable = noReplaceUnavailable(error, "link copy publication", true);
-        if (!unavailable || isFsSafeNativeRequired() || process.platform !== "linux") throw error;
+        if (!unavailable || isFsSafeNativeRequired() || (process.platform !== "linux" && process.platform !== "android")) throw error;
         // Linux link(2) links the symlink inode itself, never its target.
         assertStage();
         fs.linkSync(temporaryPath, destination);

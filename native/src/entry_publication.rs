@@ -40,9 +40,9 @@ pub fn is_9p_filesystem(env: Env, parent_fd: i32) -> Result<bool> {
         unix::nonnegative_fd(parent_fd, "inspect publication filesystem")?;
         let _info = rustix::fs::fstatfs(unix::borrowed(parent_fd))
             .map_err(|e| unix::os_error(e, "inspect publication filesystem"))?;
-        #[cfg(any(target_os = "linux", target_os = "android"))]
+        #[cfg(target_os = "linux")]
         return Ok(_info.f_type as u64 == 0x0102_1997);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         return Ok(false);
     })();
     into_napi(env, result)

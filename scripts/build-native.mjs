@@ -20,13 +20,13 @@ export function configuredRustflagsOutput(output) {
   return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(entries[0][1], "hex"));
 }
 
-export function nativeBuildOutput(output, manifest) {
+export function nativeBuildOutput(output, manifest, extension = ".dll") {
   const records = cargoMessages(output);
   const artifacts = records.filter(record => record?.reason === "compiler-artifact" &&
     record.manifest_path === manifest && record.target?.crate_types?.includes("cdylib"))
-    .flatMap(record => record.filenames).filter(file => file.endsWith(".dll"));
+    .flatMap(record => record.filenames).filter(file => file.endsWith(extension));
   if (artifacts.length !== 1 || !isAbsolute(artifacts[0])) {
-    throw new Error("Cargo must report exactly one native DLL artifact for fs-safe-native");
+    throw new Error(`Cargo must report exactly one native ${extension === ".dll" ? "DLL" : "shared library"} artifact for fs-safe-native`);
   }
   return { artifact: artifacts[0], diagnostics: records.filter(record => record?.reason === "compiler-message")
     .map(record => record.message?.rendered).filter(message => typeof message === "string") };
@@ -56,16 +56,18 @@ function main() {
   if (!target) throw new Error(`unsupported native build target: ${values.target ?? `${process.platform}-${process.arch}`}`);
   const root = fileURLToPath(new URL("../", import.meta.url));
   const native = resolve(root, "native");
-  if (target.os === "win32" && values.release) {
-    const env = windowsNativeBuildEnv(target.rust, process.env, native);
+  if ((target.os === "win32" && values.release) || target.os === "android") {
+    // napi's Android cross setup overwrites an explicit linker with its API 24 default.
+    // Cargo preserves the pinned NDK/API compiler supplied by the build environment.
+    const env = target.os === "win32" ? windowsNativeBuildEnv(target.rust, process.env, native) : process.env;
     const output = execFileSync("cargo", ["build", "--locked", "-p", "fs-safe-native", "--target", target.rust,
-      "--release", "--message-format=json-render-diagnostics"], {
+      ...(values.release ? ["--release"] : []), "--message-format=json-render-diagnostics"], {
       cwd: native, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024,
       env,
     });
-    const { artifact, diagnostics } = nativeBuildOutput(output, resolve(native, "Cargo.toml"));
+    const { artifact, diagnostics } = nativeBuildOutput(output, resolve(native, "Cargo.toml"), target.os === "android" ? ".so" : ".dll");
     for (const diagnostic of diagnostics) process.stderr.write(diagnostic);
-    verifyWindowsRuntime(readFileSync(artifact), target.cpu);
+    if (target.os === "win32") verifyWindowsRuntime(readFileSync(artifact), target.cpu);
     const destination = resolve(native, values["output-dir"] ?? ".", target.artifact);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(artifact, destination);

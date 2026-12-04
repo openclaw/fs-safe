@@ -314,7 +314,7 @@ mod tests {
         assert_eq!(result.fallback_fd, None);
     }
 
-    #[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "x86_64"))]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn retained_root_open_preserves_the_openat_syscall_contract() {
         const TEST: &str = "root_verification::tests::retained_root_open_preserves_the_openat_syscall_contract";

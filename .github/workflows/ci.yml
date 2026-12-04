@@ -26,6 +26,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  android-native:
+    if: github.event_name != 'workflow_dispatch' || !inputs.windows_package_capacity_proof
+    name: Android target
+    uses: ./.github/workflows/android-arm64-native.yml
+
   # Capacity dispatch proves only the Windows producer/consumer closure.
   # Ordinary CI and the independently opted-in credential proof keep their owners.
   freebsd-native:

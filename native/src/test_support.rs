@@ -52,17 +52,17 @@ pub(crate) fn isolated_admission_test(name: &str, check: impl FnOnce()) {
     );
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn deny_ficlone_with_eperm() {
     deny_ficlone_with_errno(libc::EPERM);
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn deny_ficlone_with_errno(errno: i32) {
     deny_ioctl_with_errno(libc::FICLONE as u32, errno);
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn deny_ioctl_with_errno(opcode: u32, errno: i32) {
     // Fail only the selected ioctl; every other syscall is allowed.
     let request = std::mem::offset_of!(libc::seccomp_data, args) + 8;
@@ -108,7 +108,7 @@ pub(crate) fn deny_ioctl_with_errno(opcode: u32, errno: i32) {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android"))]
+#[cfg(target_os = "linux")]
 pub(crate) fn deny_syscall_with_errno(syscall: libc::c_long, errno: i32) {
     let mut filter = [
         libc::sock_filter { code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,

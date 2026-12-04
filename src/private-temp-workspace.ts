@@ -77,7 +77,7 @@ function randomTempWorkspaceChildPath(childPrefix: string): string {
 }
 
 function canCreateTempWorkspaceWithRequestedMode(dirMode: number): boolean {
-  return (process.platform === "linux" || process.platform === "darwin") && dirMode !== 0o700 &&
+  return (process.platform === "linux" || process.platform === "android" || process.platform === "darwin") && dirMode !== 0o700 &&
     (dirMode & 0o700) === 0o700 && (dirMode & 0o7000) === 0 && (dirMode & 0o022) === 0;
 }
 

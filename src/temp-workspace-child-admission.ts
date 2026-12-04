@@ -12,7 +12,7 @@ export type TempWorkspaceNumericIdentity = Readonly<{ dev: number; ino: number }
 export type TempWorkspaceIdentityStat = BigIntStats | Stats;
 
 export const TEMP_WORKSPACE_NUMERIC_IDENTITY_REPLAY =
-  process.platform === "linux" || process.platform === "darwin";
+  process.platform === "linux" || process.platform === "android" || process.platform === "darwin";
 
 export function projectTempWorkspaceNumericIdentity(
   identity: TempWorkspaceIdentity,

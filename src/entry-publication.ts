@@ -178,7 +178,7 @@ function publicationReceipt(source: EntryPublicationReceipt["source"], destinati
 export function retainEntryForPublication(options: RetainEntryForPublicationOptions): RetainedEntryPublication {
   const closes: Close[] = [];
   try {
-    if (process.platform !== "darwin" && process.platform !== "linux" && process.platform !== "win32") {
+    if (process.platform !== "darwin" && process.platform !== "linux" && process.platform !== "android" && process.platform !== "win32") {
       throw new FsSafeError("unsupported-platform", "entry publication requires macOS, Linux or Windows");
     }
     const native = requireNativeBinding();

@@ -166,7 +166,7 @@ export async function movePathNative(
       if (admission !== rootParent) assertSyncDirectoryGuard(admission.guard);
     }
     // Linux auto fallback needs an exact source even without an authority callback.
-    const sourceStat = overwrite || params.assertBeforeMutation || (process.platform === "linux" && !params.requireNative)
+    const sourceStat = overwrite || params.assertBeforeMutation || ((process.platform === "linux" || process.platform === "android") && !params.requireNative)
       ? inspectFileIdentitySync(
         () => admitMoveSourceStat(fsSync.lstatSync(admittedSourcePath, { bigint: true })), paths.expectedSourceIdentity)
       : undefined;
