@@ -204,6 +204,10 @@ jobs:
         if: matrix.cross == 'none' || matrix.cross == 'android'
         run: node scripts/build-native.mjs --release --target ${{ matrix.target }} --output-dir ../artifacts
 
+      - name: Verify Android ELF and 16 KiB page alignment
+        if: matrix.cross == 'android'
+        run: node scripts/check-android-elf.mjs "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" artifacts/fs-safe-native.android-arm64.node
+
       - name: Build GNU binding and verify glibc floor
         if: matrix.cross == 'zig-gnu'
         run: node scripts/build-linux-gnu.mjs ${{ matrix.target }}

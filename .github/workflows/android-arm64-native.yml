@@ -31,6 +31,8 @@ jobs:
       - run: pnpm build
       - name: Build the native helper for aarch64-linux-android
         run: node scripts/build-native.mjs --release --target aarch64-linux-android --output-dir ../artifacts
+      - name: Verify Android ELF and 16 KiB page alignment
+        run: node scripts/check-android-elf.mjs "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" artifacts/fs-safe-native.android-arm64.node
       - name: Compile Android native tests
         run: |
           set -euo pipefail

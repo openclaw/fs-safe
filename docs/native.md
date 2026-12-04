@@ -44,6 +44,10 @@ post-open identity checks. Containment is always `best-effort`; Android never
 claims kernel-enforced `RESOLVE_BENEATH`. Bounded native tree cleanup is
 unavailable, and strict callers fail closed.
 
+The shared library is aligned for both 4 KiB and 16 KiB page-size devices.
+Android builds set NDK r27's maximum/common page-size linker flags explicitly;
+PR and release builds verify every ELF load segment before packaging.
+
 The backend uses bionic rather than glibc or musl. Native watch registration and
 directory observations use the process's own `/proc/self/fd` namespace; denial
 by SELinux or filesystem policy remains an error or selects the operation's
