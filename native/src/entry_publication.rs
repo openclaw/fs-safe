@@ -48,6 +48,38 @@ pub fn is_9p_filesystem(env: Env, parent_fd: i32) -> Result<bool> {
     into_napi(env, result)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn is_nfs_name(name: &[libc::c_char]) -> bool {
+    name.iter().take_while(|c| **c != 0).map(|c| *c as u8).eq(b"nfs".iter().copied())
+}
+
+#[napi(js_name = "isNfsFilesystem")]
+pub fn is_nfs_filesystem(env: Env, parent_fd: i32) -> Result<bool> {
+    let result = (|| {
+        unix::nonnegative_fd(parent_fd, "inspect NFS publication filesystem")?;
+        let info = rustix::fs::fstatfs(unix::borrowed(parent_fd))
+            .map_err(|e| unix::os_error(e, "inspect NFS publication filesystem"))?;
+        #[cfg(target_os = "linux")]
+        return Ok(info.f_type as u64 == 0x6969);
+        #[cfg(target_os = "macos")]
+        return Ok(is_nfs_name(&info.f_fstypename));
+    })();
+    into_napi(env, result)
+}
+
+#[cfg(test)]
+mod nfs_tests {
+    use super::*;
+
+    #[test]
+    fn matches_only_the_nul_terminated_nfs_filesystem_name() {
+        for (name, expected) in [(&b"nfs\0ignored"[..], true), (b"nfs4\0", false), (b"apfs\0", false), (b"\0", false)] {
+            let name: Vec<libc::c_char> = name.iter().map(|c| *c as libc::c_char).collect();
+            assert_eq!(is_nfs_name(&name), expected);
+        }
+    }
+}
+
 #[napi(js_name = "entryPublicationFilesystem")]
 pub fn entry_publication_filesystem(env: Env, fd: i32) -> Result<String> {
     into_napi(env, filesystem(fd))
