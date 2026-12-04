@@ -246,7 +246,8 @@ console.log(copied.bytes, copied.method, copied.identity, copied.sourceIdentity)
 `mode`, `preserveSourceMode`, `sourceHardlinks`, optional `expectedSourceIdentity`, and
 [`zeroRanges`](durability.md#zero-ranges). Zero ranges are written as zeros without
 reading them, so they always use the byte copy (`method: "copy"`); `clone: "always"`
-is unsupported with them.
+is unsupported with them. Callers choose the ranges; the resulting file contains
+substituted zeros rather than the source bytes in those regions.
 `CopiedRootFileSync` owns a
 readable/writable `fd`, with idempotent `close()` and `Symbol.dispose`, and returns
 `path`, `bytes`, `method` (`"clone"`, `"copy-file-range"`, or `"copy"`), and exact

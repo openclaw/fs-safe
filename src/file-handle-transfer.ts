@@ -9,7 +9,7 @@ import {
 } from "./mutation-authority.js";
 import { writeAllToFile } from "./write-file-handle.js";
 import { inspectFileIdentity, inspectFileIdentitySync } from "./strict-file-identity.js";
-import { normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
+import { assertZeroRangeSize, normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
 
 export type CopyFileHandleOptions = {
   maxBytes?: number;
@@ -63,12 +63,18 @@ export function copyFileDescriptorSync(
   while (true) {
     signal?.throwIfAborted();
     const step = zeroRangeStep(ranges, position, Math.min(buffer.length, limit - position + 1), Number(sourceStat.size));
-    if ("zeros" in step) buffer.fill(0, 0, step.zeros);
+    if ("zeros" in step) {
+      assertZeroRangeSize(sourceFd, sourceStat.size);
+      buffer.fill(0, 0, step.zeros);
+    }
     const bytesRead = "zeros" in step ? step.zeros : fs.readSync(sourceFd, buffer, 0, step.read, position);
     if (bytesRead > limit - position) {
       throw new FsSafeError("too-large", `file exceeds limit of ${limit} bytes`);
     }
-    if (bytesRead === 0) return position;
+    if (bytesRead === 0) {
+      if (ranges.length > 0) assertZeroRangeSize(sourceFd, sourceStat.size);
+      return position;
+    }
     const chunk = buffer.subarray(0, bytesRead);
     assertSynchronousCallbackResult(onChunk?.(chunk), "onChunk");
     let offset = 0;

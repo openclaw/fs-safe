@@ -458,6 +458,7 @@
       ],
       "types": [
         "CopiedRootFileSync",
+        "CopyFileDescriptorSyncOptions",
         "CopyFileHandleOptions",
         "CopyRootFileSyncOptions",
         "OpenRootFileParams",
@@ -468,7 +469,8 @@
         "RootFileOpenFailure",
         "RootFileOpenFailureReason",
         "RootFileOpenResult",
-        "WriteFileWindowOptions"
+        "WriteFileWindowOptions",
+        "ZeroRange"
       ],
       "errorCodes": {}
     },

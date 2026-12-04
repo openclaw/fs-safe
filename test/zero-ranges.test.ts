@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { copyRootFileSync, sameFileContentsSync } from "../src/advanced.js";
+import { copyFileDescriptorSync, copyRootFileSync, sameFileContentsSync } from "../src/advanced.js";
 import { sha256File, sha256FileSync } from "../src/durability.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
@@ -81,6 +81,33 @@ describe("zero ranges", () => {
     }
   });
 
+  it("never probes locked bytes even when EOF falls inside a range", async () => {
+    configureFsSafeNative({ mode: "off" });
+    const source = await file("short", content.subarray(0, locked.offset + 3));
+    const fd = fs.openSync(source, "r");
+    try {
+      lockRange(() => [fd]);
+      expect(sha256FileSync(fd, { zeroRanges: [locked] }))
+        .toEqual({ bytes: locked.offset + 3, digest: digest(zeroed.subarray(0, locked.offset + 3)) });
+      expect(sameFileContentsSync(fd, fd, { zeroRanges: [locked] })).toBe(true);
+      expect(sameFileContentsSync(fd, fd, { zeroRanges: [locked], maxBytes: locked.offset + 3 })).toBe(true);
+      const target = fs.openSync(await file("target", Buffer.alloc(0)), "w+");
+      try {
+        expect(copyFileDescriptorSync(fd, target, { zeroRanges: [locked] })).toBe(locked.offset + 3);
+      } finally { fs.closeSync(target); }
+    } finally { fs.closeSync(fd); }
+    const handle = await fs.promises.open(source, "r");
+    try {
+      const read = handle.read.bind(handle);
+      vi.spyOn(handle, "read").mockImplementation((async (...args: [Buffer, number, number, number]) => {
+        if (args[3] + args[2] > locked.offset) throw Object.assign(new Error("locked read"), { code: "EBUSY" });
+        return read(...args);
+      }) as typeof handle.read);
+      await expect(sha256File(handle, { zeroRanges: [locked] }))
+        .resolves.toEqual({ bytes: locked.offset + 3, digest: digest(zeroed.subarray(0, locked.offset + 3)) });
+    } finally { await handle.close(); }
+  });
+
   it("copies ranges as zeros without reading them", async () => {
     configureFsSafeNative({ mode: "off" });
     const source = await file("source");
@@ -95,6 +122,63 @@ describe("zero ranges", () => {
     });
     vi.restoreAllMocks();
     expect(fs.readFileSync(copied.path)).toEqual(zeroed);
+  });
+
+
+  it("rejects a source truncated while a substituted chunk is copied", async () => {
+    const source = fs.openSync(await file("source"), "r+");
+    const target = fs.openSync(await file("target", Buffer.alloc(0)), "w+");
+    try {
+      expect(() => copyFileDescriptorSync(source, target, {
+        zeroRanges: [{ offset: 0, length: 100 }],
+        onChunk: () => fs.ftruncateSync(source, 0),
+      })).toThrow(expect.objectContaining({ code: "path-mismatch" }));
+    } finally {
+      fs.closeSync(source);
+      fs.closeSync(target);
+    }
+  });
+
+  it.each(["sync", "async"])("rejects truncation before a %s hash skips a range", async (mode) => {
+    configureFsSafeNative({ mode: "off" });
+    const source = await file("source");
+    const handle = await fs.promises.open(source, "r+");
+    try {
+      if (mode === "sync") {
+        const read = fs.readSync;
+        vi.spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => {
+          const count = Reflect.apply(read, fs, args);
+          fs.ftruncateSync(handle.fd, locked.offset);
+          return count;
+        }) as typeof fs.readSync);
+        expect(() => sha256FileSync(handle.fd, { zeroRanges: [locked] }))
+          .toThrow(expect.objectContaining({ code: "path-mismatch" }));
+      } else {
+        const read = handle.read.bind(handle);
+        vi.spyOn(handle, "read").mockImplementation((async (...args: Parameters<typeof handle.read>) => {
+          const result = await Reflect.apply(read, handle, args);
+          fs.ftruncateSync(handle.fd, locked.offset);
+          return result;
+        }) as typeof handle.read);
+        await expect(sha256File(handle, { zeroRanges: [locked] }))
+          .rejects.toMatchObject({ code: "path-mismatch" });
+      }
+    } finally { await handle.close(); }
+  });
+
+  it("yields and observes cancellation while hashing substituted zeros", async () => {
+    const source = await file("source", Buffer.alloc(1024 * 1024));
+    const handle = await fs.promises.open(source, "r");
+    const controller = new AbortController();
+    const reason = new Error("stop zero hashing");
+    const read = vi.spyOn(handle, "read");
+    const timer = setImmediate(() => controller.abort(reason));
+    try {
+      await expect(sha256File(handle, {
+        zeroRanges: [{ offset: 0, length: 1024 * 1024 }], signal: controller.signal,
+      })).rejects.toBe(reason);
+      expect(read).not.toHaveBeenCalled();
+    } finally { clearImmediate(timer); await handle.close(); }
   });
 
   it.each([

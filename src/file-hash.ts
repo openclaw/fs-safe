@@ -2,13 +2,14 @@ import { createHash } from "node:crypto";
 import fsSync from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { normalizeMaxBytes } from "./byte-budget.js";
 import { FsSafeError } from "./errors.js";
 import { getNativeBinding, selectNativeBinding, type NativeBinding } from "./native.js";
 import { resolveReadOpenFlags } from "./read-open-flags.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { assertNoWindowsPathAlias } from "./windows-path-alias.js";
-import { normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
+import { assertZeroRangeSize, normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
 
 export type Sha256FileInput = string | FileHandle;
 export type Sha256FileSyncInput = string | number;
@@ -63,7 +64,7 @@ class HashScratch {
 export async function hashFileHandle(
   handle: FileHandle,
   native: NativeBinding | undefined = getNativeBinding(),
-  { maxBytes = Infinity, signal, zeroRanges = [] }: Sha256FileOptions = {},
+  { maxBytes = Infinity, signal, zeroRanges }: Sha256FileOptions = {},
   ownsPosition = false,
 ): Promise<Sha256FileResult> {
   signal?.throwIfAborted();
@@ -111,8 +112,11 @@ export async function hashFileHandle(
     signal?.throwIfAborted();
     const step = zeroRangeStep(ranges, position, Math.min(buffer.length, maxBytes - position + 1), stat.size);
     if ("zeros" in step) {
-      hash.update(Buffer.alloc(step.zeros));
+      assertZeroRangeSize(handle.fd, stat.size);
+      if (step.zeros === 0) return { bytes: position, digest: hash.digest("hex") };
+      hash.update(buffer.fill(0, 0, step.zeros).subarray(0, step.zeros));
       position += step.zeros;
+      await yieldToEventLoop();
       continue;
     }
     const { bytesRead } = await handle.read(buffer, 0, step.read, position);
@@ -121,6 +125,7 @@ export async function hashFileHandle(
       throw new FsSafeError("too-large", `SHA-256 input exceeds ${maxBytes} bytes`);
     }
     if (bytesRead === 0) {
+      if (ranges.length > 0) assertZeroRangeSize(handle.fd, stat.size);
       return { bytes: position, digest: hash.digest("hex") };
     }
     hash.update(buffer.subarray(0, bytesRead));
@@ -210,7 +215,7 @@ export async function sha256File(
 
 function hashDescriptorSync(
   fd: number,
-  { maxBytes = Infinity, signal, zeroRanges = [] }: Sha256FileOptions,
+  { maxBytes = Infinity, signal, zeroRanges }: Sha256FileOptions,
 ): Sha256FileResult {
   signal?.throwIfAborted();
   const ranges = normalizeZeroRanges(zeroRanges);
@@ -229,7 +234,9 @@ function hashDescriptorSync(
     signal?.throwIfAborted();
     const step = zeroRangeStep(ranges, position, Math.min(buffer.length, maxBytes - position + 1), stat.size);
     if ("zeros" in step) {
-      hash.update(Buffer.alloc(step.zeros));
+      assertZeroRangeSize(fd, stat.size);
+      if (step.zeros === 0) return { bytes: position, digest: hash.digest("hex") };
+      hash.update(buffer.fill(0, 0, step.zeros).subarray(0, step.zeros));
       position += step.zeros;
       continue;
     }
@@ -239,6 +246,7 @@ function hashDescriptorSync(
       throw new FsSafeError("too-large", `SHA-256 input exceeds ${maxBytes} bytes`);
     }
     if (bytesRead === 0) {
+      if (ranges.length > 0) assertZeroRangeSize(fd, stat.size);
       return { bytes: position, digest: hash.digest("hex") };
     }
     hash.update(buffer.subarray(0, bytesRead));

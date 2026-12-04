@@ -307,7 +307,7 @@ try {
 ```
 
 The result is `{ bytes, digest }`, where `digest` is lowercase hexadecimal.
-The optional `Sha256FileOptions` argument supports `maxBytes` and `signal`.
+The optional `Sha256FileOptions` argument supports `maxBytes`, `signal`, and `zeroRanges`.
 `maxBytes` accepts a non-negative safe integer (including zero), or
 `Infinity` for no limit, which is also the default. Oversized files reject with
 `FsSafeError("too-large")`; reads stay bounded to at most `maxBytes + 1` bytes,
@@ -316,17 +316,30 @@ truncates to the limit.
 
 ### Zero ranges
 
-`zeroRanges` lists `{ offset, length }` byte ranges that are hashed as zeros
-without being read. It is for regions that hold no content but that another
-process may lock, such as SQLite's 512 lock bytes at offset 1 GiB: Windows
-byte-range locks are mandatory, so reading them while a connection holds an
-exclusive lock fails with `EBUSY`. Offsets and lengths must be safe integers,
-with lengths above zero; invalid ranges throw `RangeError` before file I/O.
-Zeros stop at the observed file size and never extend it. A nonempty list
-disables native hashing, which reads every byte. Use the same ranges for every
-digest you compare; a range only changes the digest when its bytes are nonzero.
-`sameFileContentsSync()`, `copyFileDescriptorSync()`, and `copyRootFileSync()`
-accept the same option.
+`zeroRanges?: readonly ZeroRange[]` explicitly substitutes zeros for caller-selected
+`{ offset, length }` byte ranges without reading them. The digest and comparisons
+cover the substituted zeros, not the on-disk bytes in those ranges. Callers own
+the choice of ranges and must use the same ranges for every digest they compare.
+This is useful for SQLite's 512 lock bytes at offset 1 GiB: Windows byte-range
+locks are mandatory, so reading them while a connection holds an exclusive lock
+can fail with `EBUSY`.
+
+Offsets must be non-negative safe integers, lengths must be positive safe
+integers, and `offset + length` must be a safe integer. Invalid numeric ranges
+throw `RangeError` before file I/O. Ranges are copied, sorted, and merged,
+including adjacent and overlapping entries. Zeros stop at the observed EOF;
+ranges past EOF do not extend a digest or copy. With nonempty ranges, observed
+size changes fail with `FsSafeError("path-mismatch")` before skipping a range
+or reporting success; this does not make concurrent in-place edits a snapshot.
+An absent or empty list preserves ordinary byte-for-byte behavior and native
+fast paths. A nonempty list uses JavaScript hashing or byte copying.
+
+`ZeroRange` is exported as a type from `/durability`, `/advanced`, and `/file-io`.
+`sameFileContentsSync()`, `copyFileDescriptorSync()`, `copyRootFileSync()`, and
+`createRootFileCopyBatchSync().copyFile()` accept the same option. Async
+`copyFileHandle()`, `copyFile()`, and `Root.copyIn()` do not accept it. No internal
+identity, publication, archive, copy, or durability verification opts into
+substituted bytes.
 
 Pass `signal` to cancel. A pre-aborted signal rejects before file I/O or native
 loading. In-flight cancellation is cooperative between reads and rejects with

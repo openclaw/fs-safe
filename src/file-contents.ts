@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { normalizeMaxBytes } from "./byte-budget.js";
 import { FsSafeError } from "./errors.js";
 import { readFileWindowFullySync } from "./positional-read.js";
-import { normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
+import { assertZeroRangeSize, normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
 
 export type SameFileContentsOptions = {
   maxBytes?: number;
@@ -36,22 +36,29 @@ export function sameFileContentsSync(
   let position = 0;
   while (true) {
     let length = Math.min(left.length, limit - position);
-    if (ranges.length > 0 && length > 0) {
-      const leftStep = zeroRangeStep(ranges, position, length, leftSize);
-      const rightStep = zeroRangeStep(ranges, position, length, rightSize);
+    if (ranges.length > 0) {
+      const leftStep = zeroRangeStep(ranges, position, Math.max(1, length), leftSize);
+      const rightStep = zeroRangeStep(ranges, position, Math.max(1, length), rightSize);
       if ("zeros" in leftStep || "zeros" in rightStep) {
         // A skipped range still requires both files to extend equally through it.
         if (!("zeros" in leftStep && "zeros" in rightStep) || leftStep.zeros !== rightStep.zeros) return false;
+        assertZeroRangeSize(leftFd, leftSize);
+        assertZeroRangeSize(rightFd, rightSize);
+        if (leftStep.zeros === 0) return true;
         position += leftStep.zeros;
         continue;
       }
-      length = Math.min(leftStep.read, rightStep.read);
+      length = Math.min(length, leftStep.read, rightStep.read);
     }
     if (length === 0) {
       // Probe EOF at the limit without forming an unsafe exclusive window end.
       const leftExtra = fs.readSync(leftFd, left, 0, 1, position);
       const rightExtra = fs.readSync(rightFd, right, 0, 1, position);
       if (leftExtra !== 0 || rightExtra !== 0) throw tooLarge();
+      if (ranges.length > 0) {
+        assertZeroRangeSize(leftFd, leftSize);
+        assertZeroRangeSize(rightFd, rightSize);
+      }
       return true;
     }
     const leftRead = readFileWindowFullySync(leftFd, left.subarray(0, length), position);
@@ -59,7 +66,13 @@ export function sameFileContentsSync(
     if (leftRead !== rightRead || !left.subarray(0, leftRead).equals(right.subarray(0, rightRead))) {
       return false;
     }
-    if (leftRead < length) return true;
+    if (leftRead < length) {
+      if (ranges.length > 0) {
+        assertZeroRangeSize(leftFd, leftSize);
+        assertZeroRangeSize(rightFd, rightSize);
+      }
+      return true;
+    }
     position += leftRead;
   }
 }

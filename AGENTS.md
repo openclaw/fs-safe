@@ -22,6 +22,7 @@ secret handling are security-sensitive public contracts.
 Edit `AGENTS.md` directly; do not add `CLAUDE.md` aliases.
 Shared maintainer skills live in `openclaw/agent-skills`; do not vendor copies
 into this repository unless a repo-specific snapshot is intentionally required.
+Before Crabbox work, read [Crabbox validation](CONTRIBUTING.md#crabbox-validation).
 
 ## Security Boundaries
 
