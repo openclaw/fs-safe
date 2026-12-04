@@ -1,6 +1,7 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { removePath } from "./remove-path.js";
 import {
   assertDirectoryGuard,
   createAsyncDirectoryGuard,
@@ -355,7 +356,7 @@ export async function withStagedArchiveDestination<T>(params: {
   } finally {
     try {
       assertDirectoryIdentityGuard(stagingGuard);
-      await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      await removePath(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     } catch {
       // Preserve staging when its identity cannot be verified; pathname cleanup is unsafe.
     }

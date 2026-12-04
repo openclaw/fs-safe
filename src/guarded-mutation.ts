@@ -1,6 +1,7 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { removePath, removePathSync } from "./remove-path.js";
 import {
   assertDirectoryGuard,
   assertSyncDirectoryGuard,
@@ -105,8 +106,8 @@ export async function guardedRm(params: {
   await withAsyncDirectoryGuards(
     [guard],
     async () => {
-      params.assertBeforeMutation?.();
-      await fs.rm(params.target, {
+      await removePath(params.target, {
+        assertBeforeMutation: params.assertBeforeMutation,
         ...(params.recursive !== undefined ? { recursive: params.recursive } : {}),
       });
     },
@@ -124,8 +125,8 @@ export function guardedRmSync(params: {
   withSyncDirectoryGuards(
     [guard],
     () => {
-      params.assertBeforeMutation?.();
-      fsSync.rmSync(params.target, {
+      removePathSync(params.target, {
+        assertBeforeMutation: params.assertBeforeMutation,
         ...(params.recursive !== undefined ? { recursive: params.recursive } : {}),
         ...(params.force !== undefined ? { force: params.force } : {}),
       });

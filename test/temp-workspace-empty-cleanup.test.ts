@@ -6,6 +6,7 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import { __setNativeLoaderForTest, __resetNativeLoaderForTest, type NativeBinding } from "../src/native.js";
 import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import * as cleanup from "../src/remove-path.js";
 
 const { tempRoot } = useRealTempDirs();
 afterEach(() => {
@@ -79,8 +80,8 @@ describe.each(["async", "sync"] as const)("%s empty workspace cleanup", (variant
     const workspace = await create();
     fsSync.mkdirSync(path.join(workspace.dir, "nested"));
     fsSync.writeFileSync(path.join(workspace.dir, "nested", "owned"), "owned");
-    const rm = vi.spyOn(fs, "rm");
-    const rmSync = vi.spyOn(fsSync, "rmSync");
+    const rm = vi.spyOn(cleanup, "removePath");
+    const rmSync = vi.spyOn(cleanup, "removePathSync");
     expect(await workspace.cleanup()).toBe("removed");
     expect(rm).toHaveBeenCalledTimes(variant === "async" ? 1 : 0);
     expect(rmSync).toHaveBeenCalledTimes(variant === "sync" ? 1 : 0);
