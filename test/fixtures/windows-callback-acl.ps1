@@ -23,7 +23,8 @@ public static class CallbackAclFixture {
 '@
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $trueCondition = '(Member_of {SID(S-1-1-0)})'
-$falseCondition = '(Member_of {SID(S-1-5-80-0)})'
+# Hosted runners may be services; negate the proven Everyone membership.
+$falseCondition = '(!(Member_of {SID(S-1-1-0)}))'
 $cases = @(
   @{name='read-true'; type='XA'; mask='0x001200A9'; flags='OICI'; condition=$trueCondition},
   @{name='read-false'; type='XA'; mask='0x001200A9'; flags='OICI'; condition=$falseCondition},
