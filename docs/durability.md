@@ -328,8 +328,10 @@ Offsets must be non-negative safe integers, lengths must be positive safe
 integers, and `offset + length` must be a safe integer. Invalid numeric ranges
 throw `RangeError` before file I/O. Ranges are copied, sorted, and merged,
 including adjacent and overlapping entries. Zeros stop at the observed EOF;
-ranges past EOF do not extend a digest or copy. With nonempty ranges, observed
-size changes fail with `FsSafeError("path-mismatch")` before skipping a range
+ranges past EOF do not extend a digest or copy. Substituted extents rely on
+checked size metadata, so use this option with regular files whose reported
+size describes their contents. With nonempty ranges, observed size changes
+fail with `FsSafeError("path-mismatch")` before skipping a range
 or reporting success; this does not make concurrent in-place edits a snapshot.
 An absent or empty list preserves ordinary byte-for-byte behavior and native
 fast paths. A nonempty list uses JavaScript hashing or byte copying.
@@ -368,13 +370,15 @@ hashing. If hashing, admission, or cancellation already failed, that original
 failure remains primary even when close also fails. This also applies to
 `sha256FileSync()`; borrowed handles and descriptors remain caller-owned.
 
-When the optional binding is active, hashing runs as an async native task and
-does not occupy the JavaScript event loop with digest updates. With native mode
+With no zero ranges and an active optional binding, hashing runs as an async
+native task and does not occupy the JavaScript event loop with digest updates.
+With native mode
 `off`, or in `auto` when no binding loads, the fallback performs asynchronous
 positioned reads in chunks of up to 256 KiB but updates Node's `Hash` on the JavaScript
 thread. Both paths stream bounded buffers rather than loading the file into memory.
-The fallback sizes its scratch buffer to small files and grows it if a stale
-size hint is exceeded, while still probing for actual EOF and byte-limit overflow.
+Without zero ranges, the fallback sizes its scratch buffer to small files and
+grows it if a stale size hint is exceeded, while still probing for actual EOF
+and byte-limit overflow.
 Native mode `require` keeps its usual fail-closed loader semantics.
 On Windows, pathname hashing can read through its privately owned handle
 without reopening it. Hashing a caller-owned handle still uses an independent
