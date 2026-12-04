@@ -10,6 +10,12 @@ import { assertNoWindowsPathAlias } from "./windows-path-alias.js";
 import { createSuppressedError } from "./suppressed-error.js";
 
 type RemoveOptions = { recursive?: boolean; force?: boolean; assertBeforeMutation?: () => void };
+function rmOptions(options: RemoveOptions): { recursive?: boolean; force?: boolean } {
+  return {
+    ...(options.recursive !== undefined ? { recursive: options.recursive } : {}),
+    ...(options.force !== undefined ? { force: options.force } : {}),
+  };
+}
 type RemovalIo = {
   open(target: string): Dir | Promise<Dir>;
   read(directory: Dir): fsSync.Dirent | null | Promise<fsSync.Dirent | null>;
@@ -95,11 +101,11 @@ function* removeWindowsTree(io: RemovalIo, target: string, options: RemoveOption
 export async function removePath(target: string, options: RemoveOptions = {}): Promise<void> {
   if (process.platform === "win32" && options.recursive) return runAsync(removeWindowsTree(asyncIo, target, options));
   options.assertBeforeMutation?.();
-  await fs.rm(target, { recursive: options.recursive, force: options.force });
+  await fs.rm(target, rmOptions(options));
 }
 
 export function removePathSync(target: string, options: RemoveOptions = {}): void {
   if (process.platform === "win32" && options.recursive) return runSync(removeWindowsTree(syncIo, target, options));
   options.assertBeforeMutation?.();
-  fsSync.rmSync(target, { recursive: options.recursive, force: options.force });
+  fsSync.rmSync(target, rmOptions(options));
 }
