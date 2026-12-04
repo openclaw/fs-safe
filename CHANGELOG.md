@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **File locks on NFS:** publish sidecar locks through the exclusive-open fallback on NFS, where unlinking the open staging name leaves a hidden `.nfs*` link and every link-based publication failed with `sidecar publication identity changed`.
+- **File locks on NFS:** use exclusive creation when an open staging file would retain a hidden `.nfs*` link, fixing `sidecar publication identity changed` on Linux NFS and native-backed macOS NFS. Thanks @reggie-coulsell.
 
 - **Regular file reads:** reuse the opened file size when reading asynchronously. In a Linux benchmark, reading 1,024 warm-cache notes with four readers took about 9% less time.
 
