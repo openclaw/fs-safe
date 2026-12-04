@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { removePath, removePathSync } from "./remove-path.js";
 import { FsSafeError } from "./errors.js";
 import { assertNoWindowsPathAlias, resolvePathPreservingWindowsRoot } from "./windows-path-alias.js";
 import { sameFileIdentityForCleanup, type FileIdentityStat } from "./file-identity.js";
@@ -395,7 +396,7 @@ export class TempWorkspaceCleanupOwner {
     const tryEmpty = quarantine.tryEmpty && process.platform !== "win32";
     try {
       if (tryEmpty) await fs.rmdir(quarantine.path);
-      else await fs.rm(quarantine.path, { recursive: true, force: true });
+      else await removePath(quarantine.path, { recursive: true, force: true });
     } catch (error) {
       if (!tryEmpty) throw error;
       const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -404,7 +405,7 @@ export class TempWorkspaceCleanupOwner {
         // rmdir yielded before reporting a nonempty directory. Re-admit the
         // quarantine before allowing pathname-recursive removal to follow it.
         try { this.#assertQuarantine(quarantine); } catch { return "indeterminate"; }
-        await fs.rm(quarantine.path, { recursive: true, force: true });
+        await removePath(quarantine.path, { recursive: true, force: true });
       }
     }
     try {
@@ -434,14 +435,14 @@ export class TempWorkspaceCleanupOwner {
     const tryEmpty = quarantine.tryEmpty && process.platform !== "win32";
     try {
       if (tryEmpty) fsSync.rmdirSync(quarantine.path);
-      else fsSync.rmSync(quarantine.path, { recursive: true, force: true });
+      else removePathSync(quarantine.path, { recursive: true, force: true });
     } catch (error) {
       if (!tryEmpty) throw error;
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code !== "ENOENT") {
         if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "EPERM") throw error;
         try { this.#assertQuarantine(quarantine); } catch { return "indeterminate"; }
-        fsSync.rmSync(quarantine.path, { recursive: true, force: true });
+        removePathSync(quarantine.path, { recursive: true, force: true });
       }
     }
     try {

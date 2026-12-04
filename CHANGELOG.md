@@ -8,6 +8,8 @@
 
 - **Windows permissions:** inspect bounded read-only allow-callback ACEs conservatively in native and fallback public reporting while keeping mutation callbacks and private admission fail-closed. Thanks @paulcam206. ([#1083](https://github.com/openclaw/fs-safe/pull/1083))
 
+- **Windows cleanup:** remove junctions and directory symlinks as links during fallback temp, staging, archive and move cleanup, avoiding runtime-specific recursive deletion of their targets.
+
 - **Regular file reads:** reuse the opened file size when reading asynchronously. In a Linux benchmark, reading 1,024 warm-cache notes with four readers took about 9% less time.
 
 - **Imports:** add focused `/file-identity`, `/file-io`, `/regular-file`, and `/root-path` entry points so filesystem composition can reuse the existing guarded helpers without loading the full Root implementation.

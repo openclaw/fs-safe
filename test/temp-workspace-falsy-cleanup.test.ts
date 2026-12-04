@@ -7,6 +7,7 @@ import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/
 import { __resetNativeLoaderForTest } from "../src/native.js";
 import { TempWorkspaceCleanupCapability } from "../src/temp-workspace-owner.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import * as cleanup from "../src/remove-path.js";
 
 const { tempRoot } = useRealTempDirs();
 
@@ -36,8 +37,8 @@ describe.each(["async", "sync"] as const)("%s falsy cleanup failures", (mode) =>
     const workspace = mode === "sync" ? tempWorkspaceSync(options) : await tempWorkspace(options);
     fsSync.writeFileSync(`${workspace.dir}/owned`, "owned");
     const remove = mode === "sync"
-      ? vi.spyOn(fsSync, "rmSync").mockImplementationOnce(() => { throw value; })
-      : vi.spyOn(fs, "rm").mockRejectedValueOnce(value);
+      ? vi.spyOn(cleanup, "removePathSync").mockImplementationOnce(() => { throw value; })
+      : vi.spyOn(cleanup, "removePath").mockRejectedValueOnce(value);
     let returned = false;
     let caught: unknown;
     try {
@@ -68,7 +69,7 @@ describe.each(["async", "sync"] as const)("%s falsy cleanup failures", (mode) =>
         if (assertions === 6) throw value;
         original.call(this);
       });
-    const remove = mode === "sync" ? vi.spyOn(fsSync, "rmSync") : vi.spyOn(fs, "rm");
+    const remove = mode === "sync" ? vi.spyOn(cleanup, "removePathSync") : vi.spyOn(cleanup, "removePath");
     if (mode === "sync") expect(workspace.cleanup()).toBe("indeterminate");
     else await expect(workspace.cleanup()).resolves.toBe("indeterminate");
     expect(assertions).toBe(6);

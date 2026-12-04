@@ -1,4 +1,5 @@
 import fsSync from "node:fs";
+import { removePathSync } from "./remove-path.js";
 import { sameFileIdentityForCleanup, type FileIdentityStat } from "./file-identity.js";
 
 export type TempPathIdentityReceipt = FileIdentityStat;
@@ -31,7 +32,7 @@ function pathStillMatchesReceipt(entry: TempCleanupEntry): boolean {
 
 function removeRegisteredPathSync(entry: TempCleanupEntry): void {
   if (entry.singleLinkFile) fsSync.unlinkSync(entry.path);
-  else fsSync.rmSync(entry.path, { force: true, recursive: entry.recursive });
+  else removePathSync(entry.path, { force: true, recursive: entry.recursive });
 }
 
 function cleanupEntrySync(entry: TempCleanupEntry): void {

@@ -233,7 +233,10 @@ directory.
 `cleanupSafety: "compatible"` preserves the JavaScript cleanup behavior from
 0.6: it verifies the workspace identity, moves the public name to a fresh
 `.fs-safe-workspace-cleanup-<uuid>` sibling, verifies that quarantine, and then
-uses guarded pathname-recursive removal. This fallback never recursively
+uses guarded pathname-recursive removal. On Windows, shared async/sync traversal
+inspects entries without following links and unlinks junctions and directory
+symlinks as leaves; it never delegates a whole tree to recursive `fs.rm`.
+This fallback never recursively
 removes the public workspace name, but it is not atomic conditional deletion: a
 same-privilege peer that discovers and replaces the private quarantine after
 verification can still redirect the final pathname removal.
@@ -455,7 +458,11 @@ directory identity at creation time and preserves a replacement observed by
 its pre-removal identity check. That check and pathname-recursive removal are
 separate operations, however: a same-privilege peer can substitute a directory
 in the final gap and redirect recursive traversal. Process-exit cleanup has the
-same compatible contract.
+same compatible contract. On Windows, compatible cleanup walks entries with
+`lstat` and removes junctions and directory symlinks as links, including
+dangling links, rather than passing recursion to the host runtime. This avoids
+runtime-specific recursive `fs.rm` behavior; it does not make pathname checks
+atomic against concurrent replacement.
 
 The bounded mode requires an existing supplied root and applies the same
 trusted-ancestry admission as private temp workspaces. On POSIX it finalizes
