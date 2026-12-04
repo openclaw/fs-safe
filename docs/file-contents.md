@@ -25,7 +25,7 @@ try {
 ## Signature
 
 ```ts
-type SameFileContentsOptions = { maxBytes?: number };
+type SameFileContentsOptions = { maxBytes?: number; zeroRanges?: readonly ZeroRange[] };
 
 function sameFileContentsSync(
   leftFd: number,
@@ -34,11 +34,18 @@ function sameFileContentsSync(
 ): boolean;
 ```
 
+[`zeroRanges`](durability.md#zero-ranges) are compared as zeros in both files
+without being read; both files must still extend equally through each range.
+Equality covers the substituted zeros, not those on-disk bytes; callers own
+the choice of ranges.
+
 Both descriptors must be open regular files. Nonregular inputs throw
 `FsSafeError("not-file")`; underlying filesystem errors propagate unchanged.
 Passing the same descriptor twice is allowed, but does not bypass validation,
 the byte limit, or reads. File sizes are checked against the limit, but are not
-used as proof that contents match or that EOF has been reached.
+used as proof that contents match or that EOF has been reached, except that
+explicit zero ranges use checked sizes to establish their substituted extents
+without probing potentially locked bytes.
 
 ## Bounds and ownership
 

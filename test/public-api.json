@@ -340,6 +340,7 @@
         "AppendRegularFileOptions",
         "AssertNoSymlinkParentsOptions",
         "CopiedRootFileSync",
+        "CopyFileDescriptorSyncOptions",
         "CopyFileHandleOptions",
         "CopyRootFileSyncOptions",
         "CreateDirectoryOptions",
@@ -420,7 +421,8 @@
         "WindowsAclSummary",
         "WriteFileWindowOptions",
         "WriteSiblingTempFileOptions",
-        "WriteSiblingTempFileResult"
+        "WriteSiblingTempFileResult",
+        "ZeroRange"
       ],
       "errorCodes": {}
     },
@@ -456,6 +458,7 @@
       ],
       "types": [
         "CopiedRootFileSync",
+        "CopyFileDescriptorSyncOptions",
         "CopyFileHandleOptions",
         "CopyRootFileSyncOptions",
         "OpenRootFileParams",
@@ -466,7 +469,8 @@
         "RootFileOpenFailure",
         "RootFileOpenFailureReason",
         "RootFileOpenResult",
-        "WriteFileWindowOptions"
+        "WriteFileWindowOptions",
+        "ZeroRange"
       ],
       "errorCodes": {}
     },
@@ -779,7 +783,8 @@
         "Sha256FileInput",
         "Sha256FileOptions",
         "Sha256FileResult",
-        "Sha256FileSyncInput"
+        "Sha256FileSyncInput",
+        "ZeroRange"
       ],
       "errorCodes": {}
     },

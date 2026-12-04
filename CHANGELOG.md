@@ -4,6 +4,7 @@
 
 - **File locks on NFS:** use exclusive creation when an open staging file would retain a hidden `.nfs*` link, fixing `sidecar publication identity changed` on Linux NFS and native-backed macOS NFS. Thanks @reggie-coulsell.
 
+- **Zero ranges:** add opt-in `zeroRanges` for file hashing, comparison, and synchronous copying, substituting caller-selected bytes with zeros without reading them. Thanks @tideclaw-bot and @RomneyDa. ([#1111](https://github.com/openclaw/fs-safe/pull/1111))
 - **Regular file reads:** reuse the opened file size when reading asynchronously. In a Linux benchmark, reading 1,024 warm-cache notes with four readers took about 9% less time.
 
 - **Imports:** add focused `/file-identity`, `/file-io`, `/regular-file`, and `/root-path` entry points so filesystem composition can reuse the existing guarded helpers without loading the full Root implementation.
