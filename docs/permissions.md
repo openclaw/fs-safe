@@ -184,7 +184,7 @@ claim effective-access evaluation. Unsupported ACE layouts remain unverified.
 
 Public inspection also recognizes a bounded `ACCESS_ALLOWED_CALLBACK_ACE`
 (type 9) whose mask contains only file read/execute, read-control, synchronize,
-generic-read and generic-execute rights (`mask & ~0xA01200A9 === 0`), with
+generic-read and generic-execute rights (`(mask & ~0xA01200A9) === 0`), with
 ordinary inheritance flags only. Its condition is opaque and **not evaluated**:
 the mask is counted as a possible read grant even when the condition would
 deny it. Inherit-only entries still do not apply to the inspected object.
