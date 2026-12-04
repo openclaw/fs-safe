@@ -11,6 +11,16 @@ function cargoMessages(output) {
   return output.split(/\r?\n/u).filter(line => line.trim()).map(line => JSON.parse(line));
 }
 
+export function nativeTestExecutable(output, manifest) {
+  const executables = cargoMessages(output).filter(record => record?.reason === "compiler-artifact" &&
+    record.manifest_path === manifest && record.profile?.test === true && typeof record.executable === "string")
+    .map(record => record.executable);
+  if (executables.length !== 1 || !isAbsolute(executables[0])) {
+    throw new Error("Cargo must report exactly one native test executable for fs-safe-native");
+  }
+  return executables[0];
+}
+
 export function configuredRustflagsOutput(output) {
   const entries = cargoMessages(output).filter(record => record?.reason === "build-script-executed")
     .flatMap(record => record.env).filter(([key]) => key === "FS_SAFE_CONFIGURED_RUSTFLAGS_HEX");

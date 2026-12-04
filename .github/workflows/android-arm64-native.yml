@@ -34,11 +34,15 @@ jobs:
       - name: Compile Android native tests
         run: |
           set -euo pipefail
-          cargo test --locked -p fs-safe-native --target aarch64-linux-android --no-run
-          for binary in target/aarch64-linux-android/debug/deps/fs_safe_native-*; do
-            if [ -f "$binary" ] && [ -x "$binary" ]; then cp "$binary" artifacts/android-native-tests; fi
-          done
-          test -x artifacts/android-native-tests
+          cargo test --locked -p fs-safe-native --target aarch64-linux-android --no-run --message-format=json > "$RUNNER_TEMP/android-tests.json"
+          node --input-type=module <<'NODE'
+          import { copyFileSync, chmodSync, readFileSync } from "node:fs";
+          import { resolve } from "node:path";
+          import { nativeTestExecutable } from "./scripts/build-native.mjs";
+          const executable = nativeTestExecutable(readFileSync(`${process.env.RUNNER_TEMP}/android-tests.json`, "utf8"), resolve("native/Cargo.toml"));
+          copyFileSync(executable, "artifacts/android-native-tests");
+          chmodSync("artifacts/android-native-tests", 0o755);
+          NODE
       - name: Build syscall-denial proof launcher
         run: |
           set -euo pipefail

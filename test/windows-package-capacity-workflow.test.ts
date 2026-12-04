@@ -57,6 +57,7 @@ function nodes(name: string): string[] {
 }
 
 const unrelated = {
+  "android-native": 2,
   "freebsd-native": 3,
   "lint-workflows": 1,
   check: 9,
@@ -74,12 +75,12 @@ const credential = [
 
 describe("manual Windows package capacity closure", () => {
   it.each([
-    ["ordinary PR", "pull_request", true, true, 36],
-    ["main push", "push", true, true, 36],
-    ["manual defaults", "workflow_dispatch", undefined, undefined, 36],
-    ["manual flags false", "workflow_dispatch", false, false, 36],
+    ["ordinary PR", "pull_request", true, true, 38],
+    ["main push", "push", true, true, 38],
+    ["manual defaults", "workflow_dispatch", undefined, undefined, 38],
+    ["manual flags false", "workflow_dispatch", false, false, 38],
     ["capacity only", "workflow_dispatch", true, false, 5],
-    ["secure-file only", "workflow_dispatch", false, true, 42],
+    ["secure-file only", "workflow_dispatch", false, true, 44],
     ["both independent proofs", "workflow_dispatch", true, true, 11],
   ] as const)("preserves the %s graph", (_label, event, capacity, secure, expectedJobs) => {
     const context = { event, capacity, secure };

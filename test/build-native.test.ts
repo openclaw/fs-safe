@@ -1,6 +1,14 @@
 import { resolve } from "node:path";
 import { expect, test } from "vitest";
-import { configuredRustflagsOutput, nativeBuildOutput } from "../scripts/build-native.mjs";
+import { configuredRustflagsOutput, nativeBuildOutput, nativeTestExecutable } from "../scripts/build-native.mjs";
+
+test("collects Cargo's test executable without assuming the target/deps layout", () => {
+  const executable = resolve("target", "aarch64-linux-android", "debug", "build", "fs-safe-native", "hash", "out", "fs_safe_native-hash");
+  const output = messages({ ...artifact(resolve("ignored.so")), profile: { test: true }, executable });
+  expect(nativeTestExecutable(output, manifest)).toBe(executable);
+  expect(() => nativeTestExecutable(messages({ ...artifact(resolve("ignored.so")), profile: { test: false }, executable }), manifest))
+    .toThrow("exactly one native test executable");
+});
 
 test("selects the Android cdylib reported by Cargo rather than a host library", () => {
   const android = resolve("android-target", "aarch64-linux-android", "release", "libfs_safe_native.so");
