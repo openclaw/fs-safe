@@ -214,19 +214,19 @@
     "jszip": "^3.10.2"
   },
   "devDependencies": {
-    "@emnapi/runtime": "2.0.0-beta.4",
+    "@emnapi/runtime": "2.0.0-beta.5",
     "@napi-rs/cli": "3.11.1",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "acorn": "8.19.0",
-    "fast-check": "^4.10.2",
+    "fast-check": "^4.11.0",
     "istanbul-lib-coverage": "3.2.2",
     "istanbul-lib-report": "3.0.1",
     "istanbul-reports": "3.2.0",
     "sigstore": "5.0.1",
-    "tar": "7.5.23",
+    "tar": "8.0.5",
     "typescript": "^7.0.2",
-    "vite": "8.3.8",
+    "vite": "8.4.1",
     "vitest": "5.1.2"
   },
   "engines": {
