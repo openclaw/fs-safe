@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/fs-safe-android-arm64",
-  "version": "0.28.2",
+  "version": "0.29.0",
   "description": "Android arm64 native binding for @openclaw/fs-safe (API 26 and newer).",
   "license": "MIT",
   "author": "OpenClaw Team <dev@openclaw.ai>",

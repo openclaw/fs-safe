@@ -2,19 +2,27 @@
 
 ## Unreleased
 
-- **File locks on NFS:** use exclusive creation when an open staging file would retain a hidden `.nfs*` link, fixing `sidecar publication identity changed` on Linux NFS and native-backed macOS NFS. Thanks @reggie-coulsell.
+## 0.29.0 - 2026-12-05
 
-- **Zero ranges:** add opt-in `zeroRanges` for file hashing, comparison, and synchronous copying, substituting caller-selected bytes with zeros without reading them. Thanks @tideclaw-bot and @RomneyDa. ([#1111](https://github.com/openclaw/fs-safe/pull/1111))
+**Highlights:** Native Android arm64 support, opt-in zero-range operations, and focused imports, with NFS lock fixes and security hardening for Windows cleanup and permissions.
 
-- **Windows permissions:** inspect bounded read-only allow-callback ACEs conservatively in native and fallback public reporting while keeping mutation callbacks and private admission fail-closed. Thanks @paulcam206. ([#1083](https://github.com/openclaw/fs-safe/pull/1083))
-
-- **Windows cleanup:** remove junctions and directory symlinks as links during fallback temp, staging, archive and move cleanup, avoiding runtime-specific recursive deletion of their targets.
+### Features
 
 - Added native Android arm64 support. Thanks @nifoShade. ([#1121](https://github.com/openclaw/fs-safe/pull/1121))
 
-- **Regular file reads:** reuse the opened file size when reading asynchronously. In a Linux benchmark, reading 1,024 warm-cache notes with four readers took about 9% less time.
+- **Zero ranges:** add opt-in `zeroRanges` for file hashing, comparison, and synchronous copying, substituting caller-selected bytes with zeros without reading them. Thanks @tideclaw-bot and @RomneyDa. ([#1111](https://github.com/openclaw/fs-safe/pull/1111))
 
 - **Imports:** add focused `/file-identity`, `/file-io`, `/regular-file`, and `/root-path` entry points so filesystem composition can reuse the existing guarded helpers without loading the full Root implementation.
+
+### Fixes
+
+- **File locks on NFS:** use exclusive creation when an open staging file would retain a hidden `.nfs*` link, fixing `sidecar publication identity changed` on Linux NFS and native-backed macOS NFS. Thanks @reggie-coulsell.
+
+- **Windows cleanup:** remove junctions and directory symlinks as links during fallback temp, staging, archive and move cleanup, avoiding runtime-specific recursive deletion of their targets.
+
+- **Windows permissions:** inspect bounded read-only allow-callback ACEs conservatively in native and fallback public reporting while keeping mutation callbacks and private admission fail-closed. Thanks @paulcam206. ([#1083](https://github.com/openclaw/fs-safe/pull/1083))
+
+- **Regular file reads:** reuse the opened file size when reading asynchronously. In a Linux benchmark, reading 1,024 warm-cache notes with four readers took about 9% less time.
 
 ## 0.28.2 - 2026-11-22
 
