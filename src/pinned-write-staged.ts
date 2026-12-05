@@ -127,7 +127,7 @@ export async function runPinnedStagedWrite(
     // Keep unreadable modes supported where Node has no read-free file open.
     const canHandoff = process.platform !== "win32" &&
       ((params.mode & 0o400) !== 0 ||
-        (process.platform === "linux" && (process.arch === "x64" || process.arch === "arm64")));
+        ((process.platform === "linux" || process.platform === "android") && (process.arch === "x64" || process.arch === "arm64")));
     if (shouldPrepareDrvfsRecovery(params.allowDrvfsRenameRecovery)) {
       recoveryParent = retainDrvfsParent(parentPath, parentGuard.stat.dev);
       if (recoveryParent) recoveryIdentity = fsSync.fstatSync(handle.fd, { bigint: true });

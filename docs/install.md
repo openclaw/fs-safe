@@ -1,6 +1,6 @@
 # Install
 
-`fs-safe` is published to npm as `@openclaw/fs-safe`. It targets Node 22 or newer, ships ESM only, and works on macOS, Linux, and Windows.
+`fs-safe` is published to npm as `@openclaw/fs-safe`. It targets Node 22 or newer, ships ESM only, and works on macOS, Linux, Windows, and Android arm64 (API 26+). See the [Android native contract](native.md#android-arm64-api-26-and-newer) and [FreeBSD capability subset](native.md#freebsd-14-4-and-newer).
 
 ## Package managers
 

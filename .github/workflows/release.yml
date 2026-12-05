@@ -114,6 +114,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - label: android-arm64
+            os: ubuntu-24.04
+            target: aarch64-linux-android
+            cross: android
           - label: linux-x64-gnu
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -188,13 +192,21 @@ jobs:
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
 
+      - name: Set up Android NDK
+        if: matrix.cross == 'android'
+        uses: ./.github/actions/setup-android-ndk
+
       - name: Install cargo-zigbuild
         if: startsWith(matrix.cross, 'zig')
         run: cargo install cargo-zigbuild --version 0.23.4 --locked
 
       - name: Build native binding
-        if: matrix.cross == 'none'
+        if: matrix.cross == 'none' || matrix.cross == 'android'
         run: node scripts/build-native.mjs --release --target ${{ matrix.target }} --output-dir ../artifacts
+
+      - name: Verify Android ELF and 16 KiB page alignment
+        if: matrix.cross == 'android'
+        run: node scripts/check-android-elf.mjs "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" artifacts/fs-safe-native.android-arm64.node
 
       - name: Build GNU binding and verify glibc floor
         if: matrix.cross == 'zig-gnu'

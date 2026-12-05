@@ -14,6 +14,7 @@
     "binaryName": "fs-safe-native",
     "packageName": "@openclaw/fs-safe",
     "targets": [
+      "aarch64-linux-android",
       "x86_64-unknown-linux-gnu",
       "x86_64-unknown-linux-musl",
       "aarch64-unknown-linux-gnu",

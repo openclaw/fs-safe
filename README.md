@@ -62,7 +62,8 @@ pnpm add @openclaw/fs-safe
 
 Requires Node.js 22 or newer. Bun 1.4.2 is also supported with the
 [Bun runtime requirements](docs/install.md#bun-runtime), including the matching
-Rust addon on macOS and Linux. See
+Rust addon on macOS, Linux, and Android arm64 (API 26+). Android uses the guarded
+component walk with best-effort containment and never calls `openat2`. See
 [Installation](docs/install.md) for supported platforms and optional dependencies.
 
 Configure native policy before first use:

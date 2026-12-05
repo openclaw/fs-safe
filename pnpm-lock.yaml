@@ -214,6 +214,9 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(@types/node@26.6.11)(@vitest/coverage-v8@5.1.2)(vite@8.4.1(@types/node@26.6.11))
     optionalDependencies:
+      '@openclaw/fs-safe-android-arm64':
+        specifier: 0.28.2
+        version: link:packages/android-arm64
       '@openclaw/fs-safe-darwin-arm64':
         specifier: 0.28.2
         version: link:packages/darwin-arm64
@@ -249,6 +252,8 @@ importers:
         version: 3.10.2
 
   native: {}
+
+  packages/android-arm64: {}
 
   packages/darwin-arm64: {}
 

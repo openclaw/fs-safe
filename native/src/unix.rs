@@ -90,8 +90,9 @@ fn duplicate_cloexec(fd: i32) -> NativeResult<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(duplicated) })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn open_owned_beneath(root_fd: i32, rel_path: &str, flags: i32) -> NativeResult<OwnedFd> {
+    #[cfg(target_os = "linux")]
     use rustix::fs::{ResolveFlags, openat2};
 
     validate_beneath_path(rel_path)?;
@@ -110,23 +111,28 @@ pub(crate) fn open_owned_beneath(root_fd: i32, rel_path: &str, flags: i32) -> Na
     } else {
         Mode::empty()
     };
-    if !crate::linux_open::openat2_available() {
-        return crate::linux_open::open_fallback(root_fd, rel_path, oflags, mode);
+    #[cfg(target_os = "android")]
+    return crate::linux_open::open_fallback(root_fd, rel_path, oflags, mode);
+    #[cfg(target_os = "linux")]
+    {
+        if !crate::linux_open::openat2_available() {
+            return crate::linux_open::open_fallback(root_fd, rel_path, oflags, mode);
+        }
+        openat2(
+            borrowed(root_fd),
+            rel_path,
+            oflags,
+            mode,
+            ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
+        )
+        .map_err(|error| match error {
+            rustix::io::Errno::NOSYS => native_error(
+                "ENOTSUP",
+                "openat2 became unavailable after capability admission",
+            ),
+            error => os_error(error, "openat2 beneath root"),
+        })
     }
-    openat2(
-        borrowed(root_fd),
-        rel_path,
-        oflags,
-        mode,
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS,
-    )
-    .map_err(|error| match error {
-        rustix::io::Errno::NOSYS => native_error(
-            "ENOTSUP",
-            "openat2 became unavailable after capability admission",
-        ),
-        error => os_error(error, "openat2 beneath root"),
-    })
 }
 
 #[cfg(target_os = "macos")]
@@ -153,6 +159,8 @@ pub fn open_create_beneath(parent_fd: i32, name: &str, flags: i32, mode: u32) ->
             crate::linux_open::open_fallback(parent_fd, name, flags, Mode::from_bits_retain(mode as _))
         }
     };
+    #[cfg(target_os = "android")]
+    let opened = crate::linux_open::open_fallback(parent_fd, name, flags, Mode::from_bits_retain(mode as _));
     #[cfg(target_os = "macos")]
     let opened = macos::open_beneath_with_mode(parent_fd, name, flags.bits() as i32, mode);
     opened.map(OwnedFd::into_raw_fd)
@@ -205,7 +213,7 @@ pub fn create_temp_directory_beneath(parent_fd: i32, basename: &str) -> NativeRe
     match open_owned_beneath(parent_fd, basename, libc::O_RDONLY | flags) {
         Ok(child) => Ok((child.into_raw_fd(), false)),
         Err(error) if error.status == "EACCES" => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             let search = libc::O_PATH;
             // Darwin SDK O_SEARCH; same permission-independent route as Node admission.
             #[cfg(target_os = "macos")]
@@ -256,7 +264,7 @@ pub fn link_beneath(
 pub(crate) const RENAME_NOREPLACE_UNSUPPORTED: &str = "FS_SAFE_INTERNAL_RENAME_NOREPLACE_UNSUPPORTED";
 
 fn no_replace_error(error: rustix::io::Errno) -> crate::NativeError {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if matches!(error, rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS)
         || error == rustix::io::Errno::NOTSUP || error == rustix::io::Errno::OPNOTSUPP {
         // VFS requires EINVAL for unsupported flags (rename(2), VFS rename docs).
@@ -287,7 +295,7 @@ fn direct_rename_no_replace(
     crate::validate_child_basename(target_name)?;
     let result = source_name.into_with_c_str(|source_name| {
         target_name.into_with_c_str(|target_name| {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             // SAFETY: both names are live NUL-terminated buffers. renameat2
             // accepts raw integers and reports invalid or closed descriptors.
             let status = unsafe {
@@ -474,7 +482,7 @@ pub fn read_at(reader: &IndependentReader, buffer: &mut [u8], offset: u64) -> Na
         .map_err(|error| os_error(error, "read file at offset"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn create_exclusive_target(root_fd: i32, rel_path: &str) -> NativeResult<OwnedFd> {
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     open_owned_beneath(root_fd, rel_path, flags.bits() as i32)
@@ -591,7 +599,7 @@ fn file_path_matches_receipt(
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test, target_os = "android"))]
 fn owned_tree_removal_available_with_probe(
     parent_fd: i32,
     probe: impl FnOnce(i32, &CStr) -> NativeResult<OwnedFd>,
@@ -599,7 +607,7 @@ fn owned_tree_removal_available_with_probe(
     parent_fd >= 0 && probe(parent_fd, c".").is_ok()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn owned_tree_removal_available(parent_fd: i32) -> bool {
     // Probe the same openat2 flags as descent; never substitute openat.
     owned_tree_removal_available_with_probe(parent_fd, open_cleanup_directory)
@@ -634,6 +642,11 @@ pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResul
         rustix::io::Errno::NOSYS => native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"),
         error => os_error(error, "open owned cleanup child without mount crossing"),
     })
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn open_cleanup_directory(_parent_fd: i32, _name: &CStr) -> NativeResult<OwnedFd> {
+    Err(native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"))
 }
 
 #[cfg(target_os = "macos")]
@@ -914,7 +927,7 @@ pub fn clone_file_exclusive(
     clone_file_exclusive_with_sync(source_fd, target_root_fd, target_rel_path, true, false)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test, target_os = "android"))]
 pub(crate) fn ficlone_unavailable(error: rustix::io::Errno) -> bool {
     // Only call for FICLONE on a target just created with O_EXCL: its own
     // immutable/append-only destination EPERM cannot apply. Seccomp/LSM can
@@ -932,7 +945,7 @@ pub(crate) fn ficlone_unavailable(error: rustix::io::Errno) -> bool {
         || error == rustix::io::Errno::OPNOTSUPP
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test, target_os = "android"))]
 fn ficlone_copy_unavailable(error: rustix::io::Errno) -> bool {
     // ZFS can reject cloning dirty extents with EAGAIN or EIO while ordinary
     // reads still work. Only the clone syscall qualifies, and the caller must
@@ -941,7 +954,7 @@ fn ficlone_copy_unavailable(error: rustix::io::Errno) -> bool {
         || matches!(error, rustix::io::Errno::IO | rustix::io::Errno::AGAIN)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn terminal_clone_error(error: crate::NativeError) -> crate::NativeError {
     // Copy callers retry these capability codes. After mutation or failed
     // identity/readback checks, successful cleanup must not authorize a retry.
@@ -955,7 +968,7 @@ pub(crate) fn terminal_clone_error(error: crate::NativeError) -> crate::NativeEr
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn clone_file_exclusive_with_sync(
     source_fd: i32,
     target_root_fd: i32,
@@ -1416,7 +1429,7 @@ fn clear_macos_xattrs(fd: i32) -> NativeResult<()> {
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn copy_file_range_exclusive(
     source_fd: i32,
     target_root_fd: i32,
@@ -2537,7 +2550,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn rejected_copy_source_leaves_no_created_target() {
         let root = temp_root("copy-invalid-source");
         let parent = std::fs::File::open(&root).unwrap();
@@ -2595,7 +2608,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn negative_roots_are_rejected_before_path_lookup() {
         for fd in [libc::AT_FDCWD, i32::MIN, -1] {
@@ -2609,7 +2622,7 @@ mod tests {
         assert_eq!(error.status, "EINVAL");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     #[test]
     fn nested_rename_keeps_parent_admission_order_with_negative_roots() {
         let root = temp_root("rename-negative-nested");

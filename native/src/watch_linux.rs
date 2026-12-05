@@ -133,7 +133,9 @@ impl Backend {
         let mut failure = None;
         self.watches.retain(|wd, owners| {
             if !owners.is_empty() { return true; }
-            if unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), *wd) } < 0
+            // Type-directed cast: bionic libc declares wd as u32, glibc as c_int;
+            // `as _` infers the correct type per target.
+            if unsafe { libc::inotify_rm_watch(self.fd.as_raw_fd(), (*wd) as _) } < 0
                 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINVAL)
             {
                 failure.get_or_insert_with(|| error(operation));

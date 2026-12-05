@@ -144,6 +144,9 @@ describe("platform native loader", () => {
   });
 
   it("maps every platform target without probing the host", () => {
+    expect(__nativeTargetForTest("android", "arm64")).toBe("android-arm64");
+    expect(__nativeTargetForTest("android", "arm64", true)).toBe("android-arm64");
+    expect(__nativeTargetForTest("android", "x64")).toBeUndefined();
     expect(__nativeTargetForTest("linux", "x64")).toBe("linux-x64-gnu");
     expect(__nativeTargetForTest("linux", "x64", true)).toBe("linux-x64-musl");
     expect(__nativeTargetForTest("linux", "arm64")).toBe("linux-arm64-gnu");

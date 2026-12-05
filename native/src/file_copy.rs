@@ -199,7 +199,7 @@ impl FileCopyTask {
 
     fn copy_contents(&self, source: &OwnedFd, target: &OwnedFd) -> NativeResult<&'static str> {
         let mut offset = 0_u64;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.clone_mode == CloneMode::Auto {
             offset = match copy_file_ranges(
                 source.as_raw_fd(),
@@ -252,13 +252,13 @@ fn unsupported(code: &str) -> bool {
     matches!(code, "ENOTSUP" | "ENOSYS" | "EXDEV" | "EINVAL")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) enum RangeCopyOutcome {
     Complete(u64),
     Unsupported { offset: u64, error: crate::NativeError },
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) fn copy_file_ranges(
     source_fd: i32,
     target_fd: i32,

@@ -1,0 +1,97 @@
+name: Android arm64 native
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-arm64-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  native:
+    name: Build aarch64-linux-android native helper
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: 24
+      - uses: ./.github/actions/setup-android-ndk
+      - run: rustup target add aarch64-linux-android wasm32-unknown-unknown
+      - uses: ./.github/actions/setup-archive-llvm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Build the native helper for aarch64-linux-android
+        run: node scripts/build-native.mjs --release --target aarch64-linux-android --output-dir ../artifacts
+      - name: Verify Android ELF and 16 KiB page alignment
+        run: node scripts/check-android-elf.mjs "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" artifacts/fs-safe-native.android-arm64.node
+      - name: Compile Android native tests
+        run: |
+          set -euo pipefail
+          cargo test --locked -p fs-safe-native --target aarch64-linux-android --no-run --message-format=json > "$RUNNER_TEMP/android-tests.json"
+          node --input-type=module <<'NODE'
+          import { copyFileSync, chmodSync, readFileSync } from "node:fs";
+          import { resolve } from "node:path";
+          import { nativeTestExecutable } from "./scripts/build-native.mjs";
+          const executable = nativeTestExecutable(readFileSync(`${process.env.RUNNER_TEMP}/android-tests.json`, "utf8"), resolve("native/Cargo.toml"));
+          copyFileSync(executable, "artifacts/android-native-tests");
+          chmodSync("artifacts/android-native-tests", 0o755);
+          NODE
+      - name: Build syscall-denial proof launcher
+        run: |
+          set -euo pipefail
+          "$CC_aarch64_linux_android" -Wall -Wextra -Werror test/fixtures/android-seccomp.c -o artifacts/android-seccomp
+          "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" -h artifacts/fs-safe-native.android-arm64.node
+          "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" --dyn-syms --wide artifacts/fs-safe-native.android-arm64.node > artifacts/android-symbols.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fs-safe-native-aarch64-linux-android
+          path: |
+            artifacts/
+            dist/
+            package.json
+            packages/android-arm64/package.json
+            test/fixtures/android-native-proof.mjs
+          if-no-files-found: error
+          retention-days: 7
+
+  termux:
+    name: Android arm64 Termux behavior
+    needs: native
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fs-safe-native-aarch64-linux-android
+      - name: Run native confinement, publication and lock proof under bionic
+        run: |
+          set -euo pipefail
+          chmod +x artifacts/android-seccomp artifacts/android-native-tests
+          docker run --rm --security-opt seccomp=unconfined \
+            -v "$PWD:/proof:ro" \
+            termux/termux-docker@sha256:eb5108b5d2b1385a31a5ab9fd3de02f2f7a28c6c916992603b0f9adaca31ad14 \
+            bash -euo pipefail -c '
+              pkg update -y
+              pkg install -y nodejs-lts
+              cp -r /proof "$HOME/proof"
+              cd "$HOME/proof"
+              mkdir -p node_modules/@openclaw/fs-safe-android-arm64
+              cp packages/android-arm64/package.json node_modules/@openclaw/fs-safe-android-arm64/
+              cp artifacts/fs-safe-native.android-arm64.node node_modules/@openclaw/fs-safe-android-arm64/fs-safe-native.node
+              set +e
+              ./artifacts/android-seccomp --probe
+              probe_exit=$?
+              set -e
+              test "$probe_exit" -eq 159
+              ./artifacts/android-seccomp ./artifacts/android-native-tests android_open_tests --nocapture
+              ./artifacts/android-seccomp "$(command -v node)" --test test/fixtures/android-native-proof.mjs
+            '

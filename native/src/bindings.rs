@@ -7,7 +7,9 @@ mod archive_zip_name;
 mod task;
 #[cfg(test)]
 mod test_support;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg(all(test, target_os = "android"))]
+mod android_open_tests;
+#[cfg(any(target_os = "linux", target_os = "macos", windows, target_os = "android"))]
 mod watch;
 mod fast_file;
 mod hash_reader;
@@ -15,7 +17,7 @@ mod clone_tree;
 mod clone_metadata;
 mod directory_observation;
 mod root_verification;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod clone_linux;
 #[cfg(unix)]
 mod clone_unix;
@@ -25,17 +27,17 @@ mod clone_windows;
 mod copy_metadata_windows;
 #[cfg(windows)]
 mod copy_link_windows;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod copy_link_unix;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod copy_timestamps_unix;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "android"))]
 mod copy_contents;
 #[cfg(windows)]
 mod copy_windows;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod copy_linux;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod file_clone_linux;
 #[cfg(unix)]
 mod file_copy;
@@ -60,22 +62,22 @@ mod windows_appcontainer;
 mod darwin_security;
 #[cfg(unix)]
 mod staged_file;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod staged_symlink;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod entry_publication;
 #[cfg(windows)]
 mod entry_publication_windows;
 use fs_safe_archive_core::tar_meter;
 #[cfg(unix)]
 mod unix;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod linux_open;
 #[cfg(target_os = "linux")]
 mod file_write_lease;
 #[cfg(windows)]
 mod windows_test_hooks;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod move_noreplace;
 #[cfg(all(test, target_os = "linux"))]
 mod move_noreplace_tests;
@@ -284,9 +286,9 @@ pub fn open_beneath(
         .map(|fd| OpenBeneathResult {
             fd,
             containment: {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 let atomic = linux_open::openat2_available();
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
                 let atomic = false;
                 if atomic { "kernel-atomic" } else { "best-effort" }.to_owned()
             },
@@ -324,14 +326,14 @@ pub fn mkdir_child_beneath(
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 #[napi(object)]
 pub struct CreatedDirectory {
     pub fd: i32,
     pub created: bool,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 #[napi(js_name = "mkdirOpenChildBeneath")]
 pub fn mkdir_open_child_beneath(env: Env, parent_fd: i32, basename: String, mode: u32, flags: i32) -> Result<CreatedDirectory> {
     into_napi(env, platform::mkdir_open_child_beneath(parent_fd, &basename, mode, flags)
@@ -380,7 +382,7 @@ macro_rules! native_path_pair_operation {
 native_path_pair_operation!(link_beneath, "linkBeneath");
 native_path_pair_operation!(rename_no_replace, "renameNoReplace");
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[napi(js_name = "moveNoReplaceFallback")]
 pub fn move_no_replace_fallback(
     env: Env, source_fd: i32, source: String, target_fd: i32, target: String,
