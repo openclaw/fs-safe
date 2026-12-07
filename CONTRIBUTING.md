@@ -70,8 +70,11 @@ own this repository's prepared toolchain, source-proof, and lease cleanup rules.
 ## Pull Requests
 
 - Keep one logical change per pull request.
-- Use a conventional title such as
-  `fix(root): reject replaced parent directory`.
+- Use `type(scope): <what changes for the person affected>` for PR titles.
+  Types: `feat`, `fix`, `improve`, `refactor`, `docs`, `chore`. Name the affected
+  task and symptom or outcome, not just the implementation. For internal-only
+  work, name the real developer or operator workflow without inventing an
+  end-user benefit; for example, `fix(root): reject replaced parent directory`.
 - Explain the problem, chosen solution, and security or compatibility impact.
 - Add focused regression tests for behavior changes.
 - Update docs and exports together for new public APIs.
