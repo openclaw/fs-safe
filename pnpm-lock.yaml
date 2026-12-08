@@ -202,8 +202,8 @@ importers:
         specifier: 5.0.1
         version: 5.0.1(supports-color@7.2.0)
       tar:
-        specifier: 8.0.5
-        version: 8.0.5
+        specifier: 8.1.3
+        version: 8.1.3
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -1648,8 +1648,8 @@ packages:
     resolution: {integrity: sha512-qpCAvRl9stuOHveKsn7HncJRvv501qIacKzQlO/+Lwxc9+0q2wLyv4Dfvt80/DPn2pqOBsJdDiogXGR9+OvwRw==}
     engines: {node: '>=8'}
 
-  tar@8.0.5:
-    resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
+  tar@8.1.3:
+    resolution: {integrity: sha512-fHIMw03Uyq1N9ZKZhNjz3lEgr/vvZ8FtkVMxkXVSNFnNGZiSeEelLsP3RkVEq8kZbyT7u8schJSKAuMZpyOIEg==}
     engines: {node: '>=22'}
 
   tinybench@6.2.3:
@@ -2931,7 +2931,7 @@ snapshots:
     dependencies:
       has-flag: 4.0.0
 
-  tar@8.0.5: {}
+  tar@8.1.3: {}
 
   tinybench@6.2.3: {}
 
