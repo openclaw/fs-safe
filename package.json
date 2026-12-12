@@ -216,7 +216,7 @@
   },
   "devDependencies": {
     "@emnapi/runtime": "2.0.0-beta.5",
-    "@napi-rs/cli": "3.11.1",
+    "@napi-rs/cli": "3.12.0",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "acorn": "8.19.0",
@@ -224,10 +224,10 @@
     "istanbul-lib-coverage": "3.2.2",
     "istanbul-lib-report": "3.0.1",
     "istanbul-reports": "3.2.0",
-    "sigstore": "5.0.1",
-    "tar": "8.0.5",
+    "sigstore": "5.0.2",
+    "tar": "8.1.7",
     "typescript": "^7.0.2",
-    "vite": "8.4.1",
+    "vite": "8.4.2",
     "vitest": "5.1.2"
   },
   "engines": {
