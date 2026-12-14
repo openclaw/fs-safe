@@ -23,19 +23,27 @@ function hasImmediateUnlink(root: string): boolean {
   const probe = path.join(root, "unlink-capability");
   const fd = fsSync.openSync(probe, "wx");
   let immediate = false;
+  let unlinkSucceeded = false;
   try {
     const original = fsSync.fstatSync(fd, { bigint: true });
-    fsSync.unlinkSync(probe);
-    const remaining = fsSync.lstatSync(probe, { bigint: true, throwIfNoEntry: false });
-    immediate = remaining === undefined;
-    if (remaining) {
-      expect({ dev: remaining.dev, ino: remaining.ino }).toEqual({ dev: original.dev, ino: original.ino });
+    try {
+      fsSync.unlinkSync(probe);
+      unlinkSucceeded = true;
+      const remaining = fsSync.lstatSync(probe, { bigint: true, throwIfNoEntry: false });
+      immediate = remaining === undefined;
+      if (remaining) {
+        expect({ dev: remaining.dev, ino: remaining.ino }).toEqual({ dev: original.dev, ino: original.ino });
+      }
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "EBUSY" && code !== "EPERM") throw error;
     }
   } finally {
     fsSync.closeSync(fd);
   }
-  // Only a name retained until the last close is an unsupported capability.
-  // Unexpected probe errors or a surviving entry fail instead of skipping.
+  // Some filesystems deny unlink or stat while the file is open. Require
+  // cleanup after close so a persistent permission failure still fails.
+  if (!unlinkSucceeded) fsSync.unlinkSync(probe);
   expect(fsSync.lstatSync(probe, { throwIfNoEntry: false })).toBeUndefined();
   return immediate;
 }
@@ -72,7 +80,7 @@ describe("regular read disappearance causes", () => {
 
   it("retains real unlink failure and closes the unread async descriptor", async (context) => {
     const root = await tempRoot("fs-safe-regular-unlink-");
-    if (!hasImmediateUnlink(root)) context.skip("This filesystem retains an unlinked name until the last descriptor closes");
+    if (!hasImmediateUnlink(root)) context.skip("This filesystem cannot unlink an open file and observe its absence immediately");
     const filePath = path.join(root, "value");
     await fs.writeFile(filePath, "abc");
     const lstat = fsSync.lstatSync.bind(fsSync);
@@ -112,7 +120,7 @@ describe("regular read disappearance causes", () => {
 
   it("retains real unlink failure and closes the unread sync descriptor", async (context) => {
     const root = await tempRoot("fs-safe-regular-sync-unlink-");
-    if (!hasImmediateUnlink(root)) context.skip("This filesystem retains an unlinked name until the last descriptor closes");
+    if (!hasImmediateUnlink(root)) context.skip("This filesystem cannot unlink an open file and observe its absence immediately");
     const filePath = path.join(root, "value");
     await fs.writeFile(filePath, "abc");
     const lstat = fsSync.lstatSync.bind(fsSync);
