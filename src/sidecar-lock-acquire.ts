@@ -1,5 +1,6 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { sidecarPublicationAdmission } from "./sidecar-lock-publication-context.js";
 import { FsSafeError } from "./errors.js";
 import { fileObservation } from "./file-observation.js";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
@@ -255,18 +256,19 @@ export async function acquireSidecarLock<TPayload extends Record<string, unknown
         await waitForRetry();
         continue;
       }
+      const publication = { raw, assertCurrent: assertAdmissionToken };
       try {
         if (lockRoot) {
           const relativeLockPath = relativeSidecarLockPath(lockRoot, lockPath);
           const observation = fileObservation();
           try {
-            await observation.run(() => lockRoot.create(relativeLockPath, raw, {
+            await observation.run(() => sidecarPublicationAdmission.run(publication, () => lockRoot.create(relativeLockPath, raw, {
               mkdir: true, mode: 0o600,
               ...sidecarRetainedCreate({
                 retain(fd, parent, nativeParent) { retainedSidecar = retainCreatedSidecar(lockPath, raw, fd, parent, nativeParent); },
                 cleanup(fd, parent, identity) { cleanupCreatedSidecar(lockPath, raw, fd, parent, identity); },
               }),
-            }));
+            })));
           } catch (error) {
             let cause: unknown = error;
             for (let depth = 0; depth < 4 && cause && typeof cause === "object"; depth++) {
@@ -309,11 +311,11 @@ export async function acquireSidecarLock<TPayload extends Record<string, unknown
             exclusiveCreateConflict = pathname === lockPath && (createError as NodeJS.ErrnoException).code === "EEXIST";
             throw createError;
           };
-          const created = await createSidecarFile(lockPath, raw, async pathname => {
+          const created = await sidecarPublicationAdmission.run(publication, () => createSidecarFile(lockPath, raw, async pathname => {
             try { return await createNativeExclusiveFile(pathname, 0o600) ?? await fs.open(pathname, fsSync.constants.O_WRONLY | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL |
               (process.platform !== "win32" ? fsSync.constants.O_NOFOLLOW ?? 0 : 0), 0o600); }
             catch (error) { return failedOpen(error, pathname); }
-          }, { onConflict: failedOpen });
+          }, { onConflict: failedOpen }));
           handle = created.handle;
           createdSnapshot = { raw, payload, stat: created.identity, ownershipToken };
         }
