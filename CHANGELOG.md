@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
+
 ## 0.29.0 - 2026-12-05
 
 **Highlights:** Native Android arm64 support, opt-in zero-range operations, and focused imports, with NFS lock fixes and security hardening for Windows cleanup and permissions.
