@@ -62,13 +62,13 @@ export async function verifyWindowsPackage(manifest, packageName, tarball) {
   const { list } = await import("tar");
   let matches = 0;
   let actual;
-  await list({ file: tarball, onReadEntry(entry) {
+  await list({ file: tarball, async onEntry(entry) {
     if (entry.path !== `package/${expected.packed}`) return;
     matches++;
     assert.equal(entry.type, "File", `${expected.file}: packed binary must be a regular file`);
     const hash = createHash("sha256");
-    entry.on("data", (chunk) => hash.update(chunk));
-    entry.on("end", () => { actual = hash.digest("hex"); });
+    for await (const chunk of entry.body) hash.update(chunk);
+    actual = hash.digest("hex");
   } });
   assert.equal(matches, 1, `${expected.file}: expected exactly one packed binary`);
   assert.equal(actual, manifest.files[expected.file].signedSha256, `${expected.file}: packed bytes differ from the verified signed binary`);

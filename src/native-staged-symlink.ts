@@ -235,8 +235,8 @@ export async function retainSymlinkInDirectory(options: {
   expected: StagedSymlinkExpected;
   assertBeforeMutation: () => void;
 }): Promise<StagedSymlink> {
-  if (process.platform !== "linux" && process.platform !== "darwin") {
-    throw new FsSafeError("unsupported-platform", "retained symlinks require Linux or macOS");
+  if (process.platform !== "linux" && process.platform !== "android" && process.platform !== "darwin") {
+    throw new FsSafeError("unsupported-platform", "retained symlinks require Linux, Android or macOS");
   }
   const native = requireNativeBinding();
   if ([

@@ -28,7 +28,7 @@ fn retained_handle_has_only_metadata_authority_and_pins_unlinked_inode() {
     let flags = rustix::fs::fcntl_getfl(&held).unwrap();
     #[cfg(target_os = "macos")]
     assert!(flags.contains(OFlags::from_bits_retain(libc::O_EVTONLY as u32)));
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     assert!(flags.contains(OFlags::PATH));
     assert!(rustix::io::fcntl_getfd(&held).unwrap().contains(rustix::io::FdFlags::CLOEXEC));
     let before = rustix::fs::fstat(&held).unwrap();

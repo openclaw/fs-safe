@@ -1,0 +1,15 @@
+name: Set up Android NDK
+description: Pin the Android arm64 cross compiler and API 26 deployment floor
+runs:
+  using: composite
+  steps:
+    - name: Install NDK r27b
+      shell: bash
+      run: |
+        set -euo pipefail
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.1.12297006'
+        toolchain="$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
+        echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
+        echo "AR_aarch64_linux_android=$toolchain/llvm-ar" >> "$GITHUB_ENV"
+        echo "ANDROID_NDK_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"

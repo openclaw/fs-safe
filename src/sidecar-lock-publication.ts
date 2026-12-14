@@ -10,6 +10,7 @@ import { getNativeBinding } from "./native.js";
 import { noReplaceUnavailable } from "./native-noreplace.js";
 import type { NativeWriteParent } from "./pinned-write-types.js";
 import { getFsSafeTestHooks } from "./test-hooks.js";
+import { sidecarParentDefersUnlink } from "./sidecar-lock-filesystem.js";
 
 function optionalDirectoryPersistence(error: unknown): boolean {
   return ["EACCES", "EPERM", "EINVAL", "ENOTSUP", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException)?.code ?? "");
@@ -123,6 +124,8 @@ class SidecarPublication {
       }
     }
     if (!this.published) {
+      // NFS retains an open, unlinked stage as a second hidden `.nfs*` link.
+      if (sidecarParentDefersUnlink(this.targetPath, this.parentIdentity.dev, native)) return false;
       try {
         if (native?.binding.linkBeneath) native.binding.linkBeneath(native.fd, source, native.fd, target);
         else fs.linkSync(this.temporaryPath, this.targetPath);

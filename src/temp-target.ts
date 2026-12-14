@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { removePath } from "./remove-path.js";
 import { fitFileNameToPortableComponent, suffixWindowsReservedDeviceName } from "./filename.js";
 import { sameFileIdentityForCleanup, type FileIdentityStat } from "./file-identity.js";
 import {
@@ -152,7 +153,7 @@ async function cleanupTempDir(
     if (!current || !sameFileIdentityForCleanup(current, identity)) {
       return;
     }
-    await fs.rm(dir, { recursive: true, force: true });
+    await removePath(dir, { recursive: true, force: true });
   } catch (err) {
     if (!hasNodeErrorCode(err, "ENOENT")) {
       onCleanupError?.(err);

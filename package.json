@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/fs-safe",
-  "version": "0.28.2",
+  "version": "0.29.0",
   "description": "Capability-style filesystem roots for Node.js apps that handle untrusted relative paths.",
   "keywords": [
     "filesystem",
@@ -69,6 +69,22 @@
     "./advanced": {
       "types": "./dist/advanced.d.ts",
       "default": "./dist/advanced.js"
+    },
+    "./file-identity": {
+      "types": "./dist/file-identity-public.d.ts",
+      "default": "./dist/file-identity-public.js"
+    },
+    "./file-io": {
+      "types": "./dist/file-io.d.ts",
+      "default": "./dist/file-io.js"
+    },
+    "./regular-file": {
+      "types": "./dist/regular-file.d.ts",
+      "default": "./dist/regular-file.js"
+    },
+    "./root-path": {
+      "types": "./dist/root-path-public.d.ts",
+      "default": "./dist/root-path-public.js"
     },
     "./json": {
       "types": "./dist/json.d.ts",
@@ -185,33 +201,34 @@
     "archive:interop:writer": "cargo run --locked --quiet -p fs-safe-archive-core --example directory-link-reproducer"
   },
   "optionalDependencies": {
-    "@openclaw/fs-safe-darwin-arm64": "0.28.2",
-    "@openclaw/fs-safe-darwin-x64": "0.28.2",
-    "@openclaw/fs-safe-freebsd-arm64": "0.28.2",
-    "@openclaw/fs-safe-freebsd-x64": "0.28.2",
-    "@openclaw/fs-safe-linux-arm64-gnu": "0.28.2",
-    "@openclaw/fs-safe-linux-arm64-musl": "0.28.2",
-    "@openclaw/fs-safe-linux-x64-gnu": "0.28.2",
-    "@openclaw/fs-safe-linux-x64-musl": "0.28.2",
-    "@openclaw/fs-safe-win32-arm64-msvc": "0.28.2",
-    "@openclaw/fs-safe-win32-x64-msvc": "0.28.2",
+    "@openclaw/fs-safe-android-arm64": "0.29.0",
+    "@openclaw/fs-safe-darwin-arm64": "0.29.0",
+    "@openclaw/fs-safe-darwin-x64": "0.29.0",
+    "@openclaw/fs-safe-freebsd-arm64": "0.29.0",
+    "@openclaw/fs-safe-freebsd-x64": "0.29.0",
+    "@openclaw/fs-safe-linux-arm64-gnu": "0.29.0",
+    "@openclaw/fs-safe-linux-arm64-musl": "0.29.0",
+    "@openclaw/fs-safe-linux-x64-gnu": "0.29.0",
+    "@openclaw/fs-safe-linux-x64-musl": "0.29.0",
+    "@openclaw/fs-safe-win32-arm64-msvc": "0.29.0",
+    "@openclaw/fs-safe-win32-x64-msvc": "0.29.0",
     "jszip": "^3.10.2"
   },
   "devDependencies": {
-    "@emnapi/runtime": "2.0.0-beta.3",
-    "@napi-rs/cli": "3.10.12",
-    "@types/node": "^26.6.6",
-    "@vitest/coverage-v8": "5.1.1",
+    "@emnapi/runtime": "2.0.0-beta.5",
+    "@napi-rs/cli": "3.12.0",
+    "@types/node": "^26.6.11",
+    "@vitest/coverage-v8": "5.1.2",
     "acorn": "8.19.0",
-    "fast-check": "^4.10.2",
+    "fast-check": "^4.11.0",
     "istanbul-lib-coverage": "3.2.2",
     "istanbul-lib-report": "3.0.1",
     "istanbul-reports": "3.2.0",
-    "sigstore": "5.0.1",
-    "tar": "7.5.23",
+    "sigstore": "5.0.2",
+    "tar": "8.1.7",
     "typescript": "^7.0.2",
-    "vite": "8.3.8",
-    "vitest": "^5.1.0"
+    "vite": "8.4.2",
+    "vitest": "5.1.2"
   },
   "engines": {
     "node": ">=22"

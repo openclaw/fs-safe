@@ -6,7 +6,8 @@ description: "How fs-safe loads its platform-specific native filesystem primitiv
 # Native helper policy
 
 `@openclaw/fs-safe` declares exact-version optional packages for Linux
-x64/arm64 (glibc or musl), macOS x64/arm64, Windows x64/arm64, and FreeBSD x64/arm64.
+x64/arm64 (glibc or musl), macOS x64/arm64, Windows x64/arm64, Android arm64 (API 26+), and FreeBSD x64/arm64.
+Android always uses the [guarded openat walk](native.md#android-arm64-api-26-and-newer), with best-effort containment and no `openat2` probe.
 The FreeBSD 14.4+ bindings expose the [qualified subset](native.md#freebsd-14-4-and-newer).
 Package-manager
 OS, CPU, and libc filters install only the matching package. The loader requires

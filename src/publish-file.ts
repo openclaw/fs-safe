@@ -373,7 +373,7 @@ export async function publishFileExclusive(params: {
           targetNativeParent!.handle.fd, targetNativeParent!.basename,
         ], sourceExactIdentity, false, "file publication");
       } catch (error) {
-        if (isNoReplaceUnavailable(error) && getFsSafeNativeConfig().mode === "auto" && process.platform === "linux") {
+        if (isNoReplaceUnavailable(error) && getFsSafeNativeConfig().mode === "auto" && (process.platform === "linux" || process.platform === "android")) {
           renamedTarget = await publishRenameFallback({
             binding, source, sourcePath, targetPath, identity: sourceExactIdentity, failure,
             sourceParent: { fd: sourceNativeParent!.handle.fd, basename: sourceNativeParent!.basename },

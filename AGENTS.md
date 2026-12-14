@@ -22,6 +22,7 @@ secret handling are security-sensitive public contracts.
 Edit `AGENTS.md` directly; do not add `CLAUDE.md` aliases.
 Shared maintainer skills live in `openclaw/agent-skills`; do not vendor copies
 into this repository unless a repo-specific snapshot is intentionally required.
+Before Crabbox work, read [Crabbox validation](CONTRIBUTING.md#crabbox-validation).
 
 ## Security Boundaries
 
@@ -75,4 +76,6 @@ Run the smallest relevant test while iterating. Run `pnpm check` and
 - Use conventional commit and pull request titles.
 - Do not edit dependency lockfiles by hand.
 - Never commit credentials, private paths, private hosts, or unredacted logs.
-- Run the shared `autoreview` skill before shipping non-trivial changes.
+- Before shipping non-trivial changes, reuse a completed ClawSweeper review
+  covering the entire final diff. If coverage is missing, stale, or uncertain,
+  run the shared `autoreview` skill locally instead of waiting for the bot.

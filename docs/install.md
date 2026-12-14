@@ -1,6 +1,6 @@
 # Install
 
-`fs-safe` is published to npm as `@openclaw/fs-safe`. It targets Node 22 or newer, ships ESM only, and works on macOS, Linux, and Windows.
+`fs-safe` is published to npm as `@openclaw/fs-safe`. It targets Node 22 or newer, ships ESM only, and works on macOS, Linux, Windows, and Android arm64 (API 26+). See the [Android native contract](native.md#android-arm64-api-26-and-newer) and [FreeBSD capability subset](native.md#freebsd-14-4-and-newer).
 
 ## Package managers
 
@@ -102,6 +102,10 @@ Use the main entry for the common surface, or the focused subpaths when you want
 | `@openclaw/fs-safe/guest` | [Guest filesystem protocol](guest.md): Python source and exit constants for caller-owned transports. |
 | `@openclaw/fs-safe/config` | Process-global native helper and lock defaults. |
 | `@openclaw/fs-safe/path` | `isPathInside`, `safeRealpathSync`, `isWithinDir`, error helpers. |
+| `@openclaw/fs-safe/file-identity` | File identity comparison and exact identity types. |
+| `@openclaw/fs-safe/file-io` | Guarded root-file opens and copies, bounded and positional reads, descriptor transfers and writes. |
+| `@openclaw/fs-safe/regular-file` | Regular-file reads, stats, and appends with their existing path and identity checks. |
+| `@openclaw/fs-safe/root-path` | Root-path resolution, existing-prefix resolution, and suffix-alias probes. |
 | `@openclaw/fs-safe/output` | Guarded staging/finalization for libraries that require an absolute output path. |
 | `@openclaw/fs-safe/json` | `tryReadJson`, `readJson`, `readJsonIfExists`, `writeJson`, sync variants. |
 | `@openclaw/fs-safe/store` | `fileStore()`, `fileStoreSync()`, and `jsonStore<T>()`. |

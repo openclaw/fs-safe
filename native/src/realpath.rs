@@ -1,6 +1,6 @@
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 use crate::task::NativeTask;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 use napi::bindgen_prelude::AsyncTask;
 use napi_derive::napi;
 use std::collections::HashSet;
@@ -192,7 +192,7 @@ pub fn canonicalize_path(path: String, ordinary: bool) -> NativeRealpathResult {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 #[napi(js_name = "canonicalizePathAsync")]
 pub fn canonicalize_path_async(
     path: String,

@@ -52,7 +52,7 @@ export function nativeMoveNoReplace(
       }
     }
   }
-  if (!allowFallback || process.platform !== "linux" || !binding.moveNoReplaceFallback || !expected) throw unavailable;
+  if (!allowFallback || (process.platform !== "linux" && process.platform !== "android") || !binding.moveNoReplaceFallback || !expected) throw unavailable;
   try {
     binding.moveNoReplaceFallback(...paths, expected.dev, expected.ino);
     return expected.isFile() ? "link-unlink" : undefined;

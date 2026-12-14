@@ -15,6 +15,7 @@ import { tarFixture } from "./helpers/archive-fuzz.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
 import { unifiedFixture, unicodeNames } from "./helpers/archive-unified.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import * as cleanup from "../src/remove-path.js";
 
 const { tempRoot } = useRealTempDirs();
 const filesOnly: ArchiveEntryFilter = ({ kind }) => kind === "file" || kind === "directory" ? "extract" : "skip";
@@ -54,8 +55,8 @@ it.skipIf(!paxNative)("does not start native inspection after timing out during 
     }
     return handle;
   });
-  const realRm = fs.rm.bind(fs);
-  vi.spyOn(fs, "rm").mockImplementation(async (...args: Parameters<typeof fs.rm>) => {
+  const realRm = cleanup.removePath;
+  vi.spyOn(cleanup, "removePath").mockImplementation(async (...args) => {
     await realRm(...args);
     if (String(args[0]).includes("fs-safe-archive-input-")) cleaned.resolve();
   });

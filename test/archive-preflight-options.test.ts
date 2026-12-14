@@ -124,8 +124,8 @@ describe("structural public preflight options", () => {
     class Options extends Policy {}
     const check = createTarEntryPreflightChecker(new Options());
     // The documented custom-extractor hook runs before node-tar starts member output.
-    const extract = () => tar.x({ sync: true, cwd: rootDir, onReadEntry: check })
-      .end(tarFixture([{ path: "value", body: "synthetic" }]));
+    const extract = () => tar.extractSync({ cwd: rootDir, onEntry: check,
+      input: tarFixture([{ path: "value", body: "synthetic" }]) });
     if (allowed) {
       extract();
       expect(await fs.readFile(path.join(rootDir, "value"), "utf8")).toBe("synthetic");

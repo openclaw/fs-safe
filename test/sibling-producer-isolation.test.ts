@@ -13,6 +13,7 @@ import { writeExternalFileWithinRoot } from "../src/output.js";
 import { writeSiblingTempFile } from "../src/sibling-temp.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
 import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
+import * as cleanup from "../src/remove-path.js";
 
 const { tempRoot } = useRealTempDirs();
 let native: NativeBinding | undefined;
@@ -281,11 +282,14 @@ for (const api of ["temp", "output"] as const) {
       await expect(f.run(async (candidate) => {
         sourcePath = candidate;
         await fs.writeFile(candidate, "producer");
-      })).rejects.toMatchObject({ code: "path-mismatch" });
-      expect(sourceInspections).toBe(2);
+      })).rejects.toMatchObject({
+        name: "AggregateError",
+        errors: [expect.objectContaining({ code: "path-mismatch" }), expect.objectContaining({ code: "path-mismatch" })],
+      });
+      expect(sourceInspections).toBe(4);
       expect(await fs.readFile(f.final, "utf8")).toBe("old");
-      expect(await fs.readdir(f.dir)).toEqual(["final.bin"]);
-      await expect(fs.lstat(path.dirname(sourcePath))).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await fs.readdir(f.dir)).sort()).toEqual(["final.bin", path.basename(path.dirname(sourcePath))].sort());
+      expect(await fs.readFile(sourcePath, "utf8")).toBe("producer");
     });
 
     it.each(["EXDEV", "EPERM"])("fails closed when hard-link handoff reports %s", async (code) => {
@@ -307,9 +311,9 @@ for (const api of ["temp", "output"] as const) {
         configureFsSafeNative({ mode: "require" });
       }
       const cleanupFailure = new Error(`${backend} workspace cleanup failed`);
-      const realRm = fs.rm.bind(fs);
+      const realRm = cleanup.removePath;
       let workspace = "";
-      vi.spyOn(fs, "rm").mockImplementation(async (...args: Parameters<typeof fs.rm>) => {
+      vi.spyOn(cleanup, "removePath").mockImplementation(async (...args) => {
         if (workspace && path.resolve(String(args[0])) === workspace) throw cleanupFailure;
         await realRm(...args);
       });

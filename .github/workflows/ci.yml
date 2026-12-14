@@ -26,6 +26,11 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  android-native:
+    if: github.event_name != 'workflow_dispatch' || !inputs.windows_package_capacity_proof
+    name: Android target
+    uses: ./.github/workflows/android-arm64-native.yml
+
   # Capacity dispatch proves only the Windows producer/consumer closure.
   # Ordinary CI and the independently opted-in credential proof keep their owners.
   freebsd-native:
@@ -46,7 +51,7 @@ jobs:
         uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -83,7 +88,7 @@ jobs:
           run_install: false
 
       - name: Set up exact Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
@@ -209,7 +214,7 @@ jobs:
           run_install: false
 
       - name: Set up exact Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: pnpm
@@ -1511,12 +1516,12 @@ jobs:
       - name: Test bounded hashing with required native binding
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/file-hash-options.test.ts
+        run: pnpm test test/file-hash-options.test.ts test/zero-ranges.test.ts test/zero-ranges-edges.test.ts test/zero-ranges-dispatch.test.ts
 
       - name: Test Windows descriptor ACL admission with required native binding
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/secure-file-windows-descriptor.test.ts test/secure-file-windows-native.test.ts test/owner-dacl-batch.windows.test.ts
+        run: pnpm test test/secure-file-windows-descriptor.test.ts test/secure-file-windows-native.test.ts test/owner-dacl-batch.windows.test.ts test/permissions-windows-callback.test.ts test/windows-callback-facts.test.ts
 
       - name: Test Windows owner benchmark control with required native binding
         if: runner.os == 'Windows'
@@ -1565,7 +1570,7 @@ jobs:
       - name: Test Root sidecar admission with required native binding
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/root-create-only-preflight.test.ts test/sidecar-lock-mtime-handoff.test.ts test/sidecar-lock-root-admission.test.ts test/sidecar-lock-root-ancestry.test.ts test/sidecar-lock-root-budget.test.ts test/sidecar-lock-root-resolver.test.ts test/sidecar-lock-root-unlink.test.ts test/sidecar-lock-unlink-siblings.test.ts test/file-lock-sync-stale.test.ts test/file-lock-sync-release.test.ts
+        run: pnpm test test/root-create-only-preflight.test.ts test/sidecar-lock-mtime-handoff.test.ts test/sidecar-lock-root-admission.test.ts test/sidecar-lock-root-ancestry.test.ts test/sidecar-lock-root-budget.test.ts test/sidecar-lock-root-resolver.test.ts test/sidecar-lock-root-unlink.test.ts test/sidecar-lock-unlink-siblings.test.ts test/file-lock-sync-stale.test.ts test/file-lock-sync-release.test.ts test/sidecar-lock-nfs-publication.test.ts test/sidecar-lock-filesystem.test.ts
 
       - name: Test canonical archive filter paths with required native binding
         env:
@@ -1682,9 +1687,9 @@ jobs:
             node scripts/native-mode-smoke.mjs off
             FS_SAFE_NATIVE_MODE=require pnpm test test/pipe.test.ts test/native-worker-fd-ownership.test.ts
             FS_SAFE_NATIVE_MODE=require pnpm test test/root-remove-native-integration.test.ts test/root-move-replace-native-integration.test.ts
-            FS_SAFE_NATIVE_MODE=require pnpm test test/file-hash-options.test.ts
+            FS_SAFE_NATIVE_MODE=require pnpm test test/file-hash-options.test.ts test/zero-ranges.test.ts test/zero-ranges-edges.test.ts test/zero-ranges-dispatch.test.ts
             node scripts/sidecar-contention-proof.mjs require
-            FS_SAFE_NATIVE_MODE=require pnpm test test/root-create-only-preflight.test.ts test/sidecar-lock-mtime-handoff.test.ts test/sidecar-lock-root-admission.test.ts test/sidecar-lock-root-ancestry.test.ts test/sidecar-lock-root-budget.test.ts test/sidecar-lock-root-resolver.test.ts test/sidecar-lock-root-unlink.test.ts test/sidecar-lock-unlink-siblings.test.ts test/file-lock-sync-stale.test.ts test/file-lock-sync-release.test.ts
+            FS_SAFE_NATIVE_MODE=require pnpm test test/root-create-only-preflight.test.ts test/sidecar-lock-mtime-handoff.test.ts test/sidecar-lock-root-admission.test.ts test/sidecar-lock-root-ancestry.test.ts test/sidecar-lock-root-budget.test.ts test/sidecar-lock-root-resolver.test.ts test/sidecar-lock-root-unlink.test.ts test/sidecar-lock-unlink-siblings.test.ts test/file-lock-sync-stale.test.ts test/file-lock-sync-release.test.ts test/sidecar-lock-nfs-publication.test.ts test/sidecar-lock-filesystem.test.ts
             FS_SAFE_PAX_REQUIRE_NATIVE=1 pnpm test test/native-unix-descriptor-admission.test.ts test/native-owned-tree.test.ts test/native-write-containment.test.ts test/native-staging-regression.test.ts test/staged-file.test.ts test/staged-file-failures.test.ts test/staged-symlink.test.ts test/staged-symlink-error-settlement.test.ts test/native-archive-equivalence.test.ts test/native-publish-equivalence.test.ts test/archive-unified.test.ts test/archive-wasm-abi.test.ts test/archive-pax.test.ts test/archive-pax-compressed.test.ts test/archive-tar-strip.test.ts test/archive-tar-framing.test.ts test/archive-tar-framing-compressed.test.ts test/archive-gzip-integrity.test.ts test/archive-gzip-container.test.ts
             FS_SAFE_NATIVE_MODE=require pnpm test test/root-write-mode.test.ts test/root-write-verification.test.ts test/root-write-lifetime.test.ts test/root-write-exact-identity.test.ts test/secret-write-publication.test.ts test/secret-write-preparation.test.ts test/native-write-mode-ownership.test.ts test/native-created-cleanup.test.ts test/file-mode-facades.test.ts test/native-private-creation.test.ts
             FS_SAFE_NATIVE_MODE=require pnpm test test/copy-root-file-sync.test.ts test/root-copy-options.test.ts test/root-copy-read-identity.test.ts test/root-copy-symlink-policy.test.ts test/root-copy-windows-publication.test.ts test/root-parent-symlink-policy.test.ts test/root-mutation-authority.test.ts test/root-mutation-dispatch.test.ts test/native-mutation-policy-admission.test.ts test/native-mutation-policy-integration.test.ts test/native-parent-captured-identity.test.ts test/pinned-mutation-receipt-walk.test.ts test/root-shared-js-mutation-policy.test.ts test/root-windows-legacy-policy-boundaries.test.ts
@@ -1783,7 +1788,7 @@ jobs:
       - name: Run native suite including real Node Workers
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test native
+        run: pnpm test native test/permissions-windows-callback.test.ts test/windows-callback-facts.test.ts
 
       - name: Prove Windows long paths and unchanged historical reproduction
         env:

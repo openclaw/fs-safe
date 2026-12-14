@@ -19,6 +19,12 @@ const budgets = {
   auto: { tar: { async: [268, 196], total: [3177, 2546] }, zip: { async: [268, 196], total: [3186, 2556] } },
   off: { tar: { async: [455, 383], total: [4280, 3649] }, zip: { async: [530, 458], total: [4834, 4204] } },
 } as const;
+// Both archive backends use explicit no-follow staging cleanup on Windows.
+// Measured Node 22 totals for this same fixture, durable then default.
+const windowsTotals = {
+  auto: { tar: [3835, 3185], zip: [3850, 3200] },
+  off: { tar: [5314, 4665], zip: [5489, 4839] },
+} as const;
 
 for (const backend of ["auto", "off"] as const) {
   describe.skipIf(backend === "auto" && !paxNative)(`archive sync budget: native ${backend}`, () => {
@@ -67,7 +73,9 @@ for (const backend of ["auto", "off"] as const) {
             const metadata = ["p.lstat", "p.stat", "p.realpath", "h.stat"]
               .reduce((sum, name) => sum + (observed.counts[name] ?? 0), 0);
             expect(observed.asyncTotal() - metadata, diagnostic).toBeLessThanOrEqual(Math.ceil(budget.async[index] * 1.1));
-            expect(observed.total(), diagnostic).toBeLessThanOrEqual(Math.ceil(budget.total[index] * 1.1));
+            const totalBudget = process.platform === "win32"
+              ? windowsTotals[backend][kind][index] : budget.total[index];
+            expect(observed.total(), diagnostic).toBeLessThanOrEqual(Math.ceil(totalBudget * 1.1));
             vi.restoreAllMocks();
             for (let f = 0; f < 20; f++) expect(await fs.readFile(path.join(destDir, `d${f % 3}/f${f}`), "utf8")).toBe("NEW");
           } finally {

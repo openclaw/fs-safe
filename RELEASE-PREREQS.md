@@ -7,6 +7,7 @@ Maintainer checklist for the protected, tag-driven [release workflow](.github/wo
 A release publishes the root package and every platform package in `scripts/native-targets.mjs`:
 
 - `@openclaw/fs-safe`: JavaScript, declarations, and documentation; no embedded native binaries.
+- `@openclaw/fs-safe-android-arm64`
 - `@openclaw/fs-safe-darwin-arm64`
 - `@openclaw/fs-safe-darwin-x64`
 - `@openclaw/fs-safe-linux-arm64-gnu`
@@ -31,6 +32,23 @@ Each published package must have this trusted publisher configured in npm:
 | Environment | Leave empty; the workflow does not use a GitHub environment. |
 
 Use the existing package and publisher configuration; do not bootstrap or reconfigure it merely to retry a release. Publishing maintainers must have 2FA enabled. Do not add `NPM_TOKEN` or an automation token to GitHub.
+
+Before the first release with Android arm64, a publishing maintainer must create
+`@openclaw/fs-safe-android-arm64` by running `npm publish --access public` in a
+fresh directory containing only
+`{"name":"@openclaw/fs-safe-android-arm64","version":"0.0.0"}` as `package.json`.
+Then run:
+
+```sh
+npm trust github @openclaw/fs-safe-android-arm64 --file release.yml --repo openclaw/fs-safe --allow-publish --yes
+npm trust list @openclaw/fs-safe-android-arm64
+npm trust list @openclaw/fs-safe-linux-arm64-gnu
+```
+
+Compare the publisher with the existing platform package. Do not tag the next
+release until the maintainer confirms both the placeholder publication and
+trusted-publisher configuration. Trusted publishing cannot create a new package;
+the release publishes every platform artifact before publishing the root package.
 
 ## macOS addon signing
 

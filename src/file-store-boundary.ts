@@ -1,6 +1,7 @@
 import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { removePath } from "./remove-path.js";
 import type { Readable } from "node:stream";
 import { createByteLimitTransform } from "./bounded-read-stream.js";
 import { pipeline } from "node:stream/promises";
@@ -143,14 +144,14 @@ export async function writeStreamToTempSource(params: {
     return {
       path: filePath,
       cleanup: async () => {
-        await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        await removePath(dir, { recursive: true, force: true }).catch(() => undefined);
       },
     };
   } catch (err) {
     if (handle && !handleClosedByStream) {
       await handle.close().catch(() => undefined);
     }
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    await removePath(dir, { recursive: true, force: true }).catch(() => undefined);
     throw err;
   }
 }

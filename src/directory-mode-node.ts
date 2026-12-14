@@ -132,7 +132,7 @@ export function nodeDirectorySearchOnlyFlags(): { flags: number; proc: boolean }
   // Darwin SDK O_SEARCH = O_EXEC (0x40000000) | O_DIRECTORY, on x64/arm64.
   if (process.platform === "darwin") return { flags: 0x40000000, proc: false };
   // Linux x86-64/aarch64 UAPI O_PATH = 010000000. Not a usable fchmod fd.
-  if (process.platform === "linux") return { flags: 0x200000, proc: true };
+  if (process.platform === "linux" || process.platform === "android") return { flags: 0x200000, proc: true };
   return undefined;
 }
 

@@ -11,7 +11,7 @@ export async function openPublicationHandle(targetPath: string, identity: BigInt
   const handle = await fs.open(targetPath, flags).catch(async error => {
     // Restrictive final modes must not be widened just to inspect publication.
     if (!hasErrorCode(error, "EACCES") || (process.arch !== "x64" && process.arch !== "arm64")) throw error;
-    const metadataFlag = process.platform === "linux" ? 0x200000 : undefined; // O_PATH
+    const metadataFlag = process.platform === "linux" || process.platform === "android" ? 0x200000 : undefined; // O_PATH
     if (metadataFlag === undefined) throw error;
     return fs.open(targetPath, metadataFlag | fsSync.constants.O_NOFOLLOW);
   });

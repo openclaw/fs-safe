@@ -1,15 +1,24 @@
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
 use std::sync::OnceLock;
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat, openat, openat2};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, openat};
+#[cfg(target_os = "linux")]
+use rustix::fs::{ResolveFlags, openat2};
 
 use crate::unix::{borrowed, os_error};
 use crate::{NativeResult, native_error};
 
+#[cfg(target_os = "linux")]
 static OPENAT2_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
+// Android's app seccomp policy traps this syscall, including capability probes.
+#[cfg(target_os = "android")]
+pub(crate) const fn openat2_available() -> bool { false }
+
+#[cfg(target_os = "linux")]
 pub(crate) fn openat2_available() -> bool {
     *OPENAT2_AVAILABLE.get_or_init(|| {
         if std::env::var_os("FS_SAFE_TEST_NO_OPENAT2").is_some_and(|value| value == "1") {
@@ -315,7 +324,7 @@ fn open_fallback_with_hook(
     Ok(opened)
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::fs;

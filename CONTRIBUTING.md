@@ -44,11 +44,37 @@ check reads Cargo's resolved target/cfg/build flags through its documented
 build-script environment before adding hybrid CRT flags. This build-only probe
 does not ship, parse configuration itself, or change compiler wrappers.
 
+## Crabbox Validation
+
+Install the canonical Crabbox skill using the
+[shared installation instructions](https://github.com/openclaw/agent-skills#codex-and-claude),
+then read the complete installed skill and its required references before use.
+The [portable procedure](https://github.com/openclaw/agent-skills/tree/main/skills/crabbox)
+is maintained in that catalog. Installation guidance follows
+[agent-skills#416](https://github.com/openclaw/agent-skills/pull/416).
+Existing installation targets are skipped; review them before explicit replacement.
+
+Repository validation commands, toolchain requirements, and approval rules remain
+in force. Keep targeted local checks within the current task's authority; inherited
+local mode or unavailable remote capacity does not authorize broad host checks.
+Resolve the provider from this checkout's configuration unless the operator
+explicitly selects another backend. Installation grants no credentials or live
+operation authority.
+
+With pnpm 12, pass options directly after a script name. An extra `--` is forwarded
+to the invoked command and can turn its options into workload arguments. Keep
+Crabbox's own workload separator, for example `--shell -- "pnpm check"`.
+The [optional Linux Testbox instructions](docs/contributing.md#optional-linux-testbox)
+own this repository's prepared toolchain, source-proof, and lease cleanup rules.
+
 ## Pull Requests
 
 - Keep one logical change per pull request.
-- Use a conventional title such as
-  `fix(root): reject replaced parent directory`.
+- Use `type(scope): <what changes for the person affected>` for PR titles.
+  Types: `feat`, `fix`, `improve`, `refactor`, `docs`, `chore`. Name the affected
+  task and symptom or outcome, not just the implementation. For internal-only
+  work, name the real developer or operator workflow without inventing an
+  end-user benefit; for example, `fix(root): reject replaced parent directory`.
 - Explain the problem, chosen solution, and security or compatibility impact.
 - Add focused regression tests for behavior changes.
 - Update docs and exports together for new public APIs.

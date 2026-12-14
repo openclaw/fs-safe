@@ -48,7 +48,7 @@ export async function assertPackedRuntimeFiles(archive) {
   const directories = new Set([""]);
   const sources = new Map();
   const manifests = new Map();
-  await list({ file: archive, onReadEntry(entry) {
+  await list({ file: archive, async onEntry(entry) {
     const path = entry.path.replace(/^package\//u, "");
     if (entry.type === "Directory") {
       directories.add(path.replace(/\/$/u, ""));
@@ -61,9 +61,7 @@ export async function assertPackedRuntimeFiles(archive) {
     }
     const javascript = /^dist\/.*\.(?:[cm]?js)$/u.test(path);
     if (!javascript && !/(?:^|\/)package\.json$/u.test(path)) return;
-    const chunks = [];
-    entry.on("data", chunk => chunks.push(chunk));
-    entry.on("end", () => (javascript ? sources : manifests).set(path, Buffer.concat(chunks).toString("utf8")));
+    (javascript ? sources : manifests).set(path, await entry.text());
   } });
 
   const missing = new Set();

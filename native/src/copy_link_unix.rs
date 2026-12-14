@@ -48,7 +48,7 @@ fn create_with_metadata(parent: i32, name: &str, target: &[u8], mode: u32,
         #[cfg(target_os = "macos")]
         rustix::fs::fchmod(&link, rustix::fs::Mode::from_bits_retain(mode as _))
             .map_err(|error| os_error(error, "set copied link permissions"))?;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let _ = mode;
         if let Some(times) = times { restore_timestamps(link.as_raw_fd(), &times)?; }
         Ok::<(), crate::NativeError>(())

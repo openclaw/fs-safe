@@ -20,7 +20,7 @@ pub(crate) fn file(fd: i32, times: &rustix::fs::Timestamps) -> NativeResult<()> 
 }
 
 pub(crate) fn link(fd: i32, times: &rustix::fs::Timestamps) -> NativeResult<()> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let result = rustix::fs::utimensat(borrowed(fd), "", times,
         rustix::fs::AtFlags::EMPTY_PATH | rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
     #[cfg(target_os = "macos")]

@@ -43,7 +43,7 @@ export async function resolveOpenedFileRealPathForFd(
   const statOptions = typeof handleStat.dev === "bigint" || typeof handleStat.ino === "bigint"
     ? { bigint: true as const } : undefined;
   const fdCandidates =
-    process.platform === "linux"
+    process.platform === "linux" || process.platform === "android"
       ? [`/proc/self/fd/${fd}`, `/dev/fd/${fd}`]
       : [];
   for (const fdPath of fdCandidates) {

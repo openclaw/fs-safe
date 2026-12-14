@@ -1,6 +1,6 @@
 [package]
 name = "fs-safe-native"
-version = "0.28.2"
+version = "0.29.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/openclaw/fs-safe"
@@ -23,7 +23,7 @@ unicode-normalization = "0.1.25"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 zstd = { version = "0.14.3", default-features = false }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc = "0.2.190"
 rustix = { version = "1.1.6", features = ["fs", "try_close"] }
 
@@ -48,6 +48,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_System_Ioctl",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
+  "Win32_System_SystemServices",
   "Win32_System_Threading",
   "Win32_System_WindowsProgramming",
 ] }

@@ -58,7 +58,7 @@ jobs:
         run: |
           set -euo pipefail
           git fetch --no-tags origin main
-          if ! printf '%s\n' "${RELEASE_TAG}" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+          if ! grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "${RELEASE_TAG}"; then
             echo "release tag must match vX.Y.Z; received ${RELEASE_TAG}" >&2
             exit 1
           fi
@@ -114,6 +114,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - label: android-arm64
+            os: ubuntu-24.04
+            target: aarch64-linux-android
+            cross: android
           - label: linux-x64-gnu
             os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
@@ -164,7 +168,7 @@ jobs:
 
       - name: Select ARM64 Node
         if: matrix.label == 'win32-arm64-msvc'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           architecture: arm64
@@ -188,13 +192,21 @@ jobs:
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
 
+      - name: Set up Android NDK
+        if: matrix.cross == 'android'
+        uses: ./.github/actions/setup-android-ndk
+
       - name: Install cargo-zigbuild
         if: startsWith(matrix.cross, 'zig')
         run: cargo install cargo-zigbuild --version 0.23.4 --locked
 
       - name: Build native binding
-        if: matrix.cross == 'none'
+        if: matrix.cross == 'none' || matrix.cross == 'android'
         run: node scripts/build-native.mjs --release --target ${{ matrix.target }} --output-dir ../artifacts
+
+      - name: Verify Android ELF and 16 KiB page alignment
+        if: matrix.cross == 'android'
+        run: node scripts/check-android-elf.mjs "$ANDROID_NDK_TOOLCHAIN/llvm-readelf" artifacts/fs-safe-native.android-arm64.node
 
       - name: Build GNU binding and verify glibc floor
         if: matrix.cross == 'zig-gnu'
@@ -676,7 +688,7 @@ jobs:
           run_install: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org

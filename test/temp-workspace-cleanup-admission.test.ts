@@ -14,6 +14,7 @@ import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import { observeSyncOpen } from "./helpers/temp-workspace.js";
+import * as cleanup from "../src/remove-path.js";
 
 let native: NativeBinding | undefined;
 try {
@@ -193,10 +194,10 @@ describe.each(["async", "sync"] as const)("%s compatible cleanup receipt reuse",
       return rename(from, to);
     });
     if (variant === "async") {
-      const recursive = fs.rm.bind(fs);
-      vi.spyOn(fs, "rm").mockImplementation(async (...args) => {
+      vi.spyOn(cleanup, "removePath").mockImplementation(async (...args) => {
         removeObservation = numericNameObservations;
-        return await recursive(...args);
+        // Measure the owner's receipt replay, independently of tree traversal.
+        await fs.rmdir(args[0]);
       });
       const rm = fs.rmdir.bind(fs);
       vi.spyOn(fs, "rmdir").mockImplementation(async (...args) => {
@@ -204,10 +205,9 @@ describe.each(["async", "sync"] as const)("%s compatible cleanup receipt reuse",
         return await rm(...args);
       });
     } else {
-      const recursive = fsSync.rmSync.bind(fsSync);
-      vi.spyOn(fsSync, "rmSync").mockImplementation((...args) => {
+      vi.spyOn(cleanup, "removePathSync").mockImplementation((...args) => {
         removeObservation = numericNameObservations;
-        return recursive(...args);
+        fsSync.rmdirSync(args[0]);
       });
       const rm = fsSync.rmdirSync.bind(fsSync);
       vi.spyOn(fsSync, "rmdirSync").mockImplementation((...args) => {
@@ -238,24 +238,24 @@ describe.each(["async", "sync"] as const)("%s compatible cleanup receipt reuse",
       fsSync.writeFileSync(path.join(rootDir, "keep.txt"), "replacement");
     };
     if (variant === "async") {
-      const recursive = fs.rm.bind(fs);
-      vi.spyOn(fs, "rm").mockImplementationOnce(async (...args) => {
+      const recursive = cleanup.removePath;
+      vi.spyOn(cleanup, "removePath").mockImplementationOnce(async (...args) => {
         await recursive(...args);
         replaceParent();
       });
       const rm = fs.rmdir.bind(fs);
-      vi.spyOn(fs, "rmdir").mockImplementationOnce(async (...args) => {
+      if (process.platform !== "win32") vi.spyOn(fs, "rmdir").mockImplementationOnce(async (...args) => {
         await rm(...args);
         replaceParent();
       });
     } else {
-      const recursive = fsSync.rmSync.bind(fsSync);
-      vi.spyOn(fsSync, "rmSync").mockImplementationOnce((...args) => {
+      const recursive = cleanup.removePathSync;
+      vi.spyOn(cleanup, "removePathSync").mockImplementationOnce((...args) => {
         recursive(...args);
         replaceParent();
       });
       const rm = fsSync.rmdirSync.bind(fsSync);
-      vi.spyOn(fsSync, "rmdirSync").mockImplementationOnce((...args) => {
+      if (process.platform !== "win32") vi.spyOn(fsSync, "rmdirSync").mockImplementationOnce((...args) => {
         rm(...args);
         replaceParent();
       });

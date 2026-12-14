@@ -316,16 +316,17 @@ describe("empty temp workspace cleanup call budgets", () => {
       hook.enable();
       expect(await workspace.cleanup()).toBe("removed");
       hook.disable();
-      expect(named).toHaveBeenCalledTimes(10);
-      expect(descriptor).toHaveBeenCalledTimes(7);
-      expect(canonical).toHaveBeenCalledTimes(7);
       const windows = process.platform === "win32";
-      expect(rmdir).toHaveBeenCalledTimes(!windows && variant === "async" ? 1 : 0);
-      expect(rmdirSync).toHaveBeenCalledTimes(!windows && variant === "sync" ? 1 : 0);
-      expect(rm).toHaveBeenCalledTimes(windows && variant === "async" ? 1 : 0);
-      expect(rmSync).toHaveBeenCalledTimes(windows && variant === "sync" ? 1 : 0);
+      // Windows performs its own no-follow traversal with ancestor fences.
+      expect(named).toHaveBeenCalledTimes(windows ? 22 : 10);
+      expect(descriptor).toHaveBeenCalledTimes(7);
+      expect(canonical).toHaveBeenCalledTimes(windows ? 18 : 7);
+      expect(rmdir).toHaveBeenCalledTimes(variant === "async" ? 1 : 0);
+      expect(rmdirSync).toHaveBeenCalledTimes(variant === "sync" ? 1 : 0);
+      expect(rm).not.toHaveBeenCalled();
+      expect(rmSync).not.toHaveBeenCalled();
       expect(requests).toEqual(variant === "sync" ? []
-        : windows ? ["FSREQCALLBACK", "FSREQCALLBACK", "FSREQCALLBACK"] : ["FSREQPROMISE"]);
+        : windows ? ["FSREQCALLBACK", "FSREQCALLBACK", "FSREQCALLBACK", "FSREQPROMISE"] : ["FSREQPROMISE"]);
     } finally {
       hook.disable();
       vi.restoreAllMocks();

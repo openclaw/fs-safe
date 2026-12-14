@@ -102,6 +102,7 @@ export interface NativeWindowsAccessControlEntry {
   mask: number;
   aceType: string;
   flags: WindowsAceFlags;
+  isCallback?: boolean | null;
 }
 
 export interface NativeWindowsSecurityFacts {
@@ -332,6 +333,7 @@ export interface NativeBinding {
   entryPublicationFilesystem?(parentFd: number): string;
   /** Internal negative-only DrvFS preparation probe; never grants recovery. */
   is9pFilesystem?(parentFd: number): boolean;
+  isNfsFilesystem?(parentFd: number): boolean;
   publishRetainedEntryNoReplace?(
     sourceParentFd: number, sourceBasename: string, sourceFd: number,
     targetParentFd: number, targetBasename: string,

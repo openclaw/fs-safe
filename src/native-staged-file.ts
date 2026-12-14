@@ -482,8 +482,8 @@ export async function stageFileInDirectory(options: {
   /** Published mode; the unpublished stage stays at 0600. Defaults to 0600. */
   mode?: number;
 }): Promise<StagedFile> {
-  if (process.platform !== "linux" && process.platform !== "darwin") {
-    throw new FsSafeError("unsupported-platform", "retained-directory staging requires Linux or macOS");
+  if (process.platform !== "linux" && process.platform !== "android" && process.platform !== "darwin") {
+    throw new FsSafeError("unsupported-platform", "retained-directory staging requires Linux, Android or macOS");
   }
   const binding = requireNativeBinding();
   assertNativeStaging(binding);

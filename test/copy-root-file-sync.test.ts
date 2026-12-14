@@ -170,7 +170,7 @@ it.each(["source", "destination"] as const)("rejects an escaping %s route", asyn
   expect(fs.readdirSync(f.targetRoot)).toEqual([]);
 });
 
-it("refuses a source swap during a byte copy and cleans its destination", async () => {
+it.each([undefined, [{ offset: 0, length: 2 }]])("refuses a source swap during a byte copy and cleans its destination (ranges=%s)", async (zeroRanges) => {
   const f = await fixture();
   const read = fs.readSync;
   let swapped = false;
@@ -183,7 +183,7 @@ it("refuses a source swap during a byte copy and cleans its destination", async 
     }
     return result;
   });
-  expect(() => copyRootFileSync(f.options)).toThrow(expect.objectContaining({ code: "path-mismatch" }));
+  expect(() => copyRootFileSync({ ...f.options, zeroRanges })).toThrow(expect.objectContaining({ code: "path-mismatch" }));
   expect(fs.readdirSync(f.targetRoot)).toEqual([]);
   expect(fs.readFileSync(f.source, "utf8")).toBe("replacement");
 });

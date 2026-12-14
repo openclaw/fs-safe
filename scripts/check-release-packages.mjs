@@ -55,11 +55,11 @@ async function verifyArchive(file, pkg, rootName) {
   const windowsBytes = [];
   // Tar otherwise tolerates truncated entry bodies with a warning, even when
   // its advertised size still agrees with a resealed input manifest.
-  await list({ file, strict: true, onReadEntry(entry) {
+  await list({ file, strict: true, async onEntry(entry) {
     if (entry.type === "Directory") return;
     entries.push({ path: entry.path, type: entry.type, size: entry.size });
-    if (entry.path === "package/package.json") entry.on("data", chunk => metadata.push(chunk));
-    if (entry.path === windowsPath) entry.on("data", chunk => windowsBytes.push(chunk));
+    if (entry.path === "package/package.json") metadata.push(await entry.bytes());
+    if (entry.path === windowsPath) windowsBytes.push(await entry.bytes());
   } });
   for (const entry of entries) {
     assert.equal(entry.type, "File", "packed entries must be regular files");

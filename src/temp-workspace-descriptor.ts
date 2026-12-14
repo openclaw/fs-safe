@@ -188,7 +188,7 @@ export class TempWorkspaceRetainedChild {
     stat: fsSync.BigIntStats;
   } {
     return TempWorkspaceRetainedChild.#adoptCreated(dir, {
-      fd, access: searchOnly ? "search" : "read", proc: searchOnly && process.platform === "linux",
+      fd, access: searchOnly ? "search" : "read", proc: searchOnly && (process.platform === "linux" || process.platform === "android"),
     });
   }
 

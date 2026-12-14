@@ -10,7 +10,7 @@ use std::sync::{
     mpsc,
 };
 use std::thread::{self, JoinHandle};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "watch_linux.rs"]
 mod platform;
 #[cfg(target_os = "macos")]
@@ -72,7 +72,7 @@ impl Pending {
         let (directory, name) = relative.rsplit_once(std::path::MAIN_SEPARATOR).unwrap_or(("", relative));
         self.push(directory.into(), name.into(), structural, flags);
     }
-    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test, target_os = "android"))]
     pub(super) fn push_children(&mut self, directory: String, flags: Option<u32>) {
         self.push_hint(directory, String::new(), true, flags, HintKind::Children);
     }
@@ -259,7 +259,7 @@ unsafe extern "C" fn cleanup_env(data: *mut c_void) {
 #[cfg(unix)]
 fn unix_error(operation: &str) -> crate::NativeError {
     let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if code == libc::ENOSPC {
         return native_error("watch-limit", "inotify watch limit exhausted");
     }
