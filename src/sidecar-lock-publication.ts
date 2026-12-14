@@ -3,6 +3,7 @@ import path from "node:path";
 import { sidecarStagingPath, cleanupSidecarStages } from "./sidecar-lock-staging.js";
 import { createSuppressedError } from "./suppressed-error.js";
 import { FsSafeError } from "./errors.js";
+import { syncFile } from "./file-sync.js";
 import { sameFileIdentity, sameFileIdentityForCleanup } from "./file-identity.js";
 import { readSidecarLockRawSnapshotSync } from "./sidecar-lock-reclaim.js";
 import { isHardlinkFallbackError } from "./hardlink-fallback.js";
@@ -106,7 +107,7 @@ class SidecarPublication {
     else this.publishedIdentity ??= named;
   }
 
-  publish(fd: number): boolean {
+  publishName(fd: number): boolean {
     this.assertNamed(this.temporaryPath, fd, 1n);
     getFsSafeTestHooks()?.beforeSidecarLockPublish?.(this.targetPath, this.temporaryPath);
     this.assertNamed(this.temporaryPath, fd, 1n);
@@ -141,19 +142,31 @@ class SidecarPublication {
       this.assertNamed(this.temporaryPath, fd, 2n);
       this.removeTemporary(fd);
     }
-    this.finish(fd);
     return true;
   }
-  finish(fd: number): void {
+  private publicationParent(fd: number): number | undefined {
     this.assertNamed(this.targetPath, fd, 1n);
-    const native = this.options.nativeParent;
-    const parent = native?.fd ?? (process.platform !== "win32" ? openPublicationParent(this.targetPath) : undefined);
+    return this.options.nativeParent?.fd ?? (process.platform !== "win32" ? openPublicationParent(this.targetPath) : undefined);
+  }
+  finishSync(fd: number): void {
+    const parent = this.publicationParent(fd);
     if (parent !== undefined) {
       try {
         this.assertParent();
         try { fs.fsyncSync(parent); }
         catch (error) { if (!optionalDirectoryPersistence(error)) throw error; }
-      } finally { if (!native) fs.closeSync(parent); }
+      } finally { if (!this.options.nativeParent) fs.closeSync(parent); }
+    }
+    this.assertNamed(this.targetPath, fd, 1n);
+  }
+  async finish(fd: number): Promise<void> {
+    const parent = this.publicationParent(fd);
+    if (parent !== undefined) {
+      try {
+        this.assertParent();
+        try { await syncFile(parent); }
+        catch (error) { if (!optionalDirectoryPersistence(error)) throw error; }
+      } finally { if (!this.options.nativeParent) fs.closeSync(parent); }
     }
     this.assertNamed(this.targetPath, fd, 1n);
   }
@@ -198,7 +211,7 @@ export function createSidecarFileSync(
     options.prepare?.(fd);
     fs.writeFileSync(fd, raw, "utf8");
     fs.fsyncSync(fd);
-    if (!publication.publish(fd)) {
+    if (!publication.publishName(fd)) {
       publication.removeTemporary(fd);
       const stagedFd = fd;
       fd = undefined;
@@ -212,8 +225,8 @@ export function createSidecarFileSync(
       fs.ftruncateSync(fd, Buffer.byteLength(raw));
       fs.writeFileSync(fd, raw, "utf8");
       fs.fsyncSync(fd);
-      publication.finish(fd);
     }
+    publication.finishSync(fd);
     return { fd, identity };
   } catch (error) {
     if (fd !== undefined) {
@@ -239,8 +252,8 @@ export async function createSidecarFile<T extends { fd: number; close(): Promise
     let identity = publication.remember(handle.fd);
     options.prepare?.(handle.fd);
     await handle.writeFile(raw, "utf8");
-    fs.fsyncSync(handle.fd);
-    if (!publication.publish(handle.fd)) {
+    await syncFile(handle.fd);
+    if (!publication.publishName(handle.fd)) {
       publication.removeTemporary(handle.fd);
       const stagedHandle = handle;
       handle = undefined;
@@ -251,9 +264,9 @@ export async function createSidecarFile<T extends { fd: number; close(): Promise
       options.prepare?.(handle.fd);
       fs.ftruncateSync(handle.fd, Buffer.byteLength(raw));
       await handle.writeFile(raw, "utf8");
-      fs.fsyncSync(handle.fd);
-      publication.finish(handle.fd);
+      await syncFile(handle.fd);
     }
+    await publication.finish(handle.fd);
     return { handle, identity };
   } catch (error) {
     if (handle) {
