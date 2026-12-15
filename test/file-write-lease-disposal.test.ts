@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { closeSync, fstatSync, openSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { FsSafeError } from "../src/errors.js";
-import { type FileWriteLease, tryAcquireWriteLease } from "../src/file-lock.js";
+import { tryAcquireWriteLease } from "../src/file-lock.js";
 import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/native-config.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
 
@@ -18,7 +18,6 @@ it.each(["release", "dispose"] as const)("consumes the lease when %s encounters 
   try {
     const initial = fstatSync(fd, { bigint: true });
     const cause = new Error("unlock failed");
-    let lease: FileWriteLease | null = null;
     const held = vi.fn(() => true);
     const seenDuringUnlock: boolean[] = [];
     const unlock = vi.fn(() => {
@@ -35,10 +34,10 @@ it.each(["release", "dispose"] as const)("consumes the lease when %s encounters 
       releaseFileWriteLease: unlock,
     }) as NativeBinding);
 
-    lease = tryAcquireWriteLease(fd);
+    const lease = tryAcquireWriteLease(fd);
     assert.ok(lease);
     expect(lease.isHeld()).toBe(true);
-    const release = first === "release" ? lease.release : lease[Symbol.dispose];
+    const release = first === "release" ? () => lease.release() : () => lease[Symbol.dispose]();
     assert.throws(release, error => error instanceof FsSafeError && error.code === "helper-failed" && error.cause === cause);
     expect(seenDuringUnlock).toEqual([false]);
     expect(lease.isHeld()).toBe(false);
