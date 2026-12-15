@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.
+
 - Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
 - Preserve the underlying lookup or open error in `cause` when local file and Root opens report `not-found` during descriptor admission.
 - Propagate nullish directory lookup and synchronization failures without replacing them with an error while inspecting their code.

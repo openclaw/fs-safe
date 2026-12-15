@@ -281,8 +281,9 @@ export async function ensureAbsoluteDirectory(
         if (!parentStillValid.ok) {
           return parentStillValid;
         }
+        const mode = options.mode;
         try {
-          await fs.mkdir(current, { mode: options.mode });
+          await fs.mkdir(current, { mode });
         } catch (mkdirErr) {
           if ((mkdirErr as NodeJS.ErrnoException).code === "EEXIST") {
             continue;
