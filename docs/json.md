@@ -137,6 +137,7 @@ type WriteJsonOptions = {
   dirMode?: number | "preserve"; // parent policy; see atomic writes
   trailingNewline?: boolean; // append "\n" if missing (default false)
   durable?: boolean;         // default true; false skips temp/parent fsync
+  allowDrvfsRenameRecovery?: boolean; // opt in to verified DrvFS rename recovery (default false)
 };
 ```
 
