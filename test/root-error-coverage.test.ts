@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +18,32 @@ afterEach(() => {
 });
 
 describe("Root open error paths", () => {
+  it.each(["ENOENT", "ENOTDIR"])("preserves the original %s in a local open failure", async code => {
+    const filePath = path.join(await tempRoot("fs-safe-local-open-"), "value");
+    const missing = Object.assign(new Error("open failed"), { code });
+    vi.spyOn(fs, "open").mockRejectedValueOnce(missing);
+    const failure = await openLocalFileSafely({ filePath }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ code: "not-found", category: "operational", message: "file not found" });
+    expect((failure as Error).cause).toBe(missing);
+  });
+
+  it("preserves the local lookup failure after opening and closes the handle", async () => {
+    const filePath = path.join(await tempRoot("fs-safe-local-lookup-"), "value");
+    await fs.writeFile(filePath, "value");
+    const missing = Object.assign(new Error("lookup failed"), { code: "ENOENT" });
+    let opened: fs.FileHandle | undefined;
+    __setFsSafeTestHooksForTest({
+      afterOpen(_, handle) {
+        opened = handle;
+        vi.spyOn(fsSync, "lstatSync").mockImplementationOnce(() => { throw missing; });
+      },
+    });
+    const failure = await openLocalFileSafely({ filePath }).catch((error: Error) => error);
+    expect(failure).toMatchObject({ code: "not-found", message: "file not found" });
+    expect((failure as Error).cause).toBe(missing);
+    expect(opened?.fd).toBe(-1);
+  });
+
   itPosix("rejects direct local symlinks before open", async () => {
     const rootDir = await fs.realpath(await tempRoot("fs-safe-local-symlink-"));
     const target = path.join(rootDir, "target.txt");
@@ -90,7 +117,9 @@ describe("Root open error paths", () => {
         if (openedPath === vanished) await fs.rm(vanished);
       },
     });
-    await expectFsSafeError(scoped.open("vanished.txt"), "not-found");
+    await expect(scoped.open("vanished.txt")).rejects.toMatchObject({
+      code: "not-found", message: "file not found", cause: expect.objectContaining({ code: "ENOENT" }),
+    });
 
     const failed = path.join(rootDir, "failed.txt");
     await fs.writeFile(failed, "value");
