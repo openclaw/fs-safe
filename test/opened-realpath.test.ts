@@ -98,6 +98,23 @@ describe("opened file realpath resolution", () => {
     });
   });
 
+  itPosix("chooses the same renamed alias regardless of directory enumeration order", async () => {
+    await withOpenedFile("fs-safe-opened-aliases-", "original", async ({ directory, filePath, handle }) => {
+      const first = path.join(directory, "alpha");
+      await fs.rename(filePath, path.join(directory, "beta"));
+      await fs.link(path.join(directory, "beta"), first);
+      blockDescriptorPathLookups(handle.fd);
+      const expected = await fs.realpath(first);
+      const readdir = fs.readdir;
+      const entries = vi.spyOn(fs, "readdir");
+      entries.mockImplementationOnce(async (...args) => (await readdir(...args)).sort().reverse());
+      await expect(resolveOpenedFileRealPathForHandle(handle, filePath)).resolves.toBe(expected);
+      entries.mockImplementationOnce(async (...args) => (await readdir(...args)).sort());
+      await expect(resolveOpenedFileRealPathForHandle(handle, filePath)).resolves.toBe(expected);
+      expect(entries).toHaveBeenCalledTimes(2);
+    });
+  });
+
   itPosix("rejects cleanly when an opened file and its parent are both removed", async () => {
     await withOpenedFile("fs-safe-opened-realpath-removed-parent-", "removed.txt", async ({
       directory,
