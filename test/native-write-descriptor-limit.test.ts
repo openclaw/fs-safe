@@ -5,6 +5,7 @@ import { __loadBundledNativeForTest } from "../src/native.js";
 
 let nativeAvailable = false;
 try { __loadBundledNativeForTest(); nativeAvailable = true; } catch { /* JS-only lanes omit the addon. */ }
+const fixtureTimeoutMs = 30_000;
 const supported = process.platform === "linux" || process.platform === "darwin";
 
 describe.runIf(supported && (nativeAvailable || process.env.FS_SAFE_NATIVE_MODE === "require"))(
@@ -13,7 +14,7 @@ describe.runIf(supported && (nativeAvailable || process.env.FS_SAFE_NATIVE_MODE 
       expect(nativeAvailable).toBe(true);
       const result = spawnSync("/bin/sh", ["-c", 'ulimit -n 64; exec "$1" "$2"', "fs-safe-descriptor-test",
         process.execPath, fileURLToPath(new URL("./fixtures/native-write-descriptor-limit.mjs", import.meta.url)),
-      ], { encoding: "utf8", timeout: 30_000 });
+      ], { encoding: "utf8", timeout: fixtureTimeoutMs });
       expect(result.error).toBeUndefined();
       expect(result.status, result.stderr).toBe(0);
       const rows = JSON.parse(result.stdout);
@@ -32,6 +33,6 @@ describe.runIf(supported && (nativeAvailable || process.env.FS_SAFE_NATIVE_MODE 
       }
       expect(rows.some((row: { failure?: unknown; files: string[] }) => !row.failure && row.files.includes("output"))).toBe(true);
       console.log(JSON.stringify(preserved.map((row: { spare: number; failure: unknown }) => ({ spare: row.spare, failure: row.failure }))));
-    });
+    }, fixtureTimeoutMs + 5_000);
   },
 );
