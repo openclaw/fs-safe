@@ -38,6 +38,7 @@ afterEach(async () => {
 describe("bounded descriptor reads", () => {
   it("uses the first descriptor observation for size hints", async () => {
     const handle = await fs.open(await tempFile("input"), "r");
+    const stat = vi.spyOn(fsSync, "fstat");
     let observations = 0;
     const reader = {
       get fd() {
@@ -49,6 +50,7 @@ describe("bounded descriptor reads", () => {
     try {
       await expect(readFileHandleBounded(reader, 5)).resolves.toEqual(Buffer.from("input"));
       expect(observations).toBe(1);
+      expect(stat.mock.calls.map(([fd]) => fd)).toEqual([handle.fd, handle.fd]);
     } finally {
       await handle.close();
     }
