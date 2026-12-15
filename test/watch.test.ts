@@ -123,7 +123,7 @@ describe.each(["events", "poll"] as const)("watch %s", mode => {
     const failures: unknown[] = [];
     const states: string[] = [];
     let refresh = Promise.resolve();
-    let refreshPending = false, refreshing = false;
+    let refreshQueued = false;
     let refreshAll = false;
     const pendingNames = new Set<string>();
     const owner = own(watch(capability, { mode, scopes, intervalMs: mode === "poll" ? 20 : 60_000,
@@ -131,24 +131,22 @@ describe.each(["events", "poll"] as const)("watch %s", mode => {
       onInvalidate: event => {
         if (!event.changes) { refreshAll = true; pendingNames.clear(); }
         else if (!refreshAll) for (const change of event.changes) pendingNames.add(change.path);
-        refreshPending = true;
-        if (refreshing) return;
-        refreshing = true;
-        refresh = Promise.resolve().then(async () => {
-          do {
-            refreshPending = false;
-            const all = refreshAll, changed = [...pendingNames];
-            refreshAll = false; pendingNames.clear();
-            // A detailed invalidation refreshes only its files. Re-reading all
-            // 1,024 files made consumer latency look like missed Windows polls.
-            const next = all ? new Map<string, string>() : new Map(cache);
-            const names = all ? await capability.list("") : changed;
-            for (let i = 0; i < names.length; i += 16) {
-              await Promise.all(names.slice(i, i + 16).map(async name => { next.set(name, await capability.readText("./" + name)); }));
-            }
-            cache.clear(); for (const [name, value] of next) cache.set(name, value);
-          } while (refreshPending);
-        }).catch(error => { failures.push(error); }).finally(() => { refreshing = false; });
+        if (refreshQueued) return;
+        refreshQueued = true;
+        refresh = refresh.then(async () => {
+          // Invalidation during this read queues its successor on the same chain.
+          refreshQueued = false;
+          const all = refreshAll, changed = [...pendingNames];
+          refreshAll = false; pendingNames.clear();
+          // A detailed invalidation refreshes only its files. Re-reading all
+          // 1,024 files made consumer latency look like missed Windows polls.
+          const next = all ? new Map<string, string>() : new Map(cache);
+          const names = all ? await capability.list("") : changed;
+          for (let i = 0; i < names.length; i += 16) {
+            await Promise.all(names.slice(i, i + 16).map(async name => { next.set(name, await capability.readText("./" + name)); }));
+          }
+          cache.clear(); for (const [name, value] of next) cache.set(name, value);
+        }).catch(error => { failures.push(error); });
       },
     }));
     await owner.ready; await refresh;
