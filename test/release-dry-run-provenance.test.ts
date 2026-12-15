@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { packageProofSource } from "../scripts/consumer-proof-metadata.mjs";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
@@ -18,14 +18,16 @@ beforeEach(async () => {
     "commit", "--quiet", "-m", "fixture"]);
 }, 30_000);
 
-afterEach(() => vi.unstubAllEnvs());
-
 it("records the checkout commit and tree when workflow metadata names another commit", () => {
-  vi.stubEnv("GITHUB_SHA", "0".repeat(40));
   const [commit, tree] = execFileSync("git", ["rev-parse", "HEAD", "HEAD^{tree}"], {
     cwd: directory, encoding: "utf8",
   }).trim().split(/\r?\n/);
-  expect(packageProofSource(directory)).toEqual({ commit, tree, dirty: false });
+  const module = new URL("../scripts/consumer-proof-metadata.mjs", import.meta.url).href;
+  const probe = "const { packageProofSource } = await import(process.argv[1]); console.log(JSON.stringify(packageProofSource()));";
+  const result = execFileSync(process.execPath, ["--input-type=module", "-e", probe, module], {
+    cwd: directory, encoding: "utf8", env: { ...process.env, GITHUB_SHA: "0".repeat(40) },
+  });
+  expect(JSON.parse(result)).toEqual({ commit, tree, dirty: false });
 });
 
 it.each(["\n", "\r\n"])("preserves dry-run provenance and detects source edits with %j line endings", async (newline) => {
