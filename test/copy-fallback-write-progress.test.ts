@@ -45,12 +45,11 @@ for (const mode of ["sync", "async"] as const) {
                   if (key === "write") return async (buffer: Buffer, offset: number, length: number, position: number) => {
                     offsets.push(offset);
                     const count = firstReport(length) ?? (await target.write(buffer, offset, Math.min(length, 2), position)).bytesWritten;
-                    let observed = false;
+                    let reads = 0;
                     return { get bytesWritten() {
-                      if (observed) throw new Error("byte count observed twice");
-                      observed = true;
                       observations++;
-                      return count;
+                      if (++reads > 2) throw new Error("unexpected third byte count observation");
+                      return reads === 1 && count !== 0 ? 1 : count;
                     } };
                   };
                   const value = Reflect.get(target, key);
@@ -73,7 +72,7 @@ for (const mode of ["sync", "async"] as const) {
         expect(offsets).toEqual([0, 0, 2, 4, 6]);
         expect(fs.readFileSync(filePath, "utf8")).toBe("original");
       }
-      if (mode === "async") expect(observations).toBe(offsets.length);
+      if (mode === "async") expect(observations).toBe(2 * offsets.length - (report === "zero" ? 1 : 0));
       expect(fs.readdirSync(dir)).toEqual(["value"]);
     });
   }

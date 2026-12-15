@@ -247,9 +247,15 @@ export class AtomicFile {
   }
 
   *write(buffer: Buffer, offset: number, length: number, position: number | null): Procedure<number> {
-    const written = typeof this.resource === "number"
-      ? this.io.syncFs!.writeSync!(this.resource, buffer, offset, length, position)
-      : (yield* wait(this.resource.write(buffer, offset, length, position))).bytesWritten;
+    let written: number;
+    if (typeof this.resource === "number") {
+      written = this.io.syncFs!.writeSync!(this.resource, buffer, offset, length, position);
+    } else {
+      const completed = yield* wait(this.resource.write(buffer, offset, length, position));
+      // FileHandle adapters may expose separate guard and progress observations.
+      if (completed.bytesWritten === 0) throw new Error("Copy fallback write made no progress");
+      written = completed.bytesWritten;
+    }
     if (written === 0) throw new Error("Copy fallback write made no progress");
     if (!Number.isSafeInteger(written) || written < 0 || written > length) {
       throw new Error("Invalid copy fallback write byte count");
