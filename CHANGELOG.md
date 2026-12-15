@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Report the active native mode and its diagnostic together when a status probe changes configuration.
+
 - Keep the original cancellation signal throughout synchronous and asynchronous file hashing.
 
 - Read a file handle's descriptor once when obtaining a size hint for a bounded read.

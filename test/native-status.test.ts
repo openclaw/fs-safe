@@ -16,6 +16,26 @@ it("reports every cached native outcome through the public status shape", async 
   expect([...new Set(results.map((value: config.FsSafeNativeStatus) => value.reason))].sort()).toEqual(reasons);
 });
 
+it.each([false, true])("reports the configuration selected by the probe getter (%s)", async (probe) => {
+  config.configureFsSafeNative({ mode: "auto" });
+  let reads = 0;
+  try {
+    const status = await config.getFsSafeNativeStatus({
+      get probe() {
+        reads++;
+        config.configureFsSafeNative({ mode: "off" });
+        return probe;
+      },
+    });
+    expect(reads).toBe(1);
+    expect(status).toMatchObject({
+      mode: "off", modeSource: "programmatic configuration", reason: "disabled", loaded: false,
+    });
+  } finally {
+    __resetFsSafeNativeConfigForTest();
+  }
+});
+
 it("keeps the status cache and configuration independent in a real Worker", async () => {
   config.configureFsSafeNative({ mode: "off" });
   const worker = new Worker(new URL("./fixtures/native-status.mjs", import.meta.url));
