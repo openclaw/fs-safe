@@ -150,18 +150,28 @@ describe("archive timeout lifetime", () => {
           },
         });
 
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         const extraction = extractArchive({
           archivePath,
           destDir: destination,
           kind,
           timeoutMs: 1_000,
         });
-        await mergeEntered;
-        await expect(extraction).rejects.toThrow(`extract ${kind} timed out after 1000ms`);
-        await fs.mkdir(outputDir, { recursive: true });
-        await fs.writeFile(outputPath, "trusted-recovery");
-
-        releaseMerge?.();
+        try {
+          // Advance the deadline only after the real filesystem work reaches the merge.
+          await Promise.race([
+            mergeEntered,
+            extraction.then(() => { throw new Error("extraction completed before the merge hook"); }),
+          ]);
+          const timedOut = expect(extraction).rejects.toThrow(`extract ${kind} timed out after 1000ms`);
+          await vi.advanceTimersByTimeAsync(1_000);
+          await timedOut;
+          await fs.mkdir(outputDir, { recursive: true });
+          await fs.writeFile(outputPath, "trusted-recovery");
+        } finally {
+          releaseMerge?.();
+          vi.useRealTimers();
+        }
         expect(stagedDirs.length).toBeGreaterThan(0);
         await expect
           .poll(async () => {
