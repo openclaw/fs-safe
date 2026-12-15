@@ -23,7 +23,12 @@ function helperUnavailable(message: string, cause?: unknown): FsSafeError {
 }
 
 export function copyOperationalCode(target: Error, source: unknown): void {
-  const code = (source as NodeJS.ErrnoException | null)?.code;
+  let code: unknown;
+  try {
+    code = (source as NodeJS.ErrnoException | null)?.code;
+  } catch {
+    return;
+  }
   if (typeof code === "string") {
     Object.defineProperty(target, "code", { configurable: true, value: code });
   }

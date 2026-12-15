@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve directory replacement failure causes and recovery details when an optional error code cannot be read.
+
 - Honor short writes during atomic replacement copy fallback and validate the count used to advance each write, including accessor-backed file handle results.
 
 - Count decoded base64, base64url and hex bytes against the regular-file append limit.

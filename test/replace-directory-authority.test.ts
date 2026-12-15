@@ -349,6 +349,35 @@ describe("retained directory replacement authority", () => {
     expect(setup.renameNoReplace).not.toHaveBeenCalled();
   });
 
+  it("preserves publication details when the descriptor close error code cannot be read", async () => {
+    const setup = await fixture({ existingTarget: false });
+    const readCode = vi.fn(() => {
+      throw new Error("code unavailable");
+    });
+    const closeError = Object.defineProperty(new Error("close failed"), "code", { get: readCode });
+    const closeSync = fsSync.closeSync.bind(fsSync);
+    let injected = false;
+    vi.spyOn(fsSync, "closeSync").mockImplementation(fd => {
+      closeSync(fd);
+      if (!injected && setup.parentFds.has(fd)) {
+        injected = true;
+        throw closeError;
+      }
+    });
+
+    const failure = await replaceDirectoryAtomic({ stagedDir: setup.staged, targetDir: setup.target })
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("directory replacement retained descriptor close failed");
+    expect((failure as Error).cause).toBe(closeError);
+    expect(failure).toMatchObject({
+      details: { phase: "publish", publication: "published", recovery: "none" },
+    });
+    expect(failure).not.toHaveProperty("code");
+    expect(readCode).toHaveBeenCalledTimes(1);
+    await expect(fs.readFile(path.join(setup.target, "value.txt"), "utf8")).resolves.toBe("new");
+  });
+
   it("preserves the primary failure and recovery details when descriptor close also fails", async () => {
     const setup = await fixture();
     setup.hooks.beforeRename = ({ sourceName }) => {
