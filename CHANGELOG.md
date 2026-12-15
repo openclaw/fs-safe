@@ -8,7 +8,7 @@
 
 - Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
 
-- Reject invalid write counts from borrowed file handles before reporting a completed byte window.
+- Reject invalid write counts from borrowed file handles and synchronous descriptor copies before reporting success.
 
 - Close the source handle when reading the exclusive publication strategy fails.
 - Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.

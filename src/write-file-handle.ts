@@ -42,6 +42,15 @@ export async function writeFileWindowFully(
   signal?.throwIfAborted();
 }
 
+export function assertFileWriteProgress(written: number, requested: number): void {
+  if (typeof written === "number" && written <= 0) {
+    throw new FsSafeError("helper-failed", "file write made no progress");
+  }
+  if (!Number.isSafeInteger(written) || written > requested) {
+    throw new FsSafeError("helper-failed", "invalid file write byte count");
+  }
+}
+
 export async function writeAllToFile(
   target: FileHandle | number,
   data: string | Uint8Array,
@@ -61,12 +70,7 @@ export async function writeAllToFile(
         });
       })
       : (await target.write(buffer, offset, length, position)).bytesWritten;
-    if (typeof written === "number" && written <= 0) {
-      throw new FsSafeError("helper-failed", "file write made no progress");
-    }
-    if (!Number.isSafeInteger(written) || written > length) {
-      throw new FsSafeError("helper-failed", "invalid file write byte count");
-    }
+    assertFileWriteProgress(written, length);
     offset += written;
   }
 }
