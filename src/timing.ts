@@ -47,7 +47,7 @@ export async function withTimeout<T>(
       (() => new Error(options.message ?? `${options.label ?? "operation"} timed out after ${timeoutMs}ms`));
   } catch (error) {
     // The caller has already handed us the running operation.
-    void Promise.allSettled([promise]);
+    void Promise.allSettled([promise]).catch(() => undefined);
     throw error;
   }
   let cancelTimeout: (() => void) | undefined;

@@ -35,6 +35,24 @@ it("observes the running operation when looking up the timeout factory throws", 
   }
 });
 
+it("keeps the option error when observing the operation also throws", async () => {
+  const work = Promise.resolve("already done");
+  const observerError = new Error("observer setup failed");
+  const configuration = new Error("factory unavailable");
+  Object.defineProperty(work, "then", { get() { throw observerError; } });
+  const secondary: unknown[] = [];
+  const observe = (reason: unknown) => { if (reason === observerError) secondary.push(reason); };
+  process.on("unhandledRejection", observe);
+  try {
+    await expect(withTimeout(work, 20, { get createError(): () => Error { throw configuration; } }))
+      .rejects.toBe(configuration);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(secondary).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", observe);
+  }
+});
+
 it("waits through multiple timer intervals before expiring", async () => {
   fakeTimers();
   const error = new Error("deadline reached");
