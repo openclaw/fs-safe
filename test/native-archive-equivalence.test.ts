@@ -152,54 +152,50 @@ describe.each(archiveBackends)("%s archive path", (backend) => {
     }
   });
 
-  it("settles every TAR policy rejection without leaving the parser paused", async () => {
-    const cases = [
-      {
-        name: "filtered-symlink",
-        entry: { path: "fleet/link", type: "2" as const, linkPath: "../outside" },
-        options: {
-          entryFilter: (entry: { kind: string }) =>
-            entry.kind === "symlink" ? ("skip" as const) : ("extract" as const),
-        },
-        expected: { name: "ArchiveSecurityError", code: "entry-filtered" },
+  it.each([
+    {
+      name: "filtered-symlink",
+      entry: { path: "fleet/link", type: "2" as const, linkPath: "../outside" },
+      options: {
+        entryFilter: (entry: { kind: string }) =>
+          entry.kind === "symlink" ? ("skip" as const) : ("extract" as const),
       },
-      {
-        name: "blocked-symlink",
-        entry: { path: "fleet/link", type: "2" as const, linkPath: "../outside" },
-        options: {},
-        expected: { name: "ArchiveSecurityError", code: "entry-link" },
-      },
-      {
-        name: "traversal",
-        entry: { path: "../outside", body: "owned" },
-        options: {},
-        expected: { name: "ArchiveSecurityError", code: "entry-path" },
-      },
-      {
-        name: "entry-limit",
-        entry: { path: "oversized", body: "too large" },
-        options: { limits: { maxEntryBytes: 1 } },
-        expected: { code: ARCHIVE_LIMIT_ERROR_CODE.ENTRY_EXTRACTED_SIZE_EXCEEDS_LIMIT },
-      },
-    ];
+      expected: { name: "ArchiveSecurityError", code: "entry-filtered" },
+    },
+    {
+      name: "blocked-symlink",
+      entry: { path: "fleet/link", type: "2" as const, linkPath: "../outside" },
+      options: {},
+      expected: { name: "ArchiveSecurityError", code: "entry-link" },
+    },
+    {
+      name: "traversal",
+      entry: { path: "../outside", body: "owned" },
+      options: {},
+      expected: { name: "ArchiveSecurityError", code: "entry-path" },
+    },
+    {
+      name: "entry-limit",
+      entry: { path: "oversized", body: "too large" },
+      options: { limits: { maxEntryBytes: 1 } },
+      expected: { code: ARCHIVE_LIMIT_ERROR_CODE.ENTRY_EXTRACTED_SIZE_EXCEEDS_LIMIT },
+    },
+  ])("settles the $name TAR rejection without leaving the parser paused", async (fixture) => {
+    const { archivePath, destination } = await extractionFixture(
+      `${fixture.name}.tar`, tarFixture([fixture.entry]),
+    );
 
-    for (const fixture of cases) {
-      const { archivePath, destination } = await extractionFixture(
-        `${fixture.name}.tar`, tarFixture([fixture.entry]),
-      );
-
-      await expect(
-        settleWithin(
-          extractArchive({
-            archivePath,
-            destDir: destination,
-            timeoutMs: 10_000,
-            ...fixture.options,
-          }),
-        ),
-      ).rejects.toMatchObject(fixture.expected);
-      await expect(fs.readdir(destination)).resolves.toEqual([]);
-    }
+    await expect(
+      settleWithin(
+        extractArchive({
+          archivePath,
+          destDir: destination,
+          timeoutMs: 10_000,
+          ...fixture.options,
+        }),
+      ),
+    ).rejects.toMatchObject(fixture.expected);
+    await expect(fs.readdir(destination)).resolves.toEqual([]);
   });
 
   it("enforces entry-count, per-entry, and total byte budgets", async () => {
