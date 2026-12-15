@@ -294,12 +294,12 @@ function inspectOpenedRegularAppend(fd: number, filePath: string, preOpenStat: B
 function cappedAppendData(content: string | Uint8Array, encoding: BufferEncoding, remaining: number | undefined) {
   if (typeof content !== "string" || remaining === undefined || !Number.isFinite(remaining) ||
     !/^(?:base64(?:url)?|hex)$/i.test(encoding)) return content;
-  if (remaining < 0) return undefined;
+  if (remaining < 0) return content;
   // Node's size estimate includes ignored characters. Decode at most one byte
   // beyond the cap so an oversized value can still be skipped before opening.
   const buffer = Buffer.allocUnsafe(Math.min(Buffer.byteLength(content, encoding), Math.floor(remaining) + 1));
   const length = buffer.write(content, encoding);
-  return length > remaining ? undefined : buffer.subarray(0, length);
+  return buffer.subarray(0, length);
 }
 
 export async function appendRegularFile(options: AppendRegularFileOptions): Promise<void> {
@@ -308,7 +308,6 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
 
   const beforeSize = Number(preOpenStat?.size ?? 0n);
   const data = cappedAppendData(content, encoding, maxFileBytes === undefined ? undefined : maxFileBytes - beforeSize);
-  if (data === undefined) return;
   const contentBytes = Buffer.isBuffer(data) ? data.byteLength : Buffer.byteLength(data, encoding);
   if (
     maxFileBytes !== undefined &&

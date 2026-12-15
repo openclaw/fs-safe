@@ -38,8 +38,10 @@ describe("regular-file overflow compatibility", () => {
 describe("regular-file encoded append budgets", () => {
   it("rejects invalid content before creating an append target", async () => {
     const filePath = path.join(await tempRoot("fs-safe-invalid-append-"), "new");
-    await expect(appendRegularFile({ filePath, content: {} as Uint8Array })).rejects.toThrow(TypeError);
-    await expect(fs.stat(filePath)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const options of [{ filePath }, { filePath, content: undefined }, { filePath, content: {} }]) {
+      await expect(appendRegularFile(options as Parameters<typeof appendRegularFile>[0])).rejects.toThrow(TypeError);
+      await expect(fs.stat(filePath)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
 
   it.each([
