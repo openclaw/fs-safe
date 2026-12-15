@@ -46,8 +46,13 @@ export async function withTimeout<T>(
     createError = options.createError ??
       (() => new Error(options.message ?? `${options.label ?? "operation"} timed out after ${timeoutMs}ms`));
   } catch (error) {
-    // The caller has already handed us the running operation.
-    void Promise.allSettled([promise]).catch(() => undefined);
+    // Native promises can override their public then method.
+    try {
+      Promise.prototype.then.call(promise, undefined, () => undefined);
+    } catch {
+      // A promise-compatible object may require its own observer.
+      void Promise.allSettled([promise]).catch(() => undefined);
+    }
     throw error;
   }
   let cancelTimeout: (() => void) | undefined;

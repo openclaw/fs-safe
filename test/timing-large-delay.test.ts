@@ -17,41 +17,43 @@ function fakeTimers(): void {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 }
 
-it("observes the running operation when looking up the timeout factory throws", async () => {
-  fakeTimers();
-  let rejectWork!: (error: Error) => void;
-  const work = new Promise<void>((_, reject) => { rejectWork = reject; });
-  const then = vi.spyOn(work, "then");
-  const configuration = new Error("factory unavailable");
-  const result = withTimeout(work, 20, { get createError(): () => Error { throw configuration; } });
-  try {
-    await expect(result).rejects.toBe(configuration);
-    expect(then.mock.calls.some(([, onRejected]) => typeof onRejected === "function")).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
-  } finally {
-    const settled = work.catch(() => undefined);
-    rejectWork(new Error("operation failed"));
-    await settled;
-  }
-});
-
-it("keeps the option error when observing the operation also throws", async () => {
-  const work = Promise.resolve("already done");
-  const observerError = new Error("observer setup failed");
-  const configuration = new Error("factory unavailable");
-  Object.defineProperty(work, "then", { get() { throw observerError; } });
-  const secondary: unknown[] = [];
-  const observe = (reason: unknown) => { if (reason === observerError) secondary.push(reason); };
-  process.on("unhandledRejection", observe);
-  try {
-    await expect(withTimeout(work, 20, { get createError(): () => Error { throw configuration; } }))
-      .rejects.toBe(configuration);
-    await new Promise<void>(resolve => setImmediate(resolve));
-    expect(secondary).toEqual([]);
-  } finally {
-    process.off("unhandledRejection", observe);
-  }
-});
+it.each(["ordinary", "throwing then", "custom then"] as const)(
+  "observes late work rejection after timeout setup fails for %s work",
+  async kind => {
+    fakeTimers();
+    let rejectWork!: (error: Error) => void;
+    const running = new Promise<void>((_, reject) => { rejectWork = reject; });
+    const configuration = new Error("factory unavailable");
+    const observer = new Error("observer setup failed");
+    const operation = new Error("operation failed");
+    let work = running;
+    if (kind === "throwing then") {
+      Object.defineProperty(work, "then", { get() { throw observer; } });
+    } else if (kind === "custom then") {
+      work = {
+        then: running.then.bind(running),
+        catch: running.catch.bind(running),
+        finally: running.finally.bind(running),
+        [Symbol.toStringTag]: "Promise",
+      };
+    }
+    const unexpected: unknown[] = [];
+    const capture = (reason: unknown) => {
+      if (reason === operation || reason === observer) unexpected.push(reason);
+    };
+    process.on("unhandledRejection", capture);
+    try {
+      await expect(withTimeout(work, 20, { get createError(): () => Error { throw configuration; } }))
+        .rejects.toBe(configuration);
+      rejectWork(operation);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(unexpected).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      process.off("unhandledRejection", capture);
+    }
+  },
+);
 
 it("waits through multiple timer intervals before expiring", async () => {
   fakeTimers();
