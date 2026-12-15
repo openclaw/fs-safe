@@ -18,6 +18,18 @@ beforeEach(async () => {
     "commit", "--quiet", "-m", "fixture"]);
 }, 30_000);
 
+it("records the checkout commit and tree when workflow metadata names another commit", () => {
+  const [commit, tree] = execFileSync("git", ["rev-parse", "HEAD", "HEAD^{tree}"], {
+    cwd: directory, encoding: "utf8",
+  }).trim().split(/\r?\n/);
+  const module = new URL("../scripts/consumer-proof-metadata.mjs", import.meta.url).href;
+  const probe = "const { packageProofSource } = await import(process.argv[1]); console.log(JSON.stringify(packageProofSource()));";
+  const result = execFileSync(process.execPath, ["--input-type=module", "-e", probe, module], {
+    cwd: directory, encoding: "utf8", env: { ...process.env, GITHUB_SHA: "0".repeat(40) },
+  });
+  expect(JSON.parse(result)).toEqual({ commit, tree, dirty: false });
+});
+
 it.each(["\n", "\r\n"])("preserves dry-run provenance and detects source edits with %j line endings", async (newline) => {
   const workflow = (await fs.readFile(".github/workflows/release.yml", "utf8")).replace(/\r?\n/g, newline);
   const collect = workflow.split(/\r?\n  collect-dry-run:\r?\n/)[1]?.split(/\r?\n  draft-release:\r?\n/)[0];

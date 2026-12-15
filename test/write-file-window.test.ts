@@ -89,6 +89,19 @@ describe("borrowed FileHandle write windows", () => {
     expect((await f.target.stat()).size).toBe(8);
   });
 
+  it.each([NaN, Infinity, 0.5, 3, Symbol("invalid")])("rejects an invalid reported write count of %s", async reported => {
+    const f = await fixture("", "abcdefgh");
+    const original = f.target.write.bind(f.target);
+    const write = vi.spyOn(f.target, "write")
+      .mockImplementationOnce(async (buffer, offset, _length, position) => await original(buffer, offset, 2, position))
+      .mockImplementationOnce(async buffer => ({ bytesWritten: reported as number, buffer }));
+    await expect(writeFileWindowFully(f.target, Buffer.from("WXYZ"), 1)).rejects.toMatchObject({
+      code: "helper-failed", message: "invalid file write byte count",
+    });
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(await fs.readFile(f.targetPath, "utf8")).toBe("aWXdefgh");
+  });
+
   it("retains the original authority callback and its receiver across short writes", async () => {
     const f = await fixture("", "abcdefgh");
     const rejection = new Error("owner released");

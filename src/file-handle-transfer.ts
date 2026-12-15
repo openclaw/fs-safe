@@ -7,7 +7,7 @@ import {
   composeMutationAssertions,
   rethrowMutationAuthorityError,
 } from "./mutation-authority.js";
-import { writeAllToFile } from "./write-file-handle.js";
+import { assertFileWriteProgress, writeAllToFile } from "./write-file-handle.js";
 import { inspectFileIdentity, inspectFileIdentitySync } from "./strict-file-identity.js";
 import { assertZeroRangeSize, normalizeZeroRanges, zeroRangeStep, type ZeroRange } from "./zero-ranges.js";
 
@@ -82,8 +82,9 @@ export function copyFileDescriptorSync(
       signal?.throwIfAborted();
       assertSynchronousCallbackResult(assertBeforeMutation?.(), "assertBeforeMutation");
       signal?.throwIfAborted();
-      const written = fs.writeSync(targetFd, chunk, offset, bytesRead - offset, position + offset);
-      if (written <= 0) throw new FsSafeError("helper-failed", "file write made no progress");
+      const remaining = bytesRead - offset;
+      const written = fs.writeSync(targetFd, chunk, offset, remaining, position + offset);
+      assertFileWriteProgress(written, remaining);
       offset += written;
     }
     position += bytesRead;

@@ -202,10 +202,11 @@ export async function sha256File(
   input: Sha256FileInput,
   options: Sha256FileOptions = {},
 ): Promise<Sha256FileResult> {
-  options.signal?.throwIfAborted();
+  const signal = options.signal;
+  signal?.throwIfAborted();
   const normalized = {
     maxBytes: normalizeMaxBytes(options.maxBytes),
-    signal: options.signal,
+    signal,
     zeroRanges: normalizeZeroRanges(options.zeroRanges),
   };
   return typeof input === "string"
@@ -285,10 +286,11 @@ export function sha256FileSync(
   input: Sha256FileSyncInput,
   options: Sha256FileOptions = {},
 ): Sha256FileResult {
-  options.signal?.throwIfAborted();
+  const signal = options.signal;
+  signal?.throwIfAborted();
   const normalized = {
     maxBytes: normalizeMaxBytes(options.maxBytes),
-    signal: options.signal,
+    signal,
     zeroRanges: normalizeZeroRanges(options.zeroRanges),
   };
   return typeof input === "string"

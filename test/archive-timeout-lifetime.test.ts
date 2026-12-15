@@ -150,18 +150,40 @@ describe("archive timeout lifetime", () => {
           },
         });
 
-        const extraction = extractArchive({
+        const watchdog = Promise.withResolvers<"watchdog">();
+        const clearWatchdog = clearTimeout;
+        const watchdogTimer = setTimeout(() => watchdog.resolve("watchdog"), 8_000);
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+        const outcome = extractArchive({
           archivePath,
           destDir: destination,
           kind,
           timeoutMs: 1_000,
-        });
-        await mergeEntered;
-        await expect(extraction).rejects.toThrow(`extract ${kind} timed out after 1000ms`);
-        await fs.mkdir(outputDir, { recursive: true });
-        await fs.writeFile(outputPath, "trusted-recovery");
-
-        releaseMerge?.();
+        }).then(
+          () => ({ status: "fulfilled" as const }),
+          (error: unknown) => ({ status: "rejected" as const, error }),
+        );
+        try {
+          // Advance the deadline only after the real filesystem work reaches the merge.
+          const entered = await Promise.race([
+            mergeEntered.then(() => "entered" as const),
+            outcome,
+            watchdog.promise,
+          ]);
+          expect(entered).toBe("entered");
+          await vi.advanceTimersByTimeAsync(1_000);
+          const settled = await Promise.race([outcome, watchdog.promise]);
+          if (settled === "watchdog" || settled.status !== "rejected") {
+            throw new Error("extraction did not reject at the controlled deadline");
+          }
+          expect(() => { throw settled.error; }).toThrow(`extract ${kind} timed out after 1000ms`);
+          await fs.mkdir(outputDir, { recursive: true });
+          await fs.writeFile(outputPath, "trusted-recovery");
+        } finally {
+          releaseMerge?.();
+          clearWatchdog(watchdogTimer);
+          vi.useRealTimers();
+        }
         expect(stagedDirs.length).toBeGreaterThan(0);
         await expect
           .poll(async () => {

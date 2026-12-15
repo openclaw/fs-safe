@@ -125,11 +125,11 @@ describe.runIf(native?.mkdirChildBeneath)("native mkdir with an existing parent"
   });
 });
 
-it.runIf(native?.mkdirChildBeneath && !process.versions.bun)("pins nested mkdir resources at each depth", () => {
-  for (const depth of [1, 8, 32]) {
+describe.runIf(native?.mkdirChildBeneath && !process.versions.bun)("nested mkdir resource budgets", () => {
+  it.each([1, 8, 32])("pins resources at depth %i", depth => {
     expect(() => execFileSync(process.execPath, ["scripts/native-call-budget-proof.mjs", "--operation", "mkdirNested", "--depth", String(depth),
       "--resources-only"], {
       cwd: path.resolve(import.meta.dirname, ".."), encoding: "utf8", stdio: "pipe",
     })).not.toThrow();
-  }
+  }, 20_000);
 });

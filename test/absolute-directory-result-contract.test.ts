@@ -141,9 +141,9 @@ function thrownValue(kind: string) {
   let codeReads = 0;
   const marker = Object.freeze({ source: "code getter" });
   let value: unknown;
-  let modeOutcome: "same" | "type-error" | "marker" = "same";
   switch (kind) {
     case "Error": value = Object.assign(new Error("denied"), { code: "EACCES" }); break;
+    case "EEXIST": value = Object.assign(new Error("option unavailable"), { code: "EEXIST" }); break;
     case "FsSafeError": value = new FsSafeError("not-file", "unbranded"); break;
     case "frozen-object": value = Object.freeze({ denied: true }); break;
     case "function": value = function rejectedCallback() {}; break;
@@ -152,13 +152,12 @@ function thrownValue(kind: string) {
     case "boolean": value = false; break;
     case "bigint": value = 7n; break;
     case "symbol": value = Symbol("denied"); break;
-    case "null": value = null; modeOutcome = "type-error"; break;
-    case "undefined": value = undefined; modeOutcome = "type-error"; break;
+    case "null": value = null; break;
+    case "undefined": value = undefined; break;
     case "revoked-proxy": {
       const proxy = Proxy.revocable({}, {});
       proxy.revoke();
       value = proxy.proxy;
-      modeOutcome = "type-error";
       break;
     }
     default:
@@ -172,35 +171,50 @@ function thrownValue(kind: string) {
         },
         getPrototypeOf() { prototypeReads += 1; throw new Error("prototype must not be inspected"); },
       });
-      if (kind === "throwing-code-proxy") modeOutcome = "marker";
   }
-  return { value, modeOutcome, marker, reads: () => ({ prototypeReads, codeReads }) };
+  return { value, reads: () => ({ prototypeReads, codeReads }) };
 }
 
-const thrownKinds = ["Error", "FsSafeError", "frozen-object", "function", "string", "number", "boolean", "bigint", "symbol", "null", "undefined", "revoked-proxy", "throwing-prototype-proxy", "throwing-code-proxy"];
+it.each([0x8000_0000, 0xffff_ffff, (0x8000_0000).toString(8)])("rejects an unrepresentable creation mode before mkdir (%s)", async mode => {
+  const fixture = await tempRoot("fs-safe-absolute-mode-");
+  const target = path.join(fixture, "child");
+  const mkdir = vi.spyOn(fs, "mkdir").mockRejectedValue(new Error("unexpected mkdir dispatch"));
+  const options = { mode: mode as number };
+  await expect(ensureAbsoluteDirectory(target, options)).rejects.toMatchObject({ code: "ERR_OUT_OF_RANGE" });
+  expect(await ensureAbsoluteDirectory(fixture, options)).toEqual({ ok: true, path: fixture });
+  expect(mkdir).not.toHaveBeenCalled();
+  expect(fsSync.existsSync(target)).toBe(false);
+});
+
+it.each([0x7fff_ffff, "0750"])("preserves a representable mode on mkdir dispatch (%s)", async mode => {
+  const fixture = await tempRoot("fs-safe-absolute-mode-");
+  const target = path.join(fixture, "child");
+  const marker = new Error("fixture dispatch");
+  const mkdir = vi.spyOn(fs, "mkdir").mockRejectedValue(marker);
+  await expect(ensureAbsoluteDirectory(target, { mode: mode as number })).rejects.toBe(marker);
+  expect(mkdir).toHaveBeenCalledExactlyOnceWith(target, { mode });
+});
+
+const thrownKinds = ["Error", "EEXIST", "FsSafeError", "frozen-object", "function", "string", "number", "boolean", "bigint", "symbol", "null", "undefined", "revoked-proxy", "throwing-prototype-proxy", "throwing-code-proxy"];
 for (const field of ["scopeLabel", "mode"] as const) {
-  it.each(thrownKinds)(`${field} getter keeps existing rejection semantics for %s`, async kind => {
+  it.each(thrownKinds)(`${field} getter propagates %s without inspecting it`, async kind => {
     const fixture = await tempRoot("fs-safe-absolute-result-values-");
     const target = path.join(fixture, "child");
     const thrown = thrownValue(kind);
     let getterReads = 0;
     const options: EnsureAbsoluteDirectoryOptions = {};
-    Object.defineProperty(options, field, { get() { getterReads += 1; throw thrown.value; } });
+    Object.defineProperty(options, field, { get() {
+      if (++getterReads > 1) throw new Error("unexpected option retry");
+      throw thrown.value;
+    } });
     const lstat = vi.spyOn(fsSync, "lstatSync");
     const mkdir = vi.spyOn(fs, "mkdir");
     const caught = await settle(ensureAbsoluteDirectory(target, options));
     expect(caught.rejected).toBe(true);
     if (!caught.rejected) throw new Error("getter failure unexpectedly fulfilled");
-    if (field === "scopeLabel" || thrown.modeOutcome === "same") {
-      expect(caught.error === thrown.value).toBe(true);
-    } else if (thrown.modeOutcome === "marker") {
-      expect(caught.error === thrown.marker).toBe(true);
-    } else {
-      // Existing mkdir-error code access converts null/undefined/revoked proxies.
-      expect(caught.error instanceof TypeError).toBe(true);
-    }
+    expect(caught.error === thrown.value).toBe(true);
     expect(getterReads).toBe(1);
-    expect(thrown.reads()).toEqual({ prototypeReads: 0, codeReads: field === "mode" && kind.startsWith("throwing-") ? 1 : 0 });
+    expect(thrown.reads()).toEqual({ prototypeReads: 0, codeReads: 0 });
     if (field === "scopeLabel") expect(lstat).not.toHaveBeenCalled();
     expect(mkdir).not.toHaveBeenCalled();
     expect(fsSync.existsSync(target)).toBe(false);

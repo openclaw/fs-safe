@@ -8,15 +8,10 @@ export function resolveReadOpenFlags(options?: {
   followSymlinks?: boolean;
 }): number {
   const constants = options?.constants ?? fs.constants;
-  const noFollow =
-    process.platform !== "win32" &&
-    options?.followSymlinks !== true &&
-    typeof constants.O_NOFOLLOW === "number"
-      ? constants.O_NOFOLLOW
-      : 0;
-  const nonBlocking =
-    process.platform !== "win32" && typeof constants.O_NONBLOCK === "number"
-      ? constants.O_NONBLOCK
-      : 0;
-  return constants.O_RDONLY | noFollow | nonBlocking;
+  const noFollow = process.platform !== "win32" && options?.followSymlinks !== true
+    ? constants.O_NOFOLLOW : undefined;
+  const nonBlocking = process.platform !== "win32" ? constants.O_NONBLOCK : undefined;
+  return constants.O_RDONLY |
+    (typeof noFollow === "number" ? noFollow : 0) |
+    (typeof nonBlocking === "number" ? nonBlocking : 0);
 }

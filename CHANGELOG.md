@@ -2,7 +2,34 @@
 
 ## Unreleased
 
+- Honor short writes during atomic replacement copy fallback and validate the count used to advance each write, including accessor-backed file handle results.
+
+- Count decoded base64, base64url and hex bytes against the regular-file append limit.
+
+- Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
+
+- Reject invalid write counts from borrowed file handles and synchronous descriptor copies before reporting success.
+
+- Close the source handle when reading the exclusive publication strategy fails.
+- Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.
+
+- Report the active native mode and its diagnostic together when a status probe changes configuration.
+
+- Keep the original cancellation signal throughout synchronous and asynchronous file hashing.
+
+- Read a file handle's descriptor once when obtaining a size hint for a bounded read.
+
+- Preserve the first numeric value from optional read and append flag getters.
+
+- Inspect the filesystem adapter's constants once when checking support for root file opens.
+- Read the selected `matchRootFileOpenFailure` handler once so accessor-backed handlers receive the original failure reliably.
+- Wait for all directory pins to finish closing before reporting a durable directory cleanup failure.
+- Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.
+- Reject directory creation modes outside the host binding's signed range before creating a missing directory.
+
 - Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
+- Preserve the underlying lookup or open error in `cause` when local file and Root opens report `not-found` during descriptor admission.
+- Propagate nullish directory lookup and synchronization failures without replacing them with an error while inspecting their code.
 
 ## 0.29.0 - 2026-12-05
 

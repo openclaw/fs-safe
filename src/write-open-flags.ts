@@ -4,9 +4,9 @@ import { hasNodeErrorCode } from "./path.js";
 export function resolveNonblockingWriteFlag(
   constants: Partial<Pick<typeof fsSync.constants, "O_NONBLOCK">> = fsSync.constants,
 ): number {
-  return process.platform !== "win32" && typeof constants.O_NONBLOCK === "number"
-    ? constants.O_NONBLOCK
-    : 0;
+  if (process.platform === "win32") return 0;
+  const nonBlocking = constants.O_NONBLOCK;
+  return typeof nonBlocking === "number" ? nonBlocking : 0;
 }
 
 function isNonblockingWriteEnxio(error: unknown, flags: number): boolean {

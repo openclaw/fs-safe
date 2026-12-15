@@ -107,7 +107,8 @@ export function readFileHandleBoundedWithSize(
   initialSize?: number,
 ): Promise<Buffer> {
   normalizeMaxBytes(maxBytes);
-  const fd = "fd" in handle && typeof handle.fd === "number" ? handle.fd : undefined;
+  const observedFd = "fd" in handle ? handle.fd : undefined;
+  const fd = typeof observedFd === "number" ? observedFd : undefined;
   return readBoundedAsync(maxBytes, async (scratch, length) => {
     return (await handle.read(scratch, 0, length, null)).bytesRead;
   }, {

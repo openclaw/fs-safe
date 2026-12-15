@@ -43,6 +43,24 @@ describe("borrowed file descriptor copying", () => {
     expect(digest.digest("hex")).toBe(createHash("sha256").update(f.content).digest("hex"));
   });
 
+  it.each([5, 0.5, NaN, Infinity])("rejects an invalid write count %s after a short write", async count => {
+    const f = await fixture("abcdef", "");
+    const write = fs.writeSync;
+    const calls: number[] = [];
+    vi.spyOn(fs, "writeSync").mockImplementation((fd, buffer, offset, length, position) => {
+      if (fd !== f.target.fd) return write(fd, buffer, offset, length, position);
+      calls.push(length);
+      if (calls.length === 1) return write(fd, buffer, offset, 2, position);
+      if (calls.length === 2) return count;
+      throw new Error("unexpected write after invalid count");
+    });
+
+    expect(() => copyFileDescriptorSync(f.source.fd, f.target.fd))
+      .toThrow(expect.objectContaining({ code: "helper-failed", message: "invalid file write byte count" }));
+    expect(calls).toEqual([6, 4]);
+    expect(fs.readFileSync(f.targetPath, "utf8")).toBe("ab");
+  });
+
   it("enforces invalid, exceeded, zero, exact, and unlimited byte budgets", async () => {
     const f = await fixture("1234", "unchanged");
     for (const maxBytes of [-1, NaN, 1.5, Number.MAX_SAFE_INTEGER + 1]) {

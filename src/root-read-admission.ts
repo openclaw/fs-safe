@@ -98,7 +98,7 @@ export async function admitRootReadHandle<T extends OwnedRootReadHandle>(params:
         realPath = admittedRealPath.path;
       } catch (error) {
         throw isNotFoundPathError(error)
-          ? openedPathResolutionError(fileNotFoundError())
+          ? openedPathResolutionError(fileNotFoundError(error instanceof Error ? error : undefined))
           : error;
       }
       params.afterPathIdentityCheck?.(params.filePath, params.opened.handle);

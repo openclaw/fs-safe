@@ -36,6 +36,26 @@ afterEach(async () => {
 });
 
 describe("bounded descriptor reads", () => {
+  it("uses the first descriptor observation for size hints", async () => {
+    const handle = await fs.open(await tempFile("input"), "r");
+    const stat = vi.spyOn(fsSync, "fstat");
+    let observations = 0;
+    const reader = {
+      get fd() {
+        if (++observations > 1) throw new Error("descriptor read twice");
+        return handle.fd;
+      },
+      read: handle.read.bind(handle),
+    };
+    try {
+      await expect(readFileHandleBounded(reader, 5)).resolves.toEqual(Buffer.from("input"));
+      expect(observations).toBe(1);
+      expect(stat.mock.calls.map(([fd]) => fd)).toEqual([handle.fd, handle.fd]);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it.each([0, 4, 128 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024])("reads a known regular file of %s bytes in one call", async (size) => {
     const filePath = await tempFile("x".repeat(size));
     const handle = await fs.open(filePath, "r");

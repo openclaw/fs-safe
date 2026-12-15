@@ -41,10 +41,20 @@ export async function withTimeout<T>(
   }
   const options =
     typeof labelOrOptions === "string" ? { label: labelOrOptions } : labelOrOptions;
-  const createError =
-    options.createError ??
-    (() =>
-      new Error(options.message ?? `${options.label ?? "operation"} timed out after ${timeoutMs}ms`));
+  let createError: () => Error;
+  try {
+    createError = options.createError ??
+      (() => new Error(options.message ?? `${options.label ?? "operation"} timed out after ${timeoutMs}ms`));
+  } catch (error) {
+    // Native promises can override their public then method.
+    try {
+      Promise.prototype.then.call(promise, () => undefined, () => undefined);
+    } catch {
+      // A promise-compatible object may require its own observer.
+      void Promise.allSettled([promise]).catch(() => undefined);
+    }
+    throw error;
+  }
   let cancelTimeout: (() => void) | undefined;
   try {
     return await Promise.race([

@@ -139,6 +139,14 @@ function classifyExistingDirectorySegment(
   return null;
 }
 
+function assertMkdirModeRepresentable(mode: unknown): void {
+  // Node also accepts octal strings from JavaScript callers.
+  const value = typeof mode === "string" && /^[0-7]+$/.test(mode) ? Number.parseInt(mode, 8) : mode;
+  if (typeof value === "number" && Number.isInteger(value) && value > 0x7fff_ffff && value <= 0xffff_ffff) {
+    throw Object.assign(new RangeError("directory mode exceeds the supported mkdir range"), { code: "ERR_OUT_OF_RANGE" });
+  }
+}
+
 function resolveTrustedDirectoryPrefix(
   targetPath: string,
   scopeLabel: string,
@@ -281,8 +289,10 @@ export async function ensureAbsoluteDirectory(
         if (!parentStillValid.ok) {
           return parentStillValid;
         }
+        const mode = options.mode;
+        assertMkdirModeRepresentable(mode);
         try {
-          await fs.mkdir(current, { mode: options.mode });
+          await fs.mkdir(current, { mode });
         } catch (mkdirErr) {
           if ((mkdirErr as NodeJS.ErrnoException).code === "EEXIST") {
             continue;

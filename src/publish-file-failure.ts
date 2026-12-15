@@ -46,9 +46,10 @@ export function rememberCreatedTarget(
   phase: PublishFileExclusiveFailurePhase,
 ): void {
   state.targetCreated = true;
-  state.exactTargetIdentity = exactFileIdentity(identity);
-  state.targetIdentity = { dev: Number(identity.dev), ino: Number(identity.ino) };
-  state.targetCleanupIdentity = { dev: identity.dev, ino: identity.ino };
+  const observed = { dev: identity.dev, ino: identity.ino };
+  state.exactTargetIdentity = exactFileIdentity(observed);
+  state.targetIdentity = { dev: Number(observed.dev), ino: Number(observed.ino) };
+  state.targetCleanupIdentity = observed;
   state.phase = phase;
 }
 

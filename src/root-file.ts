@@ -86,16 +86,16 @@ type RootFileOpenSettings = Pick<OpenRootFileSyncParams,
 };
 
 export function canUseRootFileOpen(ioFs: typeof fs): boolean {
-  return (
-    typeof ioFs.openSync === "function" &&
-    typeof ioFs.closeSync === "function" &&
-    typeof ioFs.fstatSync === "function" &&
-    typeof ioFs.lstatSync === "function" &&
-    typeof ioFs.realpathSync === "function" &&
-    typeof ioFs.readFileSync === "function" &&
-    typeof ioFs.constants === "object" &&
-    ioFs.constants !== null
-  );
+  if (
+    typeof ioFs.openSync !== "function" ||
+    typeof ioFs.closeSync !== "function" ||
+    typeof ioFs.fstatSync !== "function" ||
+    typeof ioFs.lstatSync !== "function" ||
+    typeof ioFs.realpathSync !== "function" ||
+    typeof ioFs.readFileSync !== "function"
+  ) return false;
+  const constants = ioFs.constants;
+  return typeof constants === "object" && constants !== null;
 }
 
 function absoluteRootFilePath(filePath: string): string {
@@ -156,13 +156,10 @@ export function matchRootFileOpenFailure<T>(
     fallback: (failure: RootFileOpenFailure) => T;
   },
 ): T {
-  switch (failure.reason) {
-    case "path":
-      return handlers.path ? handlers.path(failure) : handlers.fallback(failure);
-    case "validation":
-      return handlers.validation ? handlers.validation(failure) : handlers.fallback(failure);
-    case "io":
-      return handlers.io ? handlers.io(failure) : handlers.fallback(failure);
+  const reason = failure.reason;
+  if (reason === "path" || reason === "validation" || reason === "io") {
+    const handler = handlers[reason];
+    if (handler) return Reflect.apply(handler, handlers, [failure]);
   }
   return handlers.fallback(failure);
 }

@@ -316,13 +316,14 @@ export async function publishFileExclusive(params: {
   let targetNativeParent: Awaited<ReturnType<typeof openNativeParent>> | undefined;
   let copiedTarget: FileHandle | undefined;
   let renamedTarget: FileHandle | undefined;
-  const strategy = params.strategy;
   const failure: PublishFailureState = {
-    phase: strategy === "rename-noreplace" ? "rename-create" : "hardlink-create",
+    phase: "hardlink-create",
     targetCreated: false,
     preserveTarget: false,
   };
   try {
+    const strategy = params.strategy;
+    if (strategy === "rename-noreplace") failure.phase = "rename-create";
     parent = await pinDirectory(parentReceipt ?? parentPath, {
       label: "publication parent",
     });

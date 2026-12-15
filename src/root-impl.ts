@@ -175,7 +175,8 @@ async function openVerifiedLocalFile(
       try {
         return inspectFileIdentitySync(inspect, identity);
       } catch (error) {
-        const failure = isNotFoundPathError(error) ? openedPathResolutionError(fileNotFoundError()) : error;
+        const failure = isNotFoundPathError(error)
+          ? openedPathResolutionError(fileNotFoundError(error instanceof Error ? error : undefined)) : error;
         if (stat.nlink <= 1 && (!preOpenStat || preOpenStat.nlink <= 1n)) {
           await recordOpenedFileFailure(failure, handle, filePath, identity);
         }

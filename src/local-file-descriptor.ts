@@ -70,7 +70,8 @@ export async function openLocalFileDescriptor(
   let handle: FileHandle;
   try {
     handle = await fs.open(filePath, openFlags).catch((error: unknown) =>
-      recordFileOpenFailure(isNotFoundPathError(error) ? fileNotFoundError() : error, filePath));
+      recordFileOpenFailure(isNotFoundPathError(error)
+        ? fileNotFoundError(error instanceof Error ? error : undefined) : error, filePath));
   } catch (err) {
     if (isSymlinkOpenError(err)) {
       throw new FsSafeError("symlink", "symlink open blocked", { cause: err });

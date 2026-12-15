@@ -66,7 +66,7 @@ function isWindowsDirectorySyncUnsupported(error: unknown): boolean {
   if (process.platform !== "win32") {
     return false;
   }
-  const code = (error as NodeJS.ErrnoException).code;
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
   return (
     code === "EACCES" ||
     code === "EINVAL" ||
@@ -81,7 +81,7 @@ function isWindowsDirectoryOpenUnsupported(error: unknown): boolean {
   if (process.platform !== "win32") {
     return false;
   }
-  const code = (error as NodeJS.ErrnoException).code;
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
   return code === "EINVAL" || code === "EISDIR" || code === "ENOSYS" || code === "ENOTSUP";
 }
 
@@ -278,7 +278,7 @@ async function findExistingAncestorReceipt(
     try {
       return await createDirectoryReceipt(currentPath, label);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if ((error as NodeJS.ErrnoException | null | undefined)?.code !== "ENOENT") {
         throw error;
       }
     }
@@ -383,6 +383,12 @@ export async function ensureDurableDirectory(
     await assertDirectoryReceiptCurrent(finalReceipt, label);
     return Object.assign(copyRetainedDirectoryReceipt(finalReceipt), { parentSync });
   } finally {
-    await Promise.all(pinnedDirectories.toReversed().map(async (directory) => directory.close()));
+    const closes = pinnedDirectories.toReversed().map((directory) => directory.close());
+    try {
+      await Promise.all(closes);
+    } catch (error) {
+      await Promise.allSettled(closes);
+      throw error;
+    }
   }
 }

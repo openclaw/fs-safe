@@ -13,6 +13,7 @@ import {
   __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
+import { rememberCreatedTarget, type PublishFailureState } from "../src/publish-file-failure.js";
 import { publishFileExclusive } from "../src/publish-file.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 
@@ -40,6 +41,48 @@ async function fixture(prefix: string, bytes: string) {
 }
 
 describe("exclusive publication failure fencing", () => {
+  it("closes the acquired source if reading the strategy fails", async () => {
+    const f = await fixture("fs-safe-publish-option-", "source");
+    const source = await fs.open(f.source, "r");
+    const open = vi.spyOn(fs, "open").mockResolvedValueOnce(source);
+    const close = vi.spyOn(source, "close");
+    const failure = new Error("strategy unavailable");
+    try {
+      await expect(publishFileExclusive({
+        sourcePath: f.source,
+        targetPath: f.target,
+        get strategy(): "link-required" {
+          expect(open).toHaveBeenCalledOnce();
+          throw failure;
+        },
+      })).rejects.toBe(failure);
+      expect(close).toHaveBeenCalledOnce();
+      expect(source.fd).toBe(-1);
+    } finally {
+      if (source.fd !== -1) await source.close();
+    }
+  });
+
+  it("records exact, numeric and cleanup identities from one observation", () => {
+    const fields: string[] = [];
+    const ino = 9_007_199_254_740_993n;
+    const state: PublishFailureState = {
+      phase: "copy-create", targetCreated: false, preserveTarget: false,
+    };
+    rememberCreatedTarget(state, {
+      get dev() { fields.push("dev"); return 7; },
+      get ino() { fields.push("ino"); return ino; },
+    }, "copy-verify");
+
+    expect(fields).toEqual(["dev", "ino"]);
+    expect(state).toMatchObject({
+      phase: "copy-verify", targetCreated: true,
+      exactTargetIdentity: { dev: 7n, ino },
+      targetIdentity: { dev: 7, ino: 9_007_199_254_740_992 },
+      targetCleanupIdentity: { dev: 7, ino },
+    });
+  });
+
   itPosix("rejects source directories and symlinks before creating a target", async () => {
     const { root, source, target } = await fixture("fs-safe-publish-source-refusal-", "content");
     const link = path.join(root, "link");

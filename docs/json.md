@@ -137,6 +137,7 @@ type WriteJsonOptions = {
   dirMode?: number | "preserve"; // parent policy; see atomic writes
   trailingNewline?: boolean; // append "\n" if missing (default false)
   durable?: boolean;         // default true; false skips temp/parent fsync
+  allowDrvfsRenameRecovery?: boolean; // opt in to verified DrvFS rename recovery (default false)
 };
 ```
 
@@ -148,7 +149,7 @@ where lower latency matters more than crash-durability.
 parents are verified without chmod; new directories finish at `0o700` on POSIX.
 `writeJsonSync` has no `dirMode` option and is unaffected.
 
-### `writeJsonSync(pathname, data)`
+### `writeJsonSync(pathname, data, options?)`
 
 Synchronous variant. It pretty-prints with two spaces, appends a newline,
 creates parents at `0o700`, writes at `0o600`, and synchronizes the parent
@@ -156,7 +157,10 @@ directory best-effort. A retained staging descriptor carries the exact bigint
 identity through rename and file-mode tightening. Publication and cleanup never
 adopt a substituted temporary file: a changed identity, type or link count rejects
 the write and leaves the replacement untouched. A swap detected after publication
-also rejects without deleting or changing the replacement. It has no options bag. On `EPERM`/`EEXIST`, its legacy
+also rejects without deleting or changing the replacement.
+
+Pass `{ allowDrvfsRenameRecovery: true }` to enable verified DrvFS rename
+recovery. It is off by default. On `EPERM`/`EEXIST`, its legacy
 compatibility path removes the existing destination and retries the staged-file
 rename, so that fallback is temporarily non-atomic while retaining the staged
 file's `0600` mode; use the async `writeJson()`/`replaceFileAtomic()` surfaces
