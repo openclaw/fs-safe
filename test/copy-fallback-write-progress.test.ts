@@ -9,7 +9,9 @@ const { tempRoot } = useRealTempDirs();
 const denied = () => { throw Object.assign(new Error("rename denied"), { code: "EPERM" }); };
 
 for (const mode of ["sync", "async"] as const) {
-  for (const report of ["short", "excessive", "fraction", "zero"] as const) {
+  const common = ["short", "excessive", "fraction", "zero"] as const;
+  const reports = mode === "async" ? [...common, "zero-progress" as const] : common;
+  for (const report of reports) {
     it(`handles ${report} progress during ${mode} copy fallback`, async () => {
       const dir = await tempRoot("fs-safe-copy-progress-");
       const filePath = path.join(dir, "value");
@@ -49,7 +51,7 @@ for (const mode of ["sync", "async"] as const) {
                     return { get bytesWritten() {
                       observations++;
                       if (++reads > 2) throw new Error("unexpected third byte count observation");
-                      return reads === 1 && count !== 0 ? 1 : count;
+                      return reads === 1 && (count !== 0 || report === "zero-progress") ? 1 : count;
                     } };
                   };
                   const value = Reflect.get(target, key);
@@ -67,7 +69,7 @@ for (const mode of ["sync", "async"] as const) {
       } else {
         await expect(replace()).rejects.toMatchObject({
           code: "helper-failed", details: { cleanup: "restored" },
-          cause: { message: report === "zero" ? "Copy fallback write made no progress" : "Invalid copy fallback write byte count" },
+          cause: { message: report === "zero" || report === "zero-progress" ? "Copy fallback write made no progress" : "Invalid copy fallback write byte count" },
         });
         expect(offsets).toEqual([0, 0, 2, 4, 6]);
         expect(fs.readFileSync(filePath, "utf8")).toBe("original");
