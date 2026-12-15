@@ -61,7 +61,7 @@ export async function writeAllToFile(
         });
       })
       : (await target.write(buffer, offset, length, position)).bytesWritten;
-    if (written <= 0) {
+    if (typeof written === "number" && written <= 0) {
       throw new FsSafeError("helper-failed", "file write made no progress");
     }
     if (!Number.isSafeInteger(written) || written > length) {
