@@ -291,24 +291,23 @@ function inspectOpenedRegularAppend(fd: number, filePath: string, preOpenStat: B
   }
 }
 
-function cappedAppendData(content: string | Uint8Array, encoding: BufferEncoding, remaining: number | undefined) {
-  if (typeof content !== "string" || remaining === undefined || !Number.isFinite(remaining) ||
-    !/^(?:base64(?:url)?|hex)$/i.test(encoding)) return content;
-  if (remaining < 0) return content;
+function decodeCappedAppend(content: string | Uint8Array, encoding: BufferEncoding, estimate: number, remaining: number | undefined) {
+  if (typeof content !== "string" || remaining === undefined || !Number.isFinite(remaining) || remaining < 0 ||
+    !/^(?:base64(?:url)?|hex)$/i.test(encoding)) return undefined;
   // Node's size estimate includes ignored characters. Decode at most one byte
   // beyond the cap so an oversized value can still be skipped before opening.
-  const buffer = Buffer.allocUnsafe(Math.min(Buffer.byteLength(content, encoding), Math.floor(remaining) + 1));
-  const length = buffer.write(content, encoding);
-  return buffer.subarray(0, length);
+  const buffer = Buffer.allocUnsafe(Math.min(estimate, Math.floor(remaining) + 1));
+  return buffer.subarray(0, buffer.write(content, encoding));
 }
 
 export async function appendRegularFile(options: AppendRegularFileOptions): Promise<void> {
   const { filePath, content, encoding, mode, maxFileBytes, rejectSymlinkParents } = captureAppendOptions(options);
   const preOpenStat = prepareRegularAppend(filePath, rejectSymlinkParents);
 
-  const beforeSize = Number(preOpenStat?.size ?? 0n);
-  const data = cappedAppendData(content, encoding, maxFileBytes === undefined ? undefined : maxFileBytes - beforeSize);
-  const contentBytes = Buffer.isBuffer(data) ? data.byteLength : Buffer.byteLength(data, encoding);
+  const estimate = Buffer.isBuffer(content) ? content.byteLength : Buffer.byteLength(content, encoding);
+  const beforeSize = maxFileBytes === undefined ? 0 : Number(preOpenStat?.size ?? 0n);
+  const decoded = decodeCappedAppend(content, encoding, estimate, maxFileBytes === undefined ? undefined : maxFileBytes - beforeSize);
+  const contentBytes = decoded?.byteLength ?? estimate;
   if (
     maxFileBytes !== undefined &&
     beforeSize + contentBytes > maxFileBytes
@@ -337,7 +336,7 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
     }
     // Tighten before writing; restore explicit special bits only after content is complete.
     await handle.chmod(mode);
-    await handle.appendFile(data, encoding);
+    await handle.appendFile(decoded ?? content, encoding);
     if (mode & 0o7000) await handle.chmod(mode);
   } finally {
     await handle.close();
