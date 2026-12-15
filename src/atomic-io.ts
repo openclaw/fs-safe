@@ -246,13 +246,15 @@ export class AtomicFile {
     return this.resource.read(buffer, offset, length, position);
   }
 
-  write(buffer: Buffer, offset: number, length: number, position: number | null): number | Promise<{ bytesWritten: number }> {
-    if (typeof this.resource === "number") {
-      const written = this.io.syncFs!.writeSync!(this.resource, buffer, offset, length, position);
-      if (written === 0) throw new Error("Copy fallback write made no progress");
-      return written;
+  *write(buffer: Buffer, offset: number, length: number, position: number | null): Procedure<number> {
+    const written = typeof this.resource === "number"
+      ? this.io.syncFs!.writeSync!(this.resource, buffer, offset, length, position)
+      : (yield* wait(this.resource.write(buffer, offset, length, position))).bytesWritten;
+    if (written === 0) throw new Error("Copy fallback write made no progress");
+    if (!Number.isSafeInteger(written) || written < 0 || written > length) {
+      throw new Error("Invalid copy fallback write byte count");
     }
-    return this.resource.write(buffer, offset, length, position);
+    return written;
   }
 
   *truncate(length: number): Procedure<void> {

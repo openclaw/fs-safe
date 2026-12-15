@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Honor short writes during atomic replacement copy fallback and reject invalid byte counts before reporting success.
+
 - Count decoded base64, base64url and hex bytes against the regular-file append limit.
 
 - Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
