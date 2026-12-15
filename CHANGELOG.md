@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Inspect the filesystem adapter's constants once when checking support for root file opens.
 - Read the selected `matchRootFileOpenFailure` handler once so accessor-backed handlers receive the original failure reliably.
 - Wait for all directory pins to finish closing before reporting a durable directory cleanup failure.
 - Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.

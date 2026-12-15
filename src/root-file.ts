@@ -86,16 +86,16 @@ type RootFileOpenSettings = Pick<OpenRootFileSyncParams,
 };
 
 export function canUseRootFileOpen(ioFs: typeof fs): boolean {
-  return (
-    typeof ioFs.openSync === "function" &&
-    typeof ioFs.closeSync === "function" &&
-    typeof ioFs.fstatSync === "function" &&
-    typeof ioFs.lstatSync === "function" &&
-    typeof ioFs.realpathSync === "function" &&
-    typeof ioFs.readFileSync === "function" &&
-    typeof ioFs.constants === "object" &&
-    ioFs.constants !== null
-  );
+  if (
+    typeof ioFs.openSync !== "function" ||
+    typeof ioFs.closeSync !== "function" ||
+    typeof ioFs.fstatSync !== "function" ||
+    typeof ioFs.lstatSync !== "function" ||
+    typeof ioFs.realpathSync !== "function" ||
+    typeof ioFs.readFileSync !== "function"
+  ) return false;
+  const constants = ioFs.constants;
+  return typeof constants === "object" && constants !== null;
 }
 
 function absoluteRootFilePath(filePath: string): string {

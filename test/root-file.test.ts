@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -86,6 +87,24 @@ describe("root-file", () => {
         constants: null,
       } as never),
     ).toBe(false);
+  });
+
+  it.each([{ value: {}, expected: true }, { value: null, expected: false }])(
+    "inspects a lazy constants object once (supported: $expected)", ({ value, expected }) => {
+      const constants = vi.fn().mockReturnValueOnce(value).mockImplementation(() => { throw new Error("second read"); });
+      const io = Object.create(fs, { constants: { get: constants } });
+      expect(canUseRootFileOpen(io)).toBe(expected);
+      expect(constants).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("defers the constants getter until the required methods are available", () => {
+    const marker = new Error("constants unavailable");
+    const io = Object.create(fs, { constants: { get() { throw marker; } } });
+    expect(canUseRootFileOpen(Object.create(io, { readFileSync: { value: undefined } }))).toBe(false);
+    let caught: unknown;
+    try { canUseRootFileOpen(io); } catch (error) { caught = error; }
+    expect(caught).toBe(marker);
   });
 
   it("maps sync boundary resolution into verified file opens", () => {
