@@ -17,6 +17,24 @@ function fakeTimers(): void {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
 }
 
+it("observes the running operation when looking up the timeout factory throws", async () => {
+  fakeTimers();
+  let rejectWork!: (error: Error) => void;
+  const work = new Promise<void>((_, reject) => { rejectWork = reject; });
+  const then = vi.spyOn(work, "then");
+  const configuration = new Error("factory unavailable");
+  const result = withTimeout(work, 20, { get createError(): () => Error { throw configuration; } });
+  try {
+    await expect(result).rejects.toBe(configuration);
+    expect(then.mock.calls.some(([, onRejected]) => typeof onRejected === "function")).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    const settled = work.catch(() => undefined);
+    rejectWork(new Error("operation failed"));
+    await settled;
+  }
+});
+
 it("waits through multiple timer intervals before expiring", async () => {
   fakeTimers();
   const error = new Error("deadline reached");

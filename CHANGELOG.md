@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
+
 - Reject invalid write counts from borrowed file handles before reporting a completed byte window.
 
 - Close the source handle when reading the exclusive publication strategy fails.

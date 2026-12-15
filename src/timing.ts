@@ -41,10 +41,15 @@ export async function withTimeout<T>(
   }
   const options =
     typeof labelOrOptions === "string" ? { label: labelOrOptions } : labelOrOptions;
-  const createError =
-    options.createError ??
-    (() =>
-      new Error(options.message ?? `${options.label ?? "operation"} timed out after ${timeoutMs}ms`));
+  let createError: () => Error;
+  try {
+    createError = options.createError ??
+      (() => new Error(options.message ?? `${options.label ?? "operation"} timed out after ${timeoutMs}ms`));
+  } catch (error) {
+    // The caller has already handed us the running operation.
+    void Promise.allSettled([promise]);
+    throw error;
+  }
   let cancelTimeout: (() => void) | undefined;
   try {
     return await Promise.race([
