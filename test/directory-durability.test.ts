@@ -125,16 +125,15 @@ describe("directory durability", () => {
     const directoryPath = path.join(root, "child");
     const firstClose = Promise.withResolvers<void>();
     const releaseChild = Promise.withResolvers<void>();
-    const childClosed = Promise.withResolvers<void>();
+    let childClose: Promise<void> | undefined;
     const parentError = new Error("parent close");
     spyOnDirectoryOpen(({ filePath, flags, handle }) => {
       if (!isDirectoryOpen(flags)) return;
       const close = handle.close.bind(handle);
       if (filePath === directoryPath) {
         vi.spyOn(handle, "close").mockImplementation(async () => {
-          await releaseChild.promise;
-          await close();
-          childClosed.resolve();
+          childClose = releaseChild.promise.then(close);
+          await childClose;
           throw new Error("child close");
         });
       } else if (filePath === root) {
@@ -156,9 +155,10 @@ describe("directory durability", () => {
     } finally {
       releaseChild.resolve();
       await outcome;
+      await childClose;
     }
     expect(await outcome).toBe(parentError);
-    await childClosed.promise;
+    expect(childClose).toBeDefined();
   });
 
   it("returns not-needed for an existing directory", async () => {
