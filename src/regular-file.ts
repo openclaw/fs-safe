@@ -309,7 +309,7 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
   const beforeSize = Number(preOpenStat?.size ?? 0n);
   const data = cappedAppendData(content, encoding, maxFileBytes === undefined ? undefined : maxFileBytes - beforeSize);
   if (data === undefined) return;
-  const contentBytes = typeof data === "string" ? Buffer.byteLength(data, encoding) : data.byteLength;
+  const contentBytes = Buffer.isBuffer(data) ? data.byteLength : Buffer.byteLength(data, encoding);
   if (
     maxFileBytes !== undefined &&
     beforeSize + contentBytes > maxFileBytes

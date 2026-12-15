@@ -36,9 +36,15 @@ describe("regular-file overflow compatibility", () => {
 });
 
 describe("regular-file encoded append budgets", () => {
+  it("rejects invalid content before creating an append target", async () => {
+    const filePath = path.join(await tempRoot("fs-safe-invalid-append-"), "new");
+    await expect(appendRegularFile({ filePath, content: {} as Uint8Array })).rejects.toThrow(TypeError);
+    await expect(fs.stat(filePath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.each([
-    ["base64", "Y Q = =\\n", "Y W I =\\n"],
-    ["base64url", "Y Q\\n", "Y W I\\n"],
+    ["base64", "Y Q = =\n", "Y W I =\n"],
+    ["base64url", "Y Q\n", "Y W I\n"],
     ["hex", "61-stop", "6162-stop"],
   ] as const)("counts the decoded %s bytes", async (encoding, fits, exceeds) => {
     const dir = await tempRoot("fs-safe-encoded-append-");
