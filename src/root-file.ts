@@ -156,13 +156,10 @@ export function matchRootFileOpenFailure<T>(
     fallback: (failure: RootFileOpenFailure) => T;
   },
 ): T {
-  switch (failure.reason) {
-    case "path":
-      return handlers.path ? handlers.path(failure) : handlers.fallback(failure);
-    case "validation":
-      return handlers.validation ? handlers.validation(failure) : handlers.fallback(failure);
-    case "io":
-      return handlers.io ? handlers.io(failure) : handlers.fallback(failure);
+  const reason = failure.reason;
+  if (reason === "path" || reason === "validation" || reason === "io") {
+    const handler = handlers[reason];
+    if (handler) return Reflect.apply(handler, handlers, [failure]);
   }
   return handlers.fallback(failure);
 }

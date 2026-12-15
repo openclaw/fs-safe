@@ -2,6 +2,7 @@ import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 type OpenRootFileParams = import("../src/root-file.js").OpenRootFileParams;
+type RootFileOpenFailure = import("../src/root-file.js").RootFileOpenFailure;
 
 const resolveRootPathSyncMock = vi.hoisted(() => vi.fn());
 const resolveRootPathMock = vi.hoisted(() => vi.fn());
@@ -417,5 +418,60 @@ describe("root-file", () => {
     expect(missing).toBe("missing");
     expect(io).toBe("io");
     expect(validation).toBe("validation");
+  });
+
+  it.each(["path", "validation", "io"] as const)("reads the selected %s handler once", (reason) => {
+    let reasonReads = 0;
+    const failure = {
+      ok: false,
+      get reason() { reasonReads++; return reason; },
+      error: new Error("open"),
+    } as const;
+    const reads: string[] = [];
+    const callback = function (this: unknown, actual: typeof failure) {
+      expect(this).toBe(handlers);
+      expect(actual).toBe(failure);
+      return undefined;
+    };
+    const handlers = new Proxy({ fallback: () => "fallback" }, {
+      get(_target, name) {
+        reads.push(String(name));
+        if (name !== reason || reads.length !== 1) throw new Error("unexpected handler lookup");
+        return callback;
+      },
+    });
+
+    expect(matchRootFileOpenFailure(failure, handlers)).toBeUndefined();
+    expect(reads).toEqual([reason]);
+    expect(reasonReads).toBe(1);
+  });
+
+  it("uses fallback for a missing handler and an unknown reason", () => {
+    for (const reason of ["io", "toString"]) {
+      const failure = { ok: false, reason, error: new Error("open") } as RootFileOpenFailure;
+      const handlers = {
+        fallback(this: unknown, actual: RootFileOpenFailure) {
+          expect(this).toBe(handlers);
+          expect(actual).toBe(failure);
+          return "fallback";
+        },
+      };
+      expect(matchRootFileOpenFailure(failure, handlers)).toBe("fallback");
+    }
+  });
+
+  it.each(["lookup", "call"])("retains an exception from handler %s", (site) => {
+    const marker = new Error(site);
+    const failure = { ok: false, reason: "io", error: new Error("open") } as const;
+    const handlers = {
+      get io() {
+        if (site === "lookup") throw marker;
+        return () => { throw marker; };
+      },
+      fallback: () => { throw new Error("unexpected fallback"); },
+    };
+    let caught: unknown;
+    try { matchRootFileOpenFailure(failure, handlers); } catch (error) { caught = error; }
+    expect(caught).toBe(marker);
   });
 });

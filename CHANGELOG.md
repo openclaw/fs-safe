@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Read the selected `matchRootFileOpenFailure` handler once so accessor-backed handlers receive the original failure reliably.
 - Wait for all directory pins to finish closing before reporting a durable directory cleanup failure.
 - Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.
 - Reject directory creation modes outside the host binding's signed range before creating a missing directory.
