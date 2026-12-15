@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep asynchronous sidecar lock acquisition responsive while awaiting file and directory persistence.
+
 - Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
 
 ## 0.29.0 - 2026-12-05

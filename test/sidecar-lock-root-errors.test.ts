@@ -55,10 +55,10 @@ it.runIf(process.platform !== "win32")("retains stage persistence and cleanup fa
   const capability = await root(directory);
   const persistence = Object.assign(new Error("stage sync failed"), { code: "EIO" });
   const cleanup = Object.assign(new Error("stage cleanup failed"), { code: "EACCES" });
-  const sync = fs.fsyncSync;
-  vi.spyOn(fs, "fsyncSync").mockImplementation(fd => {
-    if (fs.fstatSync(fd).isFile()) throw persistence;
-    sync(fd);
+  const sync = fs.fsync;
+  vi.spyOn(fs, "fsync").mockImplementation((fd, done) => {
+    if (fs.fstatSync(fd).isFile()) queueMicrotask(() => done(persistence));
+    else sync(fd, done);
   });
   const unlink = fs.unlinkSync;
   vi.spyOn(fs, "unlinkSync").mockImplementation(pathname => {

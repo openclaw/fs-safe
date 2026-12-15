@@ -23,18 +23,30 @@ describe("uncontended raw sidecar acquisition budgets", () => {
     const mkdir = vi.spyOn(fsSync, "mkdirSync");
     const open = vi.spyOn(fs, "open");
     const syncFile = vi.spyOn(fsSync, "fsyncSync");
+    const completedFlushes: Array<{ directory: boolean; published: boolean }> = [];
+    const target = path.join(directory, "state");
+    const flush = fsSync.fsync;
+    const flushFile = vi.spyOn(fsSync, "fsync").mockImplementation((fd, callback) => {
+      const entry = { directory: fsSync.fstatSync(fd).isDirectory(), published: fsSync.existsSync(`${target}.lock`) };
+      flush(fd, error => {
+        completedFlushes.push(entry);
+        callback(error);
+      });
+    });
     const options = { payload: () => ({ pid: process.pid }), timeoutMs: 1000 };
     let held: Awaited<ReturnType<typeof acquireFileLock>> | ReturnType<typeof acquireFileLockSync> | undefined;
     try {
-      held = sync ? acquireFileLockSync(path.join(directory, "state"), options)
-        : await acquireFileLock(path.join(directory, "state"), options);
+      held = sync ? acquireFileLockSync(target, options)
+        : await acquireFileLock(target, options);
       expect(guardObservations).toBe(1);
       expect(guardErrors).toBe(0);
       expect(mkdir).not.toHaveBeenCalled();
       expect(open).toHaveBeenCalledTimes(sync ? 0 : 1);
-      expect(syncFile).toHaveBeenCalledTimes(process.platform === "win32" ? 1 : 2);
+      const directoryFlush = process.platform === "win32" ? [] : [{ directory: true, published: true }];
+      expect(syncFile).toHaveBeenCalledTimes(sync ? 1 + directoryFlush.length : 0);
+      expect(completedFlushes).toEqual(sync ? [] : [{ directory: false, published: false }, ...directoryFlush]);
     } finally {
-      lstat.mockRestore(); mkdir.mockRestore(); open.mockRestore(); syncFile.mockRestore();
+      lstat.mockRestore(); mkdir.mockRestore(); open.mockRestore(); syncFile.mockRestore(); flushFile.mockRestore();
       await held?.release();
       configureFsSafeNative({ mode: "auto" });
     }

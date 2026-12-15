@@ -23,8 +23,18 @@ it.runIf(process.platform !== "win32").each(kinds.flatMap(kind => ["EACCES", "EI
       if (code === "EACCES" && args[0] === directory) { injected = true; throw failure; }
       return Reflect.apply(open, fs, args);
     });
+    const failDirectorySync = (fd: number) => {
+      if (code === "EACCES" || !fs.fstatSync(fd).isDirectory()) return false;
+      injected = true;
+      return true;
+    };
+    const flush = fs.fsync;
+    vi.spyOn(fs, "fsync").mockImplementation((fd, done) => {
+      if (failDirectorySync(fd)) queueMicrotask(() => done(failure));
+      else flush(fd, done);
+    });
     vi.spyOn(fs, "fsyncSync").mockImplementation(fd => {
-      if (code !== "EACCES" && fs.fstatSync(fd).isDirectory()) { injected = true; throw failure; }
+      if (failDirectorySync(fd)) throw failure;
       sync(fd);
     });
     const acquire = async () => kind.endsWith("async") ? await acquireFileLock(target, options) : acquireFileLockSync(target, options);
