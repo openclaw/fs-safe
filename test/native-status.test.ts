@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as config from "../src/config.js";
 import { __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import * as loader from "../src/native.js";
@@ -32,6 +32,29 @@ it.each([false, true])("reports the configuration selected by the probe getter (
       mode: "off", modeSource: "programmatic configuration", reason: "disabled", loaded: false,
     });
   } finally {
+    __resetFsSafeNativeConfigForTest();
+  }
+});
+
+it.each(["throw", "configure"])("rejects removed native settings before a probe getter can %s", async (action) => {
+  __resetFsSafeNativeConfigForTest();
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", undefined);
+  vi.stubEnv("OPENCLAW_FS_SAFE_NATIVE_MODE", undefined);
+  vi.stubEnv("FS_SAFE_PYTHON_MODE", "off");
+  let reads = 0;
+  try {
+    const status = config.getFsSafeNativeStatus({
+      get probe() {
+        reads++;
+        if (action === "throw") throw new Error("probe getter");
+        config.configureFsSafeNative({ mode: "off" });
+        return true;
+      },
+    });
+    await expect(status).rejects.toThrow("FS_SAFE_PYTHON_MODE has been removed");
+    expect(reads).toBe(0);
+  } finally {
+    vi.unstubAllEnvs();
     __resetFsSafeNativeConfigForTest();
   }
 });

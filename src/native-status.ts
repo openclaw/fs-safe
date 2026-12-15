@@ -20,14 +20,19 @@ export type FsSafeNativeStatus = {
 
 /** Read this module instance's cached native outcome, optionally probing once. */
 export function readFsSafeNativeStatus(options?: { probe?: boolean }): FsSafeNativeStatus {
-  if (options?.probe) {
-    try {
-      getNativeBinding();
-    } catch {
-      // Required-mode load failures are cached; health checks report them.
+  let setting = getNativeModeSetting();
+  if (options != null) {
+    if (options.probe) {
+      try {
+        getNativeBinding();
+      } catch {
+        // Required-mode load failures are cached; health checks report them.
+      }
     }
+    // The option getter and the native loader can change the active configuration.
+    setting = getNativeModeSetting();
   }
-  const { mode, source: modeSource } = getNativeModeSetting();
+  const { mode, source: modeSource } = setting;
   const diagnostic = getNativeFallbackDiagnostic();
   const guidance = nativeGuidance(diagnostic.reason, modeSource);
   return {
