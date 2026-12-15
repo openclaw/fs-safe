@@ -383,6 +383,12 @@ export async function ensureDurableDirectory(
     await assertDirectoryReceiptCurrent(finalReceipt, label);
     return Object.assign(copyRetainedDirectoryReceipt(finalReceipt), { parentSync });
   } finally {
-    await Promise.all(pinnedDirectories.toReversed().map(async (directory) => directory.close()));
+    const closes = pinnedDirectories.toReversed().map((directory) => directory.close());
+    try {
+      await Promise.all(closes);
+    } catch (error) {
+      await Promise.allSettled(closes);
+      throw error;
+    }
   }
 }

@@ -120,6 +120,47 @@ describe("directory durability", () => {
     expect((await fs.stat(directoryPath)).mode & 0o777).toBe(0o700);
   });
 
+  itPosix("waits for every directory pin to close and preserves the first close failure", async () => {
+    const root = await tempRoot("fs-safe-durable-close-");
+    const directoryPath = path.join(root, "child");
+    const firstClose = Promise.withResolvers<void>();
+    const releaseChild = Promise.withResolvers<void>();
+    const childClosed = Promise.withResolvers<void>();
+    const parentError = new Error("parent close");
+    spyOnDirectoryOpen(({ filePath, flags, handle }) => {
+      if (!isDirectoryOpen(flags)) return;
+      const close = handle.close.bind(handle);
+      if (filePath === directoryPath) {
+        vi.spyOn(handle, "close").mockImplementation(async () => {
+          await releaseChild.promise;
+          await close();
+          childClosed.resolve();
+          throw new Error("child close");
+        });
+      } else if (filePath === root) {
+        vi.spyOn(handle, "close").mockImplementation(async () => {
+          await close();
+          firstClose.resolve();
+          throw parentError;
+        });
+      }
+    });
+    let settled = false;
+    const outcome = ensureDurableDirectory({ directoryPath })
+      .catch((error: unknown) => error)
+      .finally(() => { settled = true; });
+    try {
+      await Promise.race([firstClose.promise, outcome]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+    } finally {
+      releaseChild.resolve();
+      await outcome;
+    }
+    expect(await outcome).toBe(parentError);
+    await childClosed.promise;
+  });
+
   it("returns not-needed for an existing directory", async () => {
     const directoryPath = await tempRoot("fs-safe-durable-existing-");
     const identity = await fs.lstat(directoryPath, { bigint: true });
