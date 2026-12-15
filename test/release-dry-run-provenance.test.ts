@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { packageProofSource } from "../scripts/consumer-proof-metadata.mjs";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
@@ -17,6 +17,16 @@ beforeEach(async () => {
   git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
     "commit", "--quiet", "-m", "fixture"]);
 }, 30_000);
+
+afterEach(() => vi.unstubAllEnvs());
+
+it("records the checkout commit and tree when workflow metadata names another commit", () => {
+  vi.stubEnv("GITHUB_SHA", "0".repeat(40));
+  const [commit, tree] = execFileSync("git", ["rev-parse", "HEAD", "HEAD^{tree}"], {
+    cwd: directory, encoding: "utf8",
+  }).trim().split(/\r?\n/);
+  expect(packageProofSource(directory)).toEqual({ commit, tree, dirty: false });
+});
 
 it.each(["\n", "\r\n"])("preserves dry-run provenance and detects source edits with %j line endings", async (newline) => {
   const workflow = (await fs.readFile(".github/workflows/release.yml", "utf8")).replace(/\r?\n/g, newline);

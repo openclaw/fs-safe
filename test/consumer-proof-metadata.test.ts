@@ -7,13 +7,6 @@ import { useRealTempDirs } from "./helpers/vitest.js";
 const { tempRoot } = useRealTempDirs();
 afterEach(() => vi.unstubAllEnvs());
 
-it("records the actual checkout rather than workflow head metadata", () => {
-  const source = packageProofSource();
-  expect(source.commit).toMatch(/^[0-9a-f]{40}$/);
-  expect(source.tree).toMatch(/^[0-9a-f]{40}$/);
-  expect(typeof source.dirty).toBe("boolean");
-});
-
 it("marks source metadata unavailable when Git is absent", async () => {
   const directory = await tempRoot("fs-safe-proof-no-git-");
   vi.stubEnv("PATH", directory);
