@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FsSafeError } from "../src/errors.js";
+import { resolveReadOpenFlags } from "../src/read-open-flags.js";
 import {
   appendRegularFile,
   appendRegularFileSync,
@@ -278,6 +279,33 @@ describe("nonblocking writable admission", () => {
 });
 
 describe("writable admission platform flags", () => {
+  it.each(["linux", "win32"] as const)("reads selected optional flags once on %s", (platform) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    const noFollow = vi.fn<() => number>().mockReturnValueOnce(8).mockReturnValue(32);
+    const nonBlocking = vi.fn<() => number>().mockReturnValueOnce(16).mockReturnValue(64);
+    const flags = {
+      O_RDONLY: 1, O_CREAT: 1, O_APPEND: 2, O_WRONLY: 4,
+      get O_NOFOLLOW() { return noFollow(); },
+      get O_NONBLOCK() { return nonBlocking(); },
+    };
+    const isWindows = platform === "win32";
+    expect(resolveReadOpenFlags({ constants: flags })).toBe(isWindows ? 1 : 25);
+    expect(noFollow).toHaveBeenCalledTimes(isWindows ? 0 : 1);
+    expect(nonBlocking).toHaveBeenCalledTimes(isWindows ? 0 : 1);
+
+    expect(resolveReadOpenFlags({ constants: flags, followSymlinks: true })).toBe(isWindows ? 1 : 65);
+    expect(noFollow).toHaveBeenCalledTimes(isWindows ? 0 : 1);
+    expect(nonBlocking).toHaveBeenCalledTimes(isWindows ? 0 : 2);
+  });
+
+  it.each(["linux", "win32"] as const)("reads the nonblocking append flag once on %s", (platform) => {
+    vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+    const read = vi.fn<() => number>().mockReturnValueOnce(16).mockReturnValue(64);
+    const flags = { O_CREAT: 1, O_APPEND: 2, O_WRONLY: 4, get O_NONBLOCK() { return read(); } };
+    expect(resolveRegularFileAppendFlags(flags)).toBe(platform === "win32" ? 7 : 23);
+    expect(read).toHaveBeenCalledTimes(platform === "win32" ? 0 : 1);
+  });
+
   itPosix("classifies ENXIO using the current entry without following symlinks", async () => {
     const dir = await tempRoot("fs-safe-write-enxio-lstat-");
     const target = path.join(dir, "target");

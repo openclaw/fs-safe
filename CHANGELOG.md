@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the first numeric value from optional read and append flag getters.
+
 - Inspect the filesystem adapter's constants once when checking support for root file opens.
 - Read the selected `matchRootFileOpenFailure` handler once so accessor-backed handlers receive the original failure reliably.
 - Wait for all directory pins to finish closing before reporting a durable directory cleanup failure.
