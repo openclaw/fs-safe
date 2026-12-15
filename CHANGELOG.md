@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.
+
 - Report the active native mode and its diagnostic together when a status probe changes configuration.
 
 - Keep the original cancellation signal throughout synchronous and asynchronous file hashing.
