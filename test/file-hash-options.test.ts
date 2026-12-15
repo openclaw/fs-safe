@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { sha256File } from "../src/durability.js";
+import { sha256File, sha256FileSync } from "../src/durability.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import {
   __loadBundledNativeForTest,
@@ -34,6 +34,31 @@ async function fixture(contents: string | Buffer): Promise<string> {
   await fs.writeFile(file, contents);
   return file;
 }
+
+it.each(["async", "sync"] as const)("retains the first cancellation signal for %s hashing", async (form) => {
+  const handle = await fs.open(await fixture("abc"), "r");
+  const original = new AbortController();
+  const replacement = new AbortController();
+  const reason = new Error("hash cancelled during option normalization");
+  const signal = vi.fn()
+    .mockReturnValueOnce(original.signal)
+    .mockReturnValue(replacement.signal);
+  const options = {
+    get signal(): AbortSignal { return signal(); },
+    get maxBytes() {
+      original.abort(reason);
+      return 3;
+    },
+  };
+  try {
+    await expect(Promise.resolve().then(() => form === "async"
+      ? sha256File(handle, options)
+      : sha256FileSync(handle.fd, options))).rejects.toBe(reason);
+    expect(signal).toHaveBeenCalledTimes(1);
+  } finally {
+    await handle.close();
+  }
+});
 
 describe.runIf(Boolean(native))("direct native SHA-256 limits", () => {
   it.each([-1, -Infinity, NaN, Infinity, 0.5, Number.MAX_SAFE_INTEGER + 1])(

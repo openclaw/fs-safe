@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep the original cancellation signal throughout synchronous and asynchronous file hashing.
+
 - Read a file handle's descriptor once when obtaining a size hint for a bounded read.
 
 - Preserve the first numeric value from optional read and append flag getters.
