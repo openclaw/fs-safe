@@ -36,6 +36,7 @@
 
 ### Fixes
 
+- Close the source handle when reading the exclusive publication strategy fails.
 - **File locks on NFS:** use exclusive creation when an open staging file would retain a hidden `.nfs*` link, fixing `sidecar publication identity changed` on Linux NFS and native-backed macOS NFS. Thanks @reggie-coulsell.
 
 - **Windows cleanup:** remove junctions and directory symlinks as links during fallback temp, staging, archive and move cleanup, avoiding runtime-specific recursive deletion of their targets.
