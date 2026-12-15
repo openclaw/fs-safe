@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Count decoded base64, base64url and hex bytes against the regular-file append limit.
+
 - Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
 
 - Reject invalid write counts from borrowed file handles before reporting a completed byte window.

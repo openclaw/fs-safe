@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { FsSafeError } from "../src/errors.js";
-import { readRegularFile, readRegularFileSync } from "../src/regular-file.js";
+import { appendRegularFile, appendRegularFileSync, readRegularFile, readRegularFileSync } from "../src/regular-file.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -32,5 +32,23 @@ describe("regular-file overflow compatibility", () => {
         constructor: FsSafeError,
       }),
     );
+  });
+});
+
+describe("regular-file encoded append budgets", () => {
+  it.each([
+    ["base64", "Y Q = =\\n", "Y W I =\\n"],
+    ["base64url", "Y Q\\n", "Y W I\\n"],
+    ["hex", "61-stop", "6162-stop"],
+  ] as const)("counts the decoded %s bytes", async (encoding, fits, exceeds) => {
+    const dir = await tempRoot("fs-safe-encoded-append-");
+    for (const [name, append] of [["async", appendRegularFile], ["sync", appendRegularFileSync]] as const) {
+      const filePath = path.join(dir, name);
+      await fs.writeFile(filePath, "x");
+      await append({ filePath, encoding, content: exceeds, maxFileBytes: 2 });
+      expect(await fs.readFile(filePath, "utf8")).toBe("x");
+      await append({ filePath, encoding, content: fits, maxFileBytes: 2 });
+      expect(await fs.readFile(filePath, "utf8")).toBe("xa");
+    }
   });
 });

@@ -291,14 +291,28 @@ function inspectOpenedRegularAppend(fd: number, filePath: string, preOpenStat: B
   }
 }
 
+function cappedAppendData(content: string | Uint8Array, encoding: BufferEncoding, remaining: number | undefined) {
+  if (typeof content !== "string" || remaining === undefined || !Number.isFinite(remaining) ||
+    !/^(?:base64(?:url)?|hex)$/i.test(encoding)) return content;
+  if (remaining < 0) return undefined;
+  // Node's size estimate includes ignored characters. Decode at most one byte
+  // beyond the cap so an oversized value can still be skipped before opening.
+  const buffer = Buffer.allocUnsafe(Math.min(Buffer.byteLength(content, encoding), Math.floor(remaining) + 1));
+  const length = buffer.write(content, encoding);
+  return length > remaining ? undefined : buffer.subarray(0, length);
+}
+
 export async function appendRegularFile(options: AppendRegularFileOptions): Promise<void> {
   const { filePath, content, encoding, mode, maxFileBytes, rejectSymlinkParents } = captureAppendOptions(options);
   const preOpenStat = prepareRegularAppend(filePath, rejectSymlinkParents);
 
-  const contentBytes = Buffer.isBuffer(content) ? content.byteLength : Buffer.byteLength(content, encoding);
+  const beforeSize = Number(preOpenStat?.size ?? 0n);
+  const data = cappedAppendData(content, encoding, maxFileBytes === undefined ? undefined : maxFileBytes - beforeSize);
+  if (data === undefined) return;
+  const contentBytes = typeof data === "string" ? Buffer.byteLength(data, encoding) : data.byteLength;
   if (
     maxFileBytes !== undefined &&
-    Number(preOpenStat?.size ?? 0n) + contentBytes > maxFileBytes
+    beforeSize + contentBytes > maxFileBytes
   ) {
     return;
   }
@@ -324,7 +338,7 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
     }
     // Tighten before writing; restore explicit special bits only after content is complete.
     await handle.chmod(mode);
-    await handle.appendFile(content, encoding);
+    await handle.appendFile(data, encoding);
     if (mode & 0o7000) await handle.chmod(mode);
   } finally {
     await handle.close();
