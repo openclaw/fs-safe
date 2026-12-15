@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.
+- Reject directory creation modes outside the host binding's signed range before creating a missing directory.
 
 - Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
 - Preserve the underlying lookup or open error in `cause` when local file and Root opens report `not-found` during descriptor admission.

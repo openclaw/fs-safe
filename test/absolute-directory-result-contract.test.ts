@@ -175,6 +175,26 @@ function thrownValue(kind: string) {
   return { value, reads: () => ({ prototypeReads, codeReads }) };
 }
 
+it.each([0x8000_0000, 0xffff_ffff, (0x8000_0000).toString(8)])("rejects an unrepresentable creation mode before mkdir (%s)", async mode => {
+  const fixture = await tempRoot("fs-safe-absolute-mode-");
+  const target = path.join(fixture, "child");
+  const mkdir = vi.spyOn(fs, "mkdir").mockRejectedValue(new Error("unexpected mkdir dispatch"));
+  const options = { mode: mode as number };
+  await expect(ensureAbsoluteDirectory(target, options)).rejects.toMatchObject({ code: "ERR_OUT_OF_RANGE" });
+  expect(await ensureAbsoluteDirectory(fixture, options)).toEqual({ ok: true, path: fixture });
+  expect(mkdir).not.toHaveBeenCalled();
+  expect(fsSync.existsSync(target)).toBe(false);
+});
+
+it.each([0x7fff_ffff, "0750"])("preserves a representable mode on mkdir dispatch (%s)", async mode => {
+  const fixture = await tempRoot("fs-safe-absolute-mode-");
+  const target = path.join(fixture, "child");
+  const marker = new Error("fixture dispatch");
+  const mkdir = vi.spyOn(fs, "mkdir").mockRejectedValue(marker);
+  await expect(ensureAbsoluteDirectory(target, { mode: mode as number })).rejects.toBe(marker);
+  expect(mkdir).toHaveBeenCalledExactlyOnceWith(target, { mode });
+});
+
 const thrownKinds = ["Error", "EEXIST", "FsSafeError", "frozen-object", "function", "string", "number", "boolean", "bigint", "symbol", "null", "undefined", "revoked-proxy", "throwing-prototype-proxy", "throwing-code-proxy"];
 for (const field of ["scopeLabel", "mode"] as const) {
   it.each(thrownKinds)(`${field} getter propagates %s without inspecting it`, async kind => {
