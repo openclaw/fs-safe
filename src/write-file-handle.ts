@@ -64,6 +64,9 @@ export async function writeAllToFile(
     if (written <= 0) {
       throw new FsSafeError("helper-failed", "file write made no progress");
     }
+    if (!Number.isSafeInteger(written) || written > length) {
+      throw new FsSafeError("helper-failed", "invalid file write byte count");
+    }
     offset += written;
   }
 }

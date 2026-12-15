@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject invalid write counts from borrowed file handles before reporting a completed byte window.
+
 - Close the source handle when reading the exclusive publication strategy fails.
 - Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.
 

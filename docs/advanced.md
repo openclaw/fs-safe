@@ -203,8 +203,9 @@ It and the exclusive window end (`position + bytes.byteLength`) must be
 non-negative safe integers; invalid ranges throw `RangeError` before mutation.
 Bounds come from the intrinsic byte view, ignoring shadowed metadata properties.
 Pass `null` to write at and advance the current cursor. Each syscall writes at
-most 512 KiB. A write that makes no progress throws
-`FsSafeError("helper-failed")`; filesystem errors propagate unchanged.
+most 512 KiB. A write must report a positive integer no larger than the requested
+chunk. An invalid count throws `FsSafeError("helper-failed")`. Filesystem errors
+propagate unchanged.
 Empty input still validates the range and checks cancellation, but performs no
 I/O and does not call `assertBeforeMutation`.
 
