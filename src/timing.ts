@@ -48,7 +48,7 @@ export async function withTimeout<T>(
   } catch (error) {
     // Native promises can override their public then method.
     try {
-      Promise.prototype.then.call(promise, undefined, () => undefined);
+      Promise.prototype.then.call(promise, () => undefined, () => undefined);
     } catch {
       // A promise-compatible object may require its own observer.
       void Promise.allSettled([promise]).catch(() => undefined);

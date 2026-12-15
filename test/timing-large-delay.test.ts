@@ -55,6 +55,18 @@ it.each(["ordinary", "throwing then", "custom then"] as const)(
   },
 );
 
+it("discards a fulfilled value without inspecting it again after timeout setup fails", async () => {
+  const value = {};
+  const work = Promise.resolve(value);
+  const inspect = vi.fn(() => { throw new Error("fulfilled value inspected again"); });
+  Object.defineProperty(value, "then", { get: inspect });
+  const configuration = new Error("factory unavailable");
+  await expect(withTimeout(work, 20, { get createError(): () => Error { throw configuration; } }))
+    .rejects.toBe(configuration);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(inspect).not.toHaveBeenCalled();
+});
+
 it("waits through multiple timer intervals before expiring", async () => {
   fakeTimers();
   const error = new Error("deadline reached");
