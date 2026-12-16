@@ -2,14 +2,21 @@
 
 ## Unreleased
 
+- Preserve the original move failure and its staged cleanup retry when a cleanup error cannot be classified.
+
+- Clean up compatible temporary file directories when evaluating the initial filename fails.
+
+- Preserve directory replacement failure causes and recovery details when an optional error code cannot be read.
+
 - Honor short writes during atomic replacement copy fallback and validate the count used to advance each write, including accessor-backed file handle results.
 
 - Count decoded base64, base64url and hex bytes against the regular-file append limit.
 
 - Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
 
-- Reject invalid write counts from borrowed file handles and synchronous descriptor copies before reporting success.
+- Reject invalid write counts during staged moves, borrowed file-handle writes and synchronous descriptor copies before reporting success.
 
+- Preserve the original exclusive publication failure when rollback receives an unreadable filesystem error.
 - Close the source handle when reading the exclusive publication strategy fails.
 - Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.
 

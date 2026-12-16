@@ -168,6 +168,29 @@ describe("exclusive publication failure fencing", () => {
     await expect(fs.readFile(created, "utf8")).resolves.toBe(bytes);
   });
 
+  it.each([
+    ["null", () => null],
+    ["undefined", () => undefined],
+    ["an unreadable error code", () => ({ get code() { throw new Error("unreadable"); } })],
+  ] as const)("preserves the publication failure when cleanup rejects with %s", async (_label, rejection) => {
+    configureFsSafeNative({ mode: "off" });
+    const { source, target } = await fixture("fs-safe-publish-cleanup-error-", "content");
+    const cause = new Error("post-create check failed");
+    __setFsSafeTestHooksForTest({ afterPublishTargetCreated() { throw cause; } });
+    const remove = vi.spyOn(fs, "rm").mockRejectedValueOnce(rejection());
+
+    const failure = await publishFileExclusive({
+      sourcePath: source, targetPath: target, strategy: "link-required",
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: "helper-failed",
+      details: { phase: "hardlink-verify", targetCreated: true, cleanup: "unknown" },
+    });
+    expect((failure as Error).cause).toBe(cause);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(target);
+    await expect(fs.readFile(target, "utf8")).resolves.toBe("content");
+  });
+
   it("rolls back a hardlink if the pinned source path changes after creation", async () => {
     configureFsSafeNative({ mode: "off" });
     const { root, source, target } = await fixture("fs-safe-publish-source-swap-", "source");

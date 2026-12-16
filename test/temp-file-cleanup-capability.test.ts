@@ -8,6 +8,7 @@ import {
   __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
+import * as removal from "../src/remove-path.js";
 import * as cleanup from "../src/temp-cleanup.js";
 import { tempFile, withTempFile } from "../src/temp-target.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
@@ -61,6 +62,82 @@ describe("temp file cleanup capability", () => {
       expect(registration?.[1]).not.toHaveProperty("cleanupSync");
       expect(loader).not.toHaveBeenCalled();
       expect(await target.cleanup()).toBeUndefined();
+    },
+  );
+
+  it.each([undefined, "compatible" as const])(
+    "rolls back a %s directory when the initial filename getter throws",
+    async (cleanupSafety) => {
+      const rootDir = await tempRoot("fs-safe-temp-file-construction-");
+      const failure = new Error("initial filename unavailable");
+      let childrenAtLookup: string[] = [];
+      const onCleanupError = vi.fn();
+      const body = vi.fn(async () => {});
+      const operation = withTempFile({
+        rootDir, prefix: "download", cleanupSafety, onCleanupError,
+        get fileName(): string {
+          childrenAtLookup = fsSync.readdirSync(rootDir);
+          throw failure;
+        },
+      }, body);
+      await expect(operation).rejects.toBe(failure);
+      expect(childrenAtLookup).toHaveLength(1);
+      expect(await fs.readdir(rootDir)).toEqual([]);
+      expect(body).not.toHaveBeenCalled();
+      expect(onCleanupError).not.toHaveBeenCalled();
+      const inspect = vi.spyOn(fsSync, "lstatSync");
+      cleanup.__cleanupRegisteredTempPathForTest(path.join(rootDir, childrenAtLookup[0]!));
+      expect(inspect).not.toHaveBeenCalled();
+    },
+  );
+
+  it("preserves a creation error before consulting the compatible filename", async () => {
+    const rootDir = path.join(await tempRoot("fs-safe-temp-file-missing-"), "missing");
+    const fileName = vi.fn(() => "unused");
+    await expect(tempFile({
+      rootDir, prefix: "download",
+      get fileName() { return fileName(); },
+    })).rejects.toMatchObject({ code: "ENOENT" });
+    expect(fileName).not.toHaveBeenCalled();
+  });
+
+  it("unregisters an already absent directory after a filename failure", async () => {
+    const rootDir = await tempRoot("fs-safe-temp-file-absent-");
+    const failure = new Error("initial filename unavailable");
+    let removed = "";
+    await expect(tempFile({
+      rootDir, prefix: "download",
+      get fileName(): string {
+        removed = path.join(rootDir, fsSync.readdirSync(rootDir)[0]!);
+        fsSync.rmdirSync(removed);
+        throw failure;
+      },
+    })).rejects.toBe(failure);
+    expect(await fs.readdir(rootDir)).toEqual([]);
+    const inspect = vi.spyOn(fsSync, "lstatSync");
+    cleanup.__cleanupRegisteredTempPathForTest(removed);
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
+  it.each(["EACCES", "ENOENT"])(
+    "retains exit cleanup when construction rollback reports %s during removal",
+    async (code) => {
+      const rootDir = await tempRoot("fs-safe-temp-file-rollback-");
+      const failure = new Error("initial filename unavailable");
+      const onCleanupError = vi.fn();
+      const remove = vi.spyOn(removal, "removePath")
+        .mockRejectedValueOnce(Object.assign(new Error("removal failed"), { code }));
+      await expect(tempFile({
+        rootDir, prefix: "download", onCleanupError,
+        get fileName(): string { throw failure; },
+      })).rejects.toBe(failure);
+      expect(onCleanupError).not.toHaveBeenCalled();
+      const children = await fs.readdir(rootDir);
+      expect(children).toHaveLength(1);
+      const dir = path.join(rootDir, children[0]!);
+      expect(remove).toHaveBeenCalledExactlyOnceWith(dir, { recursive: true, force: true });
+      cleanup.__cleanupRegisteredTempPathForTest(dir);
+      expect(await fs.readdir(rootDir)).toEqual([]);
     },
   );
 

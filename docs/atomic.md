@@ -517,8 +517,10 @@ and cleanup; a later substituted entry is preserved. Regular files are admitted
 through their new descriptor. Node provides no creation descriptor for directories
 or symlinks, so their first identity comes from an immediate pathname observation.
 Replacement before that observation remains a best-effort detection gap: use a
-parent protected from concurrent untrusted mutation or OS isolation. A copy write
-that makes no progress rejects instead of looping indefinitely.
+parent protected from concurrent untrusted mutation or OS isolation. Each read
+contributes only the bytes it returns. A short write resumes at the first
+unwritten byte of that read. A write count outside the positive safe-integer
+range or larger than the remaining request fails the move before publication.
 On POSIX, staged directory modes are applied through no-follow directory
 descriptors; on Windows, Node cannot portably open those descriptors and no
 pathname `chmod` fallback is attempted, so directory modes remain subject to

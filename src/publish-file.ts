@@ -245,7 +245,7 @@ async function removeCreatedTargetIfUnchanged(
     }
     return "preserved";
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "removed" : "unknown";
+    return hasErrorCode(error, "ENOENT") ? "removed" : "unknown";
   }
 }
 

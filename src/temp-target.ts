@@ -148,16 +148,21 @@ async function cleanupTempDir(
   identity: FileIdentityStat,
   onCleanupError?: (error: unknown) => void,
 ) {
+  let observed = false;
   try {
     const current = fsSync.lstatSync(dir, { bigint: true });
+    observed = true;
     if (!current || !sameFileIdentityForCleanup(current, identity)) {
-      return;
+      return false;
     }
     await removePath(dir, { recursive: true, force: true });
+    return true;
   } catch (err) {
-    if (!hasNodeErrorCode(err, "ENOENT")) {
-      onCleanupError?.(err);
-    }
+    // ENOENT during recursive removal can refer to a child. Only the initial
+    // observation can establish that the registered directory itself was absent.
+    if (hasNodeErrorCode(err, "ENOENT")) return !observed;
+    onCleanupError?.(err);
+    return false;
   }
 }
 
@@ -296,10 +301,19 @@ export async function createOwnedTempFile(params: TempFileOptions): Promise<{
       unregisterTempDir();
     }
   };
+  let initialPath: string;
+  try {
+    initialPath = file();
+  } catch (error) {
+    // No cleanup handle reached the caller. Keep exit cleanup available if
+    // rollback cannot establish removal, and preserve the filename failure.
+    if (await cleanupTempDir(dir, identity).catch(() => false)) unregisterTempDir();
+    throw error;
+  }
   return {
     target: {
       dir,
-      path: file(),
+      path: initialPath,
       file,
       cleanup,
       [Symbol.asyncDispose]: cleanup,

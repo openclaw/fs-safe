@@ -42,9 +42,13 @@ export async function writeFileWindowFully(
   signal?.throwIfAborted();
 }
 
-export function assertFileWriteProgress(written: number, requested: number): void {
+export function assertFileWriteProgress(
+  written: number,
+  requested: number,
+  noProgressMessage = "file write made no progress",
+): void {
   if (typeof written === "number" && written <= 0) {
-    throw new FsSafeError("helper-failed", "file write made no progress");
+    throw new FsSafeError("helper-failed", noProgressMessage);
   }
   if (!Number.isSafeInteger(written) || written > requested) {
     throw new FsSafeError("helper-failed", "invalid file write byte count");

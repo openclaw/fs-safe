@@ -49,7 +49,7 @@ describe("local file access helpers", () => {
 });
 
 describe("path helpers", () => {
-  it("checks containment and formats modes", () => {
+  it("checks containment", () => {
     // Use path.resolve so on Windows the root carries a drive letter, which
     // is what resolveSafeBaseDir / isPathInside both produce internally.
     const root = path.resolve(path.sep, "tmp", "root");
@@ -57,7 +57,14 @@ describe("path helpers", () => {
     expect(resolveSafeBaseDir(root)).toBe(`${root}${path.sep}`);
     expect(isWithinDir(root, path.join(root, "file.txt"))).toBe(true);
     expect(isPathInside(root, otherRoot)).toBe(false);
+  });
+});
+
+describe("POSIX mode formatting", () => {
+  it("formats the low permission bits as three octal digits", () => {
     expect(formatPosixMode(0o100755)).toBe("755");
+    expect(formatPosixMode(0o104007)).toBe("007");
+    expect(formatPosixMode(0)).toBe("000");
   });
 });
 
