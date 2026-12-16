@@ -55,6 +55,8 @@ describe.skipIf(process.platform === "win32")("temp directory diagnostics", () =
     const base = await tempRoot("temp-diagnostic-");
     const target = path.join(base, "target");
     fs.mkdirSync(target, { mode: 0o755 });
+    // mkdir applies the process umask. Seed the mode that the check must preserve.
+    fs.chmodSync(target, 0o755);
     const link = path.join(base, `planted-${process.getuid!()}`);
     fs.symlinkSync(target, link);
     expect(() => resolveSecureTempRoot({ fallbackPrefix: "planted", tmpdir: () => base }))

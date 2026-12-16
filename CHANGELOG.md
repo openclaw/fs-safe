@@ -16,6 +16,7 @@
 
 - Reject invalid write counts during staged moves, borrowed file-handle writes and synchronous descriptor copies before reporting success.
 
+- Preserve the original exclusive publication failure when rollback receives an unreadable filesystem error.
 - Close the source handle when reading the exclusive publication strategy fails.
 - Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.
 
