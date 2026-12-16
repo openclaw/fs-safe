@@ -147,3 +147,34 @@ it.each(["complete", "overreported retry"] as const)("checks each short staged w
     expect(await fs.readFile(target, "utf8")).toBe("source bytes");
   }
 });
+
+it("restarts the write window for each short source read", async () => {
+  const { source, target } = await fixture();
+  const bytes = Buffer.from(Array.from({ length: 27 }, (_, i) => (37 * i) & 255));
+  await fs.writeFile(source, bytes);
+  const open = fs.open.bind(fs);
+  const requests: Array<[number, number]> = [];
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === source) {
+      const read = handle.read.bind(handle);
+      Object.assign(handle, {
+        read(buffer: Buffer, offset: number, length: number, position: number | null) {
+          return read(buffer, offset, Math.min(length, 11), position);
+        },
+      });
+    } else if (path.basename(String(args[0])).startsWith(".fs-safe-move-")) {
+      const write = handle.write.bind(handle);
+      Object.assign(handle, {
+        write(buffer: Buffer, offset: number, length: number) {
+          requests.push([offset, length]);
+          return write(buffer, offset, Math.min(length, 4));
+        },
+      });
+    }
+    return handle;
+  });
+  await movePathWithCopyFallback({ from: source, to: target });
+  expect(requests).toEqual([[0, 11], [4, 7], [8, 3], [0, 11], [4, 7], [8, 3], [0, 5], [4, 1]]);
+  expect(await fs.readFile(target)).toEqual(bytes);
+});
