@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - integration/qualify-*
   workflow_dispatch:
     inputs:
       secure_file_credential_proof:
