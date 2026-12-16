@@ -464,6 +464,10 @@ dangling links, rather than passing recursion to the host runtime. This avoids
 runtime-specific recursive `fs.rm` behavior; it does not make pathname checks
 atomic against concurrent replacement.
 
+If evaluating the initial filename fails in compatible mode, construction
+rejects with that error after attempting to remove the directory. If removal
+cannot be confirmed, the directory stays registered for process-exit cleanup.
+
 The bounded mode requires an existing supplied root and applies the same
 trusted-ancestry admission as private temp workspaces. On POSIX it finalizes
 the new directory to `0o700` through its retained descriptor; Windows keeps
