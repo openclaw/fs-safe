@@ -87,7 +87,14 @@ it("rejects a substituted stage immediately before publication", async () => {
   await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-it("rejects a zero-progress copy without retrying the write", async () => {
+it.each([
+  [0, "move copy made no progress"],
+  [-1, "move copy made no progress"],
+  [NaN, "invalid file write byte count"],
+  [Infinity, "invalid file write byte count"],
+  [0.5, "invalid file write byte count"],
+  [Buffer.byteLength("source bytes") + 1, "invalid file write byte count"],
+] as const)("rejects a staged write count of %s without retrying", async (bytesWritten, message) => {
   const { dir, source, target } = await fixture();
   const open = fs.open.bind(fs);
   let writes = 0;
@@ -96,14 +103,36 @@ it("rejects a zero-progress copy without retrying the write", async () => {
     if (path.basename(String(args[0])).startsWith(".fs-safe-move-")) {
       vi.spyOn(handle, "write").mockImplementation(async () => {
         if (++writes > 1) throw new Error("unexpected repeated write");
-        return { bytesWritten: 0, buffer: Buffer.alloc(0) };
+        return { bytesWritten, buffer: Buffer.alloc(0) };
       });
     }
     return handle;
   });
   await expect(movePathWithCopyFallback({ from: source, to: target })).rejects.toMatchObject({
-    code: "helper-failed", message: "move copy made no progress",
+    code: "helper-failed", message,
   });
   expect(writes).toBe(1);
   expect(await fs.readdir(dir)).toEqual(["source"]);
+});
+
+it("resumes short staged writes at the next byte", async () => {
+  const { source, target } = await fixture();
+  const open = fs.open.bind(fs);
+  const requests: Array<[number, number]> = [];
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (path.basename(String(args[0])).startsWith(".fs-safe-move-")) {
+      const write = handle.write.bind(handle);
+      Object.assign(handle, {
+        write(buffer: Buffer, offset: number, length: number) {
+          requests.push([offset, length]);
+          return write(buffer, offset, Math.min(length, 4));
+        },
+      });
+    }
+    return handle;
+  });
+  await movePathWithCopyFallback({ from: source, to: target });
+  expect(requests).toEqual([[0, 12], [4, 8], [8, 4]]);
+  expect(await fs.readFile(target, "utf8")).toBe("source bytes");
 });

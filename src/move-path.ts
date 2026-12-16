@@ -20,6 +20,7 @@ import {
   type EntryIdentity,
 } from "./move-path-cleanup.js";
 import { resolveReadOpenFlags } from "./read-open-flags.js";
+import { assertFileWriteProgress } from "./write-file-handle.js";
 import { realpathSync } from "./realpath.js";
 import { cleanupPinnedFilePath } from "./file-cleanup.js";
 import { createMoveStageOwner } from "./move-path-stage.js";
@@ -158,8 +159,9 @@ async function chmodDirectoryPinned(directoryPath: string, mode: number): Promis
 async function writeAll(handle: FileHandle, buffer: Buffer, bytesRead: number): Promise<void> {
   let offset = 0;
   while (offset < bytesRead) {
-    const { bytesWritten } = await handle.write(buffer, offset, bytesRead - offset);
-    if (bytesWritten <= 0) throw new FsSafeError("helper-failed", "move copy made no progress");
+    const remaining = bytesRead - offset;
+    const { bytesWritten } = await handle.write(buffer, offset, remaining);
+    assertFileWriteProgress(bytesWritten, remaining, "move copy made no progress");
     offset += bytesWritten;
   }
 }
