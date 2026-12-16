@@ -2,10 +2,21 @@ import fsSync, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { createAsyncDirectoryGuard } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
+import { hasErrorCode } from "./file-cleanup.js";
 import { guardedRm, guardedRmSync } from "./guarded-mutation.js";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
 import { registerTempPathForExit, type TempPathRegistration } from "./temp-cleanup.js";
 import { realpathSync } from "./realpath.js";
+
+function isTerminalCleanupError(error: unknown): boolean {
+  if (hasErrorCode(error, "ENOENT")) return true;
+  try {
+    return error instanceof FsSafeError;
+  } catch {
+    // An unreadable prototype leaves the registered retry responsible for cleanup.
+    return false;
+  }
+}
 
 export async function createMoveStageOwner(staged: string) {
   const parent = await createAsyncDirectoryGuard(path.dirname(staged), { bigint: true });
@@ -43,7 +54,7 @@ export async function createMoveStageOwner(staged: string) {
         await guardedRm({ target: staged, recursive: identity.isDirectory(), assertBeforeMutation: assertCurrent });
         unregister?.();
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof FsSafeError) {
+        if (isTerminalCleanupError(error)) {
           unregister?.();
         }
         // Retry only the original receipt after transient cleanup I/O failures.

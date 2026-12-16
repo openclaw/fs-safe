@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve the original move failure and its staged cleanup retry when a cleanup error cannot be classified.
+
 - Clean up compatible temporary file directories when evaluating the initial filename fails.
 
 - Preserve directory replacement failure causes and recovery details when an optional error code cannot be read.

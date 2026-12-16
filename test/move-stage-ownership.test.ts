@@ -178,3 +178,33 @@ it("restarts the write window for each short source read", async () => {
   expect(requests).toEqual([[0, 11], [4, 7], [8, 3], [0, 11], [4, 7], [8, 3], [0, 5], [4, 1]]);
   expect(await fs.readFile(target)).toEqual(bytes);
 });
+
+it.each(["null", "unreadable code", "unreadable prototype"] as const)(
+  "keeps the original move failure and retries cleanup after a %s rejection",
+  async shape => {
+    const { source, target } = await fixture();
+    const primary = new Error("move cancelled");
+    const expired = Proxy.revocable({}, {});
+    expired.revoke();
+    const rejection = shape === "null" ? null : shape === "unreadable prototype" ? expired.proxy : {
+      get code() { throw new Error("code unavailable"); },
+    };
+    const rm = fs.rm.bind(fs);
+    let stage = "";
+    vi.spyOn(fs, "rm").mockImplementation(async (file, options) => {
+      if (path.basename(String(file)).startsWith(".fs-safe-move-")) {
+        stage = String(file);
+        throw rejection;
+      }
+      await rm(file, options);
+    });
+    await expect(movePathWithCopyFallback({
+      from: source, to: target, sourceHardlinks: "reject", assertBeforeRename() { throw primary; },
+    })).rejects.toBe(primary);
+    expect(await fs.readFile(source, "utf8")).toBe("source bytes");
+    expect(await fs.readFile(stage, "utf8")).toBe("source bytes");
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    __cleanupRegisteredTempPathForTest(stage);
+    await expect(fs.lstat(stage)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);
