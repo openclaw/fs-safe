@@ -115,8 +115,8 @@ it.each([
   expect(await fs.readdir(dir)).toEqual(["source"]);
 });
 
-it("resumes short staged writes at the next byte", async () => {
-  const { source, target } = await fixture();
+it.each(["complete", "overreported retry"] as const)("checks each short staged write (%s)", async outcome => {
+  const { dir, source, target } = await fixture();
   const open = fs.open.bind(fs);
   const requests: Array<[number, number]> = [];
   vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -126,13 +126,24 @@ it("resumes short staged writes at the next byte", async () => {
       Object.assign(handle, {
         write(buffer: Buffer, offset: number, length: number) {
           requests.push([offset, length]);
+          if (outcome === "overreported retry" && offset === 4) {
+            return Promise.resolve({ buffer, bytesWritten: length + 1 });
+          }
           return write(buffer, offset, Math.min(length, 4));
         },
       });
     }
     return handle;
   });
-  await movePathWithCopyFallback({ from: source, to: target });
-  expect(requests).toEqual([[0, 12], [4, 8], [8, 4]]);
-  expect(await fs.readFile(target, "utf8")).toBe("source bytes");
+  const move = movePathWithCopyFallback({ from: source, to: target });
+  if (outcome === "overreported retry") {
+    await expect(move).rejects.toMatchObject({ code: "helper-failed", message: "invalid file write byte count" });
+    expect(requests).toEqual([[0, 12], [4, 8]]);
+    expect(await fs.readFile(source, "utf8")).toBe("source bytes");
+    expect(await fs.readdir(dir)).toEqual(["source"]);
+  } else {
+    await move;
+    expect(requests).toEqual([[0, 12], [4, 8], [8, 4]]);
+    expect(await fs.readFile(target, "utf8")).toBe("source bytes");
+  }
 });
