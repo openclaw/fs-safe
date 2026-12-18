@@ -1,5 +1,31 @@
-// Node 26 adds two internal promises per async lstat/stat, including FileHandle.stat.
-// Count only the known metadata operations; retain exact operation-level bounds.
+import assert from "node:assert/strict";
+import { AsyncResource, createHook } from "node:async_hooks";
+import { stat } from "node:fs/promises";
+
+// Node patch releases can change the promises created by a bare metadata call.
+// Count only descendants of this call, before instrumenting any fs-safe work.
+async function measureMetadataOverhead() {
+  const probe = new AsyncResource("fs-safe-metadata-calibration");
+  const descendants = new Set([probe.asyncId()]);
+  let promises = 0;
+  const hook = createHook({ init(id, type, trigger) {
+    if (!descendants.has(trigger)) return;
+    descendants.add(id);
+    if (type === "PROMISE") promises++;
+  } });
+  try {
+    hook.enable();
+    await probe.runInAsyncScope(() => stat(new URL(import.meta.url)));
+  } finally {
+    hook.disable();
+    probe.emitDestroy();
+  }
+  assert.ok(promises === 5 || promises === 7, `unknown Node stat promise count: ${promises}`);
+  return promises - 5;
+}
+
+const overhead = await measureMetadataOverhead();
+
 export function metadataPromiseOverhead(count) {
-  return Number(process.versions.node.split(".")[0]) >= 26 ? 2 * count : 0;
+  return count * overhead;
 }
