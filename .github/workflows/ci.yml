@@ -1924,7 +1924,7 @@ jobs:
           - 24
         include:
           - os: windows-latest
-            node: "26.13.0"
+            node: "26.15.1"
             capacity: standard
         # Manual controls consume the same immutable artifact as standard rows.
         # Preserve the six required checks and add the reporter's Windows runtime.
@@ -1990,7 +1990,7 @@ jobs:
       # This negative control qualifies the read-owner change against its exact
       # pre-fix base; it is not an ongoing old-runtime compatibility requirement.
       - name: Check out native batch-read negative control
-        if: matrix.node == '26.13.0' && github.event_name == 'pull_request' && github.event.pull_request.base.sha == '7d307d46028de5c7dcf37cf511b2fe94d5896821'
+        if: matrix.node == '26.15.1' && github.event_name == 'pull_request' && github.event.pull_request.base.sha == '7d307d46028de5c7dcf37cf511b2fe94d5896821'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 7d307d46028de5c7dcf37cf511b2fe94d5896821
@@ -1999,14 +1999,14 @@ jobs:
           persist-credentials: false
 
       - name: Prove native batch-read baseline failure and candidate ownership
-        if: matrix.node == '26.13.0' && github.event_name == 'pull_request' && github.event.pull_request.base.sha == '7d307d46028de5c7dcf37cf511b2fe94d5896821'
+        if: matrix.node == '26.15.1' && github.event_name == 'pull_request' && github.event.pull_request.base.sha == '7d307d46028de5c7dcf37cf511b2fe94d5896821'
         env:
           FS_SAFE_EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
           FS_SAFE_NATIVE_MODE: require
         run: node scripts/native-batch-read-regression-proof.mjs
 
       - name: Upload native batch-read comparison receipt
-        if: always() && matrix.node == '26.13.0' && github.event_name == 'pull_request' && github.event.pull_request.base.sha == '7d307d46028de5c7dcf37cf511b2fe94d5896821'
+        if: always() && matrix.node == '26.15.1' && github.event_name == 'pull_request' && github.event.pull_request.base.sha == '7d307d46028de5c7dcf37cf511b2fe94d5896821'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-batch-read-node26-${{ github.event.pull_request.head.sha }}
