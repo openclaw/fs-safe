@@ -61,7 +61,7 @@ async function observe(repo, scenario) {
 try {
   assert.equal(process.platform, "win32");
   assert.equal(process.arch, "x64");
-  assert.equal(process.version, "v26.13.0");
+  assert.equal(process.version, "v26.15.1");
   assert.ok(Number(process.versions.napi) >= 8, "the shared addon requires N-API8");
   receipt.runtime = { node: process.version, napi: process.versions.napi, modules: process.versions.modules };
   receipt.candidate = packageProofSource();
