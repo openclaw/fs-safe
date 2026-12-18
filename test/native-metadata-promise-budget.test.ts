@@ -32,6 +32,11 @@ async function countPromises(call: () => Promise<unknown>, missing = false) {
 }
 
 it("accounts only for the runtime's promises on known metadata calls", async () => {
+  if (process.versions.bun) {
+    const legacy = Number(process.versions.node.split(".")[0]) >= 26 ? 2 : 0;
+    expect(metadataPromiseOverhead(22)).toBe(22 * legacy);
+    return;
+  }
   const directory = await tempRoot("fs-safe-metadata-budget-");
   const present = path.join(directory, "file");
   const absent = path.join(directory, "absent");

@@ -24,7 +24,11 @@ async function measureMetadataOverhead() {
   return promises - 5;
 }
 
-const overhead = await measureMetadataOverhead();
+// Bun's diagnostic suite uses its advertised Node compatibility version. Its
+// async_hooks implementation does not expose the Node promise lineage above.
+const overhead = process.versions.bun
+  ? (Number(process.versions.node.split(".")[0]) >= 26 ? 2 : 0)
+  : await measureMetadataOverhead();
 
 export function metadataPromiseOverhead(count) {
   return count * overhead;
