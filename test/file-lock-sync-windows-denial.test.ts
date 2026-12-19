@@ -157,7 +157,9 @@ describe("synchronous Windows lock-file open denials", () => {
       }
       return open(file, flags, mode);
     });
-    expect(() => acquireFileLockSync(target, options)).toThrow(expect.objectContaining({ code: "EPERM" }));
+    expect(() => acquireFileLockSync(target, { ...options, timeoutMs: Infinity })).toThrow(
+      expect.objectContaining({ code: "EPERM" }),
+    );
     expect(denials).toBe(9);
     expect(fs.readFileSync(lockPath, "utf8")).toBe("{}");
   });
