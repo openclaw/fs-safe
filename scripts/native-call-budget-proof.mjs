@@ -5,7 +5,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { metadataPromiseOverhead } from "./native-call-budget-resources.mjs";
 import { canonicalizeBudgetSyscalls, isRuntimeClockProbe } from "./native-call-budget-trace.mjs";
 
 const script = fileURLToPath(import.meta.url);
@@ -19,6 +18,10 @@ assert([0, 1, 8].includes(creationDepth));
 const creationPath = [...Array(creationDepth).fill("nested"), "child"].join(path.sep);
 assert(["mkdirNested", "appendCreate", "openWritableCreate", "mkdir", "ensureRoot", "remove", "move", "append", "openWritable", "create", "write", "tempWorkspace"].includes(operation));
 if (process.argv.includes("--child")) {
+  if (process.argv.includes("--metadata-profile")) {
+    const { metadataPromiseOverhead } = await import("./native-call-budget-resources.mjs");
+    console.log(JSON.stringify({ metadataOverhead: metadataPromiseOverhead(1) }));
+  }
   const { configureFsSafeNative, root } = await import("../dist/index.js");
   const { getNativeBinding } = await import("../dist/native.js");
   const { tempWorkspace } = await import("../dist/temp.js");
@@ -88,10 +91,12 @@ if (process.argv.includes("--child")) {
     const child = spawnSync(trace ? "strace" : process.execPath, trace ? [
       "-f", "-yy", "-s", "256", "-o", tracePath,
       "-e", "trace=%file,read,write,pread64,pwrite64,readv,writev,preadv,pwritev,preadv2,pwritev2,close,fstat,fsync,fdatasync,getdents64,lseek,copy_file_range,sendfile,fcntl,ftruncate,fchmod,fchown,flock,ioctl",
-      process.execPath, script, "--child", "--operation", operation, "--depth", String(depth), "--creation-depth", String(creationDepth),
-    ] : [script, "--child", "--operation", operation, "--depth", String(depth), "--creation-depth", String(creationDepth)], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+      process.execPath, script, "--child", "--metadata-profile", "--operation", operation, "--depth", String(depth), "--creation-depth", String(creationDepth),
+    ] : [script, "--child", "--metadata-profile", "--operation", operation, "--depth", String(depth), "--creation-depth", String(creationDepth)], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
     assert.equal(child.status, 0, child.stderr || child.error?.message);
-    const rows = child.stdout.trim().split("\n").map(line => JSON.parse(line));
+    const [profile, ...rows] = child.stdout.trim().split("\n").map(line => JSON.parse(line));
+    assert.ok(profile.metadataOverhead === 0 || profile.metadataOverhead === 2);
+    assert.deepEqual(rows.map(row => row.mode), ["off", "require", "auto"]);
     if (trace) {
       let current;
       const counts = {};
@@ -123,7 +128,7 @@ if (process.argv.includes("--child")) {
         ["create", "write"].includes(operation) ? 1 : 0;
       const admissionMetadata = rootObservations + directoryObservations;
       // Keep historical resource fixtures and all syscall fixtures unchanged;
-      // normalize only these explicit offloads and Node 26's metadata overhead.
+      // normalize only these explicit offloads and the child runtime's measured metadata overhead.
       const metadataCalls = admissionMetadata + (process.platform === "win32" ? 0
         : operation === "mkdirNested" ? (row.mode === "require" ? 0 : depth + 2)
         : creationOperation ? (row.mode === "require" ? 0 : 6 + 2 * creationDepth)
@@ -132,7 +137,7 @@ if (process.argv.includes("--child")) {
         : operation === "move" ? 16
         : ["append", "openWritable", "create", "write"].includes(operation) ? 6 : 0);
       const resources = { ...row.resources,
-        PROMISE: row.resources.PROMISE - metadataPromiseOverhead(metadataCalls) -
+        PROMISE: row.resources.PROMISE - profile.metadataOverhead * metadataCalls -
           11 * rootObservations - 9 * directoryObservations,
       };
       if (admissionMetadata) {
