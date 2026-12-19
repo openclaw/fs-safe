@@ -1,5 +1,6 @@
-// Node 26 adds two internal promises per async lstat/stat, including FileHandle.stat.
-// Count only the known metadata operations; retain exact operation-level bounds.
+const [major, minor, patch] = process.versions.node.split(".").map(Number);
+const hasMetadataOverhead = major > 26 || (major === 26 && (minor < 15 || (minor === 15 && patch === 0)));
+
 export function metadataPromiseOverhead(count) {
-  return Number(process.versions.node.split(".")[0]) >= 26 ? 2 * count : 0;
+  return hasMetadataOverhead ? 2 * count : 0;
 }
