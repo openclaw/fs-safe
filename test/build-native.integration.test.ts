@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { cpSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { isAbsolute, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { expect, test } from "vitest";
 
 test.runIf(process.platform === "win32")("resolves real Cargo member-local flags from the native working directory", async () => {
@@ -23,9 +23,17 @@ test.runIf(process.platform === "win32")("resolves real Cargo member-local flags
       !["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
         .includes(key.toUpperCase()) && !/^CARGO_TARGET_.*_RUSTFLAGS$/u.test(key.toUpperCase())));
     env.CARGO_HOME = join(root, "cargo-home");
+    // The isolated fixture is outside the source checkout's directory-scoped rustup override.
+    if (!Object.keys(env).some((key) => key.toUpperCase() === "RUSTUP_TOOLCHAIN")) {
+      const cwd = fileURLToPath(new URL("../native/", import.meta.url));
+      const sysroot = execFileSync("rustc", ["--print", "sysroot"], { cwd, env, encoding: "utf8" }).trim();
+      if (!isAbsolute(sysroot)) throw new Error("Rust compiler did not report an absolute sysroot");
+      env.RUSTUP_TOOLCHAIN = sysroot;
+    }
     const host = execFileSync("rustc", ["-vV"], { cwd: native, env, encoding: "utf8" })
       .match(/^host: (\S+)$/mu)?.[1];
     if (!host) throw new Error("Rust compiler did not report its host target");
+    console.info(`Cargo member-local flags fixture uses Rust host ${host}`);
     const { windowsNativeBuildEnv } = await import(pathToFileURL(join(scripts, "build-native.mjs")).href);
     const flags = windowsNativeBuildEnv(host, env).CARGO_ENCODED_RUSTFLAGS.split("\x1f");
     expect(flags).toContain("fs_safe_root_flags");
