@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
+
 - Preserve the original move failure and its staged cleanup retry when a cleanup error cannot be classified.
 
 - Clean up compatible temporary file directories when evaluating the initial filename fails.
