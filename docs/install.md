@@ -1,6 +1,8 @@
 # Install
 
-`fs-safe` is published to npm as `@openclaw/fs-safe`. It targets Node 22 or newer, ships ESM only, and works on macOS, Linux, Windows, and Android arm64 (API 26+). See the [Android native contract](native.md#android-arm64-api-26-and-newer) and [FreeBSD capability subset](native.md#freebsd-14-4-and-newer).
+`@openclaw/fs-safe` ships as ESM for Node.js 22 or newer. Check the
+[supported native platforms](#supported-native-platforms) if your application
+requires a particular native operation.
 
 ## Package managers
 
@@ -20,20 +22,9 @@ yarn add @openclaw/fs-safe
 bun add @openclaw/fs-safe
 ```
 
-## Node version
-
-Minimum **Node 22**. The package uses `fs.promises`, `fs.constants.O_NOFOLLOW` where available, and `node:stream/promises`. Earlier Node releases will fail at import time.
-
-Verify the runtime:
-
-```bash
-node --version
-# v22.0.0 or newer
-```
-
 ## Bun runtime
 
-Bun 1.4.4 can run the same public APIs and load the matching native package.
+CI tests Bun 1.4.4 with the matching native package on macOS, Linux, and Windows.
 On macOS and Linux, fs-safe uses its Rust N-API addon to call the system
 `realpath` implementation for native resolution. Ordinary resolution follows
 Node's component walk, including lexical normalization of expanded symlink
@@ -46,7 +37,7 @@ names; fs-safe retains its confinement and file-identity checks.
 This works with `bun --jitless` and needs no runtime FFI or JIT. Use native mode
 `auto` or `require` with the matching addon installed. `FS_SAFE_NATIVE_MODE=off`
 still disables all addon loading; `auto` without the addon falls back to Bun's
-resolver. Those configurations retain Bun 1.4.2's limitations with restrictive
+resolver. Those configurations can encounter limitations with restrictive
 permissions, sockets, literal backslashes, and symlink/parent traversal. Use
 Node if you need full compatibility without the addon. On Bun POSIX, `require`
 also rejects canonicalization when the addon or its canonicalizer is unavailable.
@@ -59,15 +50,12 @@ the paired libuv descriptor bridge from its host executable; a missing or partia
 bridge fails explicitly with `ENOTSUP`. Public paths and caller-supplied filesystem
 adapters remain unchanged.
 
-The upstream fix is tracked in [Bun #42374](https://github.com/oven-sh/bun/pull/42374).
-The adapter can be removed when the supported Bun baseline includes that fix.
-Run native compatibility checks with `pnpm test:bun:native` after building the
-package and addon. See [contributing](contributing.md) for the Node/pnpm toolchain
-and the broader diagnostic suite.
+See [Bun #42374](https://github.com/oven-sh/bun/pull/42374) and the
+[contributor guide](contributing.md#test) for compatibility testing.
 
 ## TypeScript
 
-Types ship with the package — no `@types/openclaw__fs-safe` needed. The `exports` map in `package.json` provides typed entries for every subpath:
+Each JavaScript entry point ships with TypeScript declarations.
 
 ```ts
 import { root, FsSafeError } from "@openclaw/fs-safe";
@@ -81,8 +69,8 @@ A working `tsconfig.json` for consumers:
 {
   "compilerOptions": {
     "target": "es2022",
-    "module": "node18",
-    "moduleResolution": "node16",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true
@@ -100,7 +88,7 @@ Use the main entry for the common surface, or the focused subpaths when you want
 | `@openclaw/fs-safe/root` | `root()`, `Root`, `RootDefaults`, and root-walk types. |
 | `@openclaw/fs-safe/copy` | [Directory copying and cloning](copy.md), clone-source creation, filesystem probes, and clone metadata. |
 | `@openclaw/fs-safe/guest` | [Guest filesystem protocol](guest.md): Python source and exit constants for caller-owned transports. |
-| `@openclaw/fs-safe/config` | Process-global native helper and lock defaults. |
+| `@openclaw/fs-safe/config` | [Native and lock defaults](config.md) for this module instance. |
 | `@openclaw/fs-safe/path` | `isPathInside`, `safeRealpathSync`, `isWithinDir`, error helpers. |
 | `@openclaw/fs-safe/file-identity` | File identity comparison and exact identity types. |
 | `@openclaw/fs-safe/file-io` | Guarded root-file opens and copies, bounded and positional reads, descriptor transfers and writes. |
@@ -108,7 +96,7 @@ Use the main entry for the common surface, or the focused subpaths when you want
 | `@openclaw/fs-safe/root-path` | Root-path resolution, existing-prefix resolution, and suffix-alias probes. |
 | `@openclaw/fs-safe/output` | Guarded staging/finalization for libraries that require an absolute output path. |
 | `@openclaw/fs-safe/json` | `tryReadJson`, `readJson`, `readJsonIfExists`, `writeJson`, sync variants. |
-| `@openclaw/fs-safe/store` | `fileStore()`, `fileStoreSync()`, and `jsonStore<T>()`. |
+| `@openclaw/fs-safe/store` | [File and JSON stores, durable JSON queues](store.md). |
 | `@openclaw/fs-safe/secret` | Secret file read/write helpers. |
 | `@openclaw/fs-safe/pipe` | Native-owned, reopenable anonymous pipes for one-shot child input. |
 | `@openclaw/fs-safe/atomic` | `replaceFileAtomic`, `writeTextAtomic`, `replaceDirectoryAtomic`, `movePathWithCopyFallback`. |
@@ -122,9 +110,10 @@ Use the main entry for the common surface, or the focused subpaths when you want
 | `@openclaw/fs-safe/walk` | `walkDirectory`, `walkDirectorySync`, related types. Budget-bounded, not root-bounded. |
 | `@openclaw/fs-safe/archive` | `extractArchive`, `readArchiveEntry`, kind resolution, policy types, limits, and preflight helpers. |
 | `@openclaw/fs-safe/advanced` | Lower-level composition helpers: path scopes, root-file open, install paths, local-root readers, temp-file targets, sibling-temp writes, regular-file helpers, `pathExists`, `withTimeout`, and related advanced types. This surface is less stable than the focused public subpaths. |
-| `@openclaw/fs-safe/errors` | `FsSafeError`, `FsSafeErrorCode`. |
+| `@openclaw/fs-safe/errors` | [Error types and classifiers](errors.md), including `FsSafeError` and `isNoReplaceUnsupported`. |
 | `@openclaw/fs-safe/types` | Shared types: `DirEntry`, `PathStat`, `BasePathOptions`, … |
 | `@openclaw/fs-safe/test-hooks` | [Test-only hooks](testing.md#hooks-api) for injecting races; registration requires `NODE_ENV=test` or `VITEST=true`. |
+| `@openclaw/fs-safe/package.json` | Package metadata. |
 
 ## Runtime dependencies
 
@@ -139,10 +128,9 @@ runtime, or execute a postinstall step. Omitting optional dependencies keeps
 fallback-capable operations working in `auto` or `off`. Native-only
 features, including strict owned-tree temp cleanup, retained-directory staging,
 and atomic `rename-noreplace` (including the default no-clobber `Root.move()`),
-remain unavailable. Operations without a safe fallback fail with `helper-unavailable`
-when the matching package is absent, incompatible, or disabled.
-No-clobber `Root.move()` preserves a native loader failure in the error's
-`cause`, including the original missing-library or incompatible-glibc diagnostic.
+remain unavailable. For a missing, incompatible, or disabled binding, no-clobber
+`Root.move()` reports `helper-unavailable`. Inspect `cause` for the original
+loader failure, such as a missing library or incompatible glibc.
 
 Upgrading an existing 0.5 consumer? Follow [Migrating to 0.6](migrating-to-0.6.md)
 before deploying with native mode `require` or native-only features.
@@ -177,7 +165,7 @@ in environment variables, and descriptor checks inherit the actual borrowed
 handle through stdin. No security facts are cached or checks combined. The
 fallback preserves private DACLs at creation and inspects the same open handle
 that supplies secure-file bytes. Each capability emits a path-free
-`FS_SAFE_NATIVE_FALLBACK` warning once per feature in each JavaScript context.
+`FS_SAFE_NATIVE_FALLBACK` warning once per feature per module instance.
 It names the native availability reason and expected package version; see
 [troubleshooting fallback warnings](native-helper.md#troubleshooting-fallback-warnings).
 
@@ -202,20 +190,15 @@ native operation's error never triggers a command retry. See
 ### Supported native platforms
 
 Prebuilt bindings cover Linux x64/arm64 (GNU glibc **2.28 or newer**, or musl),
-macOS x64/arm64, Windows x64/arm64, and FreeBSD 14.4+ x64/arm64. FreeBSD provides the
+macOS x64/arm64, Windows x64/arm64, Android arm64 (API 26+), and FreeBSD 14.4+
+x64/arm64. Android uses the [guarded component walk](native.md#android-arm64-api-26-and-newer)
+and never probes `openat2`. FreeBSD provides the
 [documented subset](native.md#freebsd-14-4-and-newer); its other operations retain
 guarded fallbacks in `auto`. The GNU baseline includes RHEL 8, Rocky Linux 8,
 and AlmaLinux 8. A compatible Node 22+ runtime and the kernel/filesystem features
 required by each operation are still necessary; a loadable addon alone does not
 guarantee every native capability. Systems older than glibc 2.28 are outside the
 GNU binary support floor.
-
-A missing or incompatible optional binding (including `ERR_DLOPEN_FAILED` from
-glibc) does not prevent importing fs-safe. In `auto`, supported JavaScript/WASM
-fallbacks remain available. Native-only operations such as the default
-no-clobber `Root.move()` still fail closed with `helper-unavailable`; `require`
-also rejects fallback-capable operations and retains the binding load error as
-the cause.
 
 ### Loading modes
 
@@ -227,29 +210,30 @@ see the [temp workspace contract](temp.md#private-temp-workspaces).
 
 ## Verify the install
 
+Run this example as an ES module. It creates a fresh directory, checks a
+round trip and a rejected escape, then removes the directory.
+
 ```ts
-import { root, FsSafeError } from "@openclaw/fs-safe";
-import os from "node:os";
-import path from "node:path";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FsSafeError, root } from "@openclaw/fs-safe";
 
-const dir = path.join(os.tmpdir(), "fs-safe-smoke");
-await import("node:fs/promises").then((fs) => fs.mkdir(dir, { recursive: true }));
-
-const fs = await root(dir);
-await fs.write("hello.txt", "ok\n");
-console.log(await fs.readText("hello.txt"));
-
+const dir = await mkdtemp(join(tmpdir(), "fs-safe-smoke-"));
 try {
-  await fs.write("../escape.txt", "x");
-} catch (err) {
-  if (err instanceof FsSafeError) console.log("blocked:", err.code);
+  const workspace = await root(dir);
+  await workspace.write("hello.txt", "ok");
+  assert.equal(await workspace.readText("hello.txt"), "ok");
+  await assert.rejects(
+    workspace.readText("../escape.txt"),
+    (error) => error instanceof FsSafeError && error.code === "outside-workspace",
+  );
+} finally {
+  await rm(dir, { recursive: true, force: true });
 }
 ```
 
-If the script prints `ok` followed by `blocked: outside-workspace`, your install is healthy.
-
-## Next
-
-- [Quickstart](quickstart.md) — write, read, atomic, temp.
-- [Security model](security-model.md) — what the boundary defends against.
-- [Errors](errors.md) — the closed code union you'll be catching.
+A successful run exits silently. To check native loading separately,
+[probe the addon](config.md#getfssafenativestatus-options). Continue with the
+[quickstart](quickstart.md) and [security model](security-model.md).

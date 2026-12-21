@@ -1,11 +1,13 @@
 ---
 title: Config
-description: "Process-global defaults for optional fs-safe helpers."
+description: "Configure native loading and file lock defaults."
 ---
 
 # `@openclaw/fs-safe/config`
 
-Process-global configuration knobs for optional fs-safe helpers. The native helper policy is described in the [native helper policy](native-helper.md); this page is the API reference.
+Configure native loading and file lock defaults at startup. Settings belong
+to the loaded module instance. Configure each Worker and each separately
+loaded copy of the package that needs the same policy.
 
 ```ts
 import {
@@ -27,7 +29,7 @@ These functions are also re-exported from the main entry point. Prefer the subpa
 ## `configureFsSafeNative(config)`
 
 ```ts
-function configureFsSafeNative(config: Partial<FsSafeNativeConfig>): void;
+declare function configureFsSafeNative(config: Partial<FsSafeNativeConfig>): void;
 
 type FsSafeNativeConfig = {
   mode: FsSafeNativeMode;
@@ -36,22 +38,13 @@ type FsSafeNativeConfig = {
 type FsSafeNativeMode = "auto" | "off" | "require";
 ```
 
-Set the process-global loading policy. Configure once at startup, before the first filesystem operation. The binding is loaded lazily and the result is cached.
-
-| Mode | Behavior |
-|---|---|
-| `auto` | Default. Prefer the platform binding and use supported fallbacks when it is unavailable. |
-| `off` | Do not load the binding; use supported fallbacks and reject native-only operations. |
-| `require` | Operations that need the binding raise `FsSafeError("helper-unavailable")` when it cannot load. |
-
-Fallbacks include guarded JavaScript, the bundled TAR/gzip WASM parser, and the
-[packaged Windows security helper](install.md#windows-security-fallback).
-Windows command fallbacks remain subject to normal system execution policy.
+Choose a [native mode](native-helper.md#modes) before the first operation.
+The default is `auto`. A mode change does not clear the cached load result.
 
 ## `getFsSafeNativeConfig()`
 
 ```ts
-function getFsSafeNativeConfig(): FsSafeNativeConfig;
+declare function getFsSafeNativeConfig(): FsSafeNativeConfig;
 ```
 
 Return the effective configuration: programmatic overrides win, then env vars, then the package default (`auto`).
@@ -61,7 +54,7 @@ native operations throw an actionable migration error instead of using the defau
 ## `getFsSafeNativeStatus(options?)`
 
 ```ts
-function getFsSafeNativeStatus(options?: { probe?: boolean }): Promise<FsSafeNativeStatus>;
+declare function getFsSafeNativeStatus(options?: { probe?: boolean }): Promise<FsSafeNativeStatus>;
 
 type FsSafeNativeStatusReason =
   | "not-probed" | "loaded" | "disabled" | "unsupported-target"
@@ -128,7 +121,7 @@ for the individual causes and next steps.
 ## `configureFsSafeLocks(config)`
 
 ```ts
-function configureFsSafeLocks(config: Partial<FsSafeLockConfig>): void;
+declare function configureFsSafeLocks(config: Partial<FsSafeLockConfig>): void;
 
 type FsSafeLockConfig = {
   staleRecovery: "fail-closed" | "remove-if-unchanged";
@@ -138,7 +131,9 @@ type FsSafeLockConfig = {
 };
 ```
 
-Set process-wide defaults for sidecar lock options. This does **not** turn locking on globally; callers still need to pass `lock: true` or a lock options object for the specific JSON store/resource that needs cross-process coordination.
+Set defaults for [sidecar locks](sidecar-lock.md). JSON stores capture these
+defaults at construction only when `lock: true` or a lock options object enables
+[locking](json-store.md#locking).
 
 `staleRecovery` defaults to `"fail-closed"`. The opt-in `"remove-if-unchanged"` mode requires caller approval and serializes the final snapshot check and unlink with an exclusive `.reclaim` guard. A reclaim guard left by a killed reclaimer fails closed and requires externally coordinated cleanup.
 `staleMs` must be non-negative and not `NaN`; `Infinity` disables age-based staleness.
@@ -158,47 +153,37 @@ configureFsSafeLocks({
 These defaults apply to both `acquireFileLock()` / `withFileLock()` and
 `acquireFileLockSync()` / `withFileLockSync()`. Each acquisition resolves
 `retry`, `staleMs`, `staleRecovery`, and `timeoutMs` from the per-call option
-first, then the process configuration, then the package default. Explicit zero
+first, then the configured defaults, then the package default. Explicit zero
 values are preserved. A per-call `retry` object replaces the configured object
 as a whole; omitted retry fields use package defaults, not configured fields.
 
-Individual lock calls can override any default. Switching the global stale
+Individual lock calls can override any default. Switching the configured stale
 recovery mode does not provide the application-owned liveness proof required
 by `shouldRemoveStaleLock`.
 
 ## `getFsSafeLockConfig()`
 
 ```ts
-function getFsSafeLockConfig(): FsSafeLockConfig;
+declare function getFsSafeLockConfig(): FsSafeLockConfig;
 ```
 
 Return the current sidecar lock defaults.
 
 ## Environment variables
 
-The same policy can be set without code:
+A programmatic mode wins. Otherwise fs-safe takes the first recognized
+value from `FS_SAFE_NATIVE_MODE`, then `OPENCLAW_FS_SAFE_NATIVE_MODE`.
+It trims whitespace and ignores case.
 
-```bash
-FS_SAFE_NATIVE_MODE=auto      # auto | off | require | true | false | on | 1 | 0 | never | required
-```
-
-`OPENCLAW_FS_SAFE_NATIVE_MODE` is accepted as an alias. Programmatic overrides via `configureFsSafeNative` always win.
+| Mode | Accepted environment values |
+|---|---|
+| `auto` | `auto`, `true`, `on`, `1` |
+| `off` | `off`, `false`, `never`, `0` |
+| `require` | `require`, `required` |
 
 ### Removed Python-helper configuration
 
-The deprecated Python configuration bridge and its environment variables have
-been removed. Replace `FS_SAFE_PYTHON_MODE` with `FS_SAFE_NATIVE_MODE` and
-`OPENCLAW_FS_SAFE_PYTHON_MODE` with `OPENCLAW_FS_SAFE_NATIVE_MODE`, preserving the
-value. Without a valid native override, either legacy mode variable raises a
-migration error. Explicit native settings still win over leftover legacy settings.
-Use `configureFsSafeNative()` for a programmatic override. See the
-[0.5 migration checklist](migrating-to-0.5.md#2-replace-python-helper-configuration)
-for the migration path.
-
-## Related pages
-
-- [Native helper policy](native-helper.md) — when to pick `auto`, `off`, or `require`, and what each mode protects.
-- [File lock](sidecar-lock.md) — the per-resource lock API that consumes lock defaults.
-- [Root API](root.md) — the API whose POSIX hardening the helper backs.
-- [Errors](errors.md) — `helper-unavailable` and `helper-failed`.
-- [Migrating to 0.5](migrating-to-0.5.md) — ordered consumer upgrade checklist.
+If neither source supplies a valid mode, fs-safe checks for leftover
+Python-mode variables. Their presence raises a
+[migration error](native-helper.md#migration-from-the-python-helper).
+With no legacy settings, the default is `auto`.

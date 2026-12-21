@@ -1,17 +1,20 @@
 # Contributing
 
-The `fs-safe` repo lives at [github.com/openclaw/fs-safe](https://github.com/openclaw/fs-safe). Contributions welcome — issues, bug reports, focused PRs.
+See [CONTRIBUTING.md](https://github.com/openclaw/fs-safe/blob/main/CONTRIBUTING.md) for bug reports and pull requests.
+Report suspected security issues [privately](https://github.com/openclaw/fs-safe/blob/main/SECURITY.md).
 
 ## Local setup
 
 ```bash
 git clone https://github.com/openclaw/fs-safe.git
 cd fs-safe
-pnpm install
+pnpm install --frozen-lockfile
 ```
 
-Node 22 or newer. The dev toolchain and lockfile use pnpm; use the package
-manager version declared in `package.json`.
+Use Node.js 22 or newer and the pnpm version declared in `package.json`.
+Install the exact .NET SDK pinned in `global.json` to build the Windows helper.
+A non-Windows build can skip that step, but package checks require the helper
+even on other platforms.
 
 ## Build
 
@@ -19,12 +22,17 @@ manager version declared in `package.json`.
 pnpm build
 ```
 
-Runs TypeScript compilation and builds the portable Rust TAR parser and its
+This compiles TypeScript and builds the portable Rust TAR parser and its
 bzip2/zstd codecs for `wasm32-unknown-unknown`. Contributors need Rust (the
 native crate's declared minimum or newer), `rustup target add
 wasm32-unknown-unknown`, and LLVM's WebAssembly-capable `clang` and `llvm-ar`.
 The system's native `ar` is not sufficient. `pnpm archive:wasm` rebuilds just
 the portable module.
+
+If Cargo reports a missing `core` crate after installing the target, check
+that `cargo` and `rustc` on `PATH` use the same toolchain as rustup. On macOS,
+Homebrew Rust can take precedence. For a single build, run
+`PATH="$(dirname "$(rustup which rustc)"):$PATH" pnpm build`.
 
 Linux, macOS, and Windows CI use the same pinned WASI SDK 34 LLVM toolchain;
 Alpine uses its versioned LLVM 22 packages alongside `rust-wasm`. For local
@@ -53,22 +61,23 @@ The build disables release LTO only in the WASM Cargo subprocess. An observed
 Rust 1.98.1 optimized-WASM-LTO allocation/free failure makes that necessary;
 the native release profile stays unchanged. The WASM linker strips debug
 sections to keep the bundled module small without stripping native binaries.
-The build verifies zero host
-imports and one unshared 32-bit memory with the existing 256 MiB maximum
-before copying the artifact. Allocator regression tests build a separate
-instrumented module with `pnpm archive:wasm:allocator-tests` under the Cargo
-target directory. That module is never copied to `dist/` or packaged. `pnpm
-check` and coverage collection build it explicitly before testing. After a
-fresh checkout, run that command before `pnpm test`, `pnpm test:coverage`, or
-focused `test/archive-codec-wasm-allocator.test.ts` runs; the tests fail if
-their prerequisite artifact is missing.
+The build verifies zero host imports and one unshared 32-bit memory with a
+256 MiB maximum before copying `dist/archive-parser.wasm`. Both source tests
+and compiled consumers use this file. The `prepack` hook rebuilds `dist/`.
+Keep generated output out of Git.
 
-The import-free asset lands at `dist/archive-parser.wasm`; source tests and
-compiled consumers both resolve that generated artifact. Run `pnpm build`
-before source tests in a fresh checkout. Do not commit `dist/` or built WASM.
-Consumers receive the asset in the npm package and need no compiler.
+Before running the full test suite directly in a fresh checkout, build the
+package and the separate allocator test module. The test module stays under
+the Cargo target directory and never ships.
 
-Output lands in `dist/`. The package's `prepack` hook re-runs the build before publishing — manual `pnpm build` is only required when you want to inspect the output or run a freshly-built copy locally.
+```bash
+pnpm build
+pnpm archive:wasm:allocator-tests
+```
+
+`pnpm check` and coverage collection run both steps. Build the host binding
+with `pnpm native:build` before testing native behavior. Use
+`pnpm native:build:freebsd` on FreeBSD.
 
 ### Linux GNU release bindings
 
@@ -268,8 +277,10 @@ Run the complete repository gate before handoff:
 pnpm check
 ```
 
-This runs the filesystem boundary checks, build, tests, and package
-tarball/import validation.
+This checks file sizes and filesystem boundaries, builds the package and
+allocator test module, checks the documentation examples, runs Vitest, and
+validates the packed package. Run [the site build](#docs) separately for
+navigation, links, and anchors.
 
 The native watch lane requires events on Linux, macOS, and Windows and reports
 actual edit latency. Run `FS_SAFE_TEST_SERIAL=1 pnpm check` to isolate local timing
@@ -399,31 +410,15 @@ without repacking. Consumer proof still goes to `--output` (default `release-art
 Both reuse modes require host-only collection; default release collection and
 Windows signing continue to pack and verify their own artifacts.
 
-PR CI builds and executes every mapped native binding. The existing check names
-stay stable; extra runner/runtime combinations add checks without changing the
-repository ruleset. Native lanes run Node 24; the GNU host lanes also exercise
-Bun 1.4.4 (as do macOS and Windows).
+### CI platforms
 
-| Lane | Runner | Architecture / libc | Runtime |
-| --- | --- | --- | --- |
-| JavaScript check | `ubuntu-latest` | x64 / glibc | Node 22, 24, 26 |
-| JavaScript check | `xcode-27` | arm64 | Node 22, 24, 26 |
-| JavaScript check | `windows-latest` (standard hosted) | x64 | Node 22, 24, 26 |
-| Native check | `ubuntu-latest` | x64 / glibc | Node 24, Bun 1.4.4 |
-| Native check (forced no-openat2) | `ubuntu-latest` | x64 / glibc | Node 24 |
-| Native check | `ubuntu-24.04-arm` | arm64 / glibc | Node 24, Bun 1.4.4 |
-| Native check | `xcode-27` | arm64 | Node 24, Bun 1.4.4 |
-| Native check | `xcode-27` under Rosetta (`x64`) | x64 | Node 24, Bun 1.4.4 |
-| Native check | `windows-latest` (standard hosted) | x64 | Node 24, Bun 1.4.4 |
-| Native check | `windows-2022` (standard hosted) | x64 | Node 24, Bun 1.4.4 |
-| Windows ARM64 host | `windows-11-arm` | arm64 native and x64 emulated | Node 24 |
-| Native check (Alpine 3.24) | `ubuntu-latest` | x64 / musl | Node 24 |
-| Native check (Alpine 3.24) | `ubuntu-24.04-arm` | arm64 / musl | Node 24 |
-| GNU glibc 2.28 build + Rocky Linux 8 load | `ubuntu-latest` | x64 / glibc | Node 24 |
-| GNU glibc 2.28 build + Rocky Linux 8 load | `ubuntu-24.04-arm` | arm64 / glibc | Node 24 |
-| Bundled package build | `ubuntu-latest`, `xcode-27`, `windows-latest` (standard hosted) | host | Node 24 |
-| Bundled package smoke (artifact consumers) | `ubuntu-latest`, `xcode-27`, `windows-latest` (standard hosted) | host | Node 22, 24 |
-| Coverage | `ubuntu-latest`, `xcode-27`, `fs-safe-windows-16core` | host | Node 22 |
+The [CI workflow](https://github.com/openclaw/fs-safe/blob/main/.github/workflows/ci.yml)
+defines the runner matrix. JavaScript checks run on Node 22, 24, and 26 on
+Linux, macOS, and Windows. Native checks cover both GNU and musl Linux,
+including a separate GNU run without `openat2`. The matrix also exercises
+Android arm64 and the [FreeBSD subset](native.md#freebsd-14-4-and-newer)
+through reusable workflows. Check the [coverage workflow](https://github.com/openclaw/fs-safe/blob/main/.github/workflows/coverage.yml)
+for coverage runners and collection.
 
 All macOS jobs use the arm64 `xcode-27` image. Required status-check names
 retain their historical `macos-15` identifiers to preserve branch protection;
@@ -434,43 +429,29 @@ minimums: 11.0 for arm64 and 10.12 for x64. Native CI and release prebuilds
 verify the Mach-O deployment command and load each binding with matching Node.
 
 Both musl lanes also run root-only package smoke with the real host binding.
-The eight-target source build matrix still runs on release tags. The smoke writes manager versions,
-cases, and synthetic-fixture scope to `release-artifacts/consumer-proof.json`.
+The smoke test records package manager versions, test cases, and fixture
+scope in `release-artifacts/consumer-proof.json`.
 
 ## Docs
 
-`pnpm docs:check` runs examples against the built package and compiles every
-TypeScript block in `README.md`, the lock API signatures, and the custom stale-lock
-policy example against its declarations. Run `pnpm build` first.
-The compiler supplies typed application context for excerpted variables such as
-`download`; package API calls and callback values remain fully type-checked.
-
-The docs site is rendered recursively from Markdown files under `docs/` by `scripts/build-docs-site.mjs`. Build locally to preview:
+Run the example and site checks separately. The example check needs a
+built package. It checks named imports in the README and top-level docs against `test/public-api.json`,
+compiles the README TypeScript blocks and selected native status and file
+lock examples, and exercises representative calls against the built package.
+The site build checks navigation, links, and anchors.
 
 ```bash
+pnpm build
+pnpm docs:check
+pnpm test test/documentation-contract.test.ts test/docs-site-navigation.test.ts
 pnpm docs:site
-open dist/docs-site/index.html
 ```
 
-The build validates internal links and embedded anchors. Broken links fail the build — fix them before pushing. Navigation must list every non-excluded Markdown page exactly once: missing, nonexistent, and duplicate entries fail before the build replaces existing site output. The builder and navigation tests share discovery and validation in `scripts/docs-site-navigation.mjs`.
-
-Adding a new doc page:
-
-1. Create `docs/<page>.md`. Use a leading `# Title` heading.
-2. Add the page to the appropriate section in `scripts/docs-site-navigation.mjs` (`sections` array near the top). Nested pages use slash-separated paths relative to `docs/`, such as `guides/example.md`.
-3. Cross-link from `docs/index.md` if it's a major surface.
-4. Run `pnpm test test/docs-site-navigation.test.ts` and re-run the local build.
-
-Internal links use relative `*.md` paths — the builder rewrites them to the rendered HTML. Code fences support GitHub-flavored markdown.
-
-## PRs
-
-Small, focused PRs land faster. The general shape:
-
-- One concern per PR. Bug fixes separate from new APIs.
-- A regression test for every bug fix where the test framework can express it.
-- A changelog entry under `## Unreleased` when behavior visibly changes.
-- For new public APIs: a docs page in `docs/` plus a sidebar entry.
+Open `dist/docs-site/index.html` to preview. Give each page a leading
+`# Title` heading. List every page exactly once in the `sections` array in
+`scripts/docs-site-navigation.mjs`, using paths relative to `docs/`. Link to
+other pages with relative `*.md` paths. The builder rewrites them to HTML.
+Link major new guides from `docs/index.md`.
 
 ## Releases
 
@@ -478,10 +459,6 @@ Releases use protected `vX.Y.Z` tags on `main` and npm trusted publishing.
 Contributors finish at PR merge; maintainers follow the
 [release checklist](https://github.com/openclaw/fs-safe/blob/main/RELEASE-PREREQS.md).
 Do not publish locally or add npm automation tokens.
-
-## Reporting security issues
-
-Suspected security issues belong in private disclosure first. See [`SECURITY.md`](https://github.com/openclaw/fs-safe/blob/main/SECURITY.md) in the repo for the current contact path. Don't open a public issue for a credential-stealing or sandbox-escape bug — coordinate the disclosure first.
 
 ## License
 

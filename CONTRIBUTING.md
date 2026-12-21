@@ -1,8 +1,5 @@
 # Contributing to @openclaw/fs-safe
 
-Thanks for helping improve the filesystem safety primitives used by OpenClaw
-and other Node.js applications.
-
 By participating, you agree to follow the
 [Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as
 described in [SECURITY.md](SECURITY.md).
@@ -17,8 +14,9 @@ described in [SECURITY.md](SECURITY.md).
 ## Development Setup
 
 Use the Node.js and pnpm versions declared by the repository. Source builds also
-need Rust and a WebAssembly-capable LLVM toolchain (`clang` and `llvm-ar`); see
-the [builder setup](docs/contributing.md#build) for Linux, macOS, and Windows.
+need Rust and WebAssembly-capable LLVM tools (`clang` and `llvm-ar`). For
+package checks, install the .NET SDK pinned in `global.json` to build the
+Windows helper. See [builder setup](docs/contributing.md#build).
 
 ```bash
 rustup target add wasm32-unknown-unknown
@@ -26,17 +24,9 @@ pnpm install --frozen-lockfile
 pnpm check
 ```
 
-Use the smallest relevant command while iterating:
-
-```bash
-pnpm build
-pnpm test
-pnpm test:security
-pnpm pack:check
-```
-
-The complete development and documentation guide lives at
-[`docs/contributing.md`](docs/contributing.md).
+For a focused test, follow the [test prerequisites](docs/contributing.md#build)
+and pass the file path to `pnpm test`. Build the host binding before checking
+native behavior. For documentation changes, also run [the site and link checks](docs/contributing.md#docs).
 
 Windows release builds preserve napi's `CARGO_BUILD_RUSTFLAGS` fallback. When
 environment flags do not override Cargo configuration, a dependency-free Cargo
@@ -78,8 +68,8 @@ own this repository's prepared toolchain, source-proof, and lease cleanup rules.
 - Explain the problem, chosen solution, and security or compatibility impact.
 - Add focused regression tests for behavior changes.
 - Update docs and exports together for new public APIs.
-- Update `CHANGELOG.md` for public, security, compatibility, package, or
-  operational changes.
+- Describe user-visible changes in the PR. Maintainers add entries under
+  `Unreleased` in `CHANGELOG.md` at landing.
 - Run `pnpm check` and report the exact validation performed.
 
 Path handling, filesystem identity, exported types, error codes, option
@@ -101,6 +91,6 @@ contents.
 
 ## Release Process
 
-Maintainers publish from a protected `vX.Y.Z` tag on `main` through the trusted
-publishing workflow. The tag, package version, and dated `CHANGELOG.md` section
-must match. Do not publish locally or add an npm automation token.
+Maintainers follow the [release checklist](RELEASE-PREREQS.md). Publication
+uses protected tags from `main` and npm trusted publishing. Do not publish
+locally or add an npm automation token.

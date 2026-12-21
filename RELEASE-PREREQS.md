@@ -4,22 +4,12 @@ Maintainer checklist for the protected, tag-driven [release workflow](.github/wo
 
 ## Package setup
 
-A release publishes the root package and every platform package in `scripts/native-targets.mjs`:
-
-- `@openclaw/fs-safe`: JavaScript, declarations, and documentation; no embedded native binaries.
-- `@openclaw/fs-safe-android-arm64`
-- `@openclaw/fs-safe-darwin-arm64`
-- `@openclaw/fs-safe-darwin-x64`
-- `@openclaw/fs-safe-linux-arm64-gnu`
-- `@openclaw/fs-safe-linux-arm64-musl`
-- `@openclaw/fs-safe-linux-x64-gnu`
-- `@openclaw/fs-safe-linux-x64-musl`
-- `@openclaw/fs-safe-win32-arm64-msvc`
-- `@openclaw/fs-safe-win32-x64-msvc`
-- `@openclaw/fs-safe-freebsd-x64`
-- `@openclaw/fs-safe-freebsd-arm64`
-
-The `native/` npm workspace and Rust crate are private build inputs, not additional published packages. The native packages are platform-filtered optional dependencies of the root package.
+A release publishes `@openclaw/fs-safe` and every platform package listed in
+[the native target map](scripts/native-targets.mjs). The root package ships
+JavaScript, declarations, documentation, `dist/archive-parser.wasm`, and the
+signed `dist/windows-security-helper.exe`. Each native addon ships in its own
+exact-version optional dependency. The `native/` npm workspace and Rust
+crate are private build inputs.
 
 Each published package must have this trusted publisher configured in npm:
 
@@ -29,26 +19,13 @@ Each published package must have this trusted publisher configured in npm:
 | Organization or user | `openclaw` |
 | Repository | `fs-safe` |
 | Workflow filename | `release.yml` |
-| Environment | Leave empty; the workflow does not use a GitHub environment. |
+| Environment | Leave empty. The npm publication job uses no environment. Only Windows signing uses `release-signing`. |
 
 Use the existing package and publisher configuration; do not bootstrap or reconfigure it merely to retry a release. Publishing maintainers must have 2FA enabled. Do not add `NPM_TOKEN` or an automation token to GitHub.
 
-Before the first release with Android arm64, a publishing maintainer must create
-`@openclaw/fs-safe-android-arm64` by running `npm publish --access public` in a
-fresh directory containing only
-`{"name":"@openclaw/fs-safe-android-arm64","version":"0.0.0"}` as `package.json`.
-Then run:
-
-```sh
-npm trust github @openclaw/fs-safe-android-arm64 --file release.yml --repo openclaw/fs-safe --allow-publish --yes
-npm trust list @openclaw/fs-safe-android-arm64
-npm trust list @openclaw/fs-safe-linux-arm64-gnu
-```
-
-Compare the publisher with the existing platform package. Do not tag the next
-release until the maintainer confirms both the placeholder publication and
-trusted-publisher configuration. Trusted publishing cannot create a new package;
-the release publishes every platform artifact before publishing the root package.
+Before adding any new platform, confirm the package exists and has the same
+trusted publisher as the other targets. Trusted publishing cannot create a
+package. A missing platform package blocks root publication.
 
 ## macOS addon signing
 
@@ -115,9 +92,6 @@ Regenerate the lockfiles rather than editing them by hand:
 
 ```bash
 pnpm install
-```
-
-```bash
 cargo update --workspace --offline
 ```
 
@@ -133,25 +107,10 @@ Run the release checks on the candidate:
 
 ```bash
 pnpm check
-```
-
-```bash
 pnpm test:security
-```
-
-```bash
 cargo test --workspace --locked
-```
-
-```bash
 cargo clippy --workspace --locked -- -D warnings
-```
-
-```bash
 pnpm docs:site
-```
-
-```bash
 git diff --check
 ```
 
@@ -169,7 +128,13 @@ The automated order is source validation, all-target native and reproducible hel
 
 Package publication and release-proof generation use batches of at most four packages under their unchanged 90-minute job ceilings. Every platform package must finish publication and byte-identity, registry-signature, and provenance verification before root publication starts. A failed batch settles its in-flight operations, then stops without starting another batch or publishing the root. Final release proof retains manifest order and is appended only after every package verifies.
 
-The configured retry sleeps still total 530 seconds per package. With the current eight platform packages plus root, publication and final proof each have three sequential retry schedules (26 minutes 30 seconds). With ten platform packages plus root, publication has `ceil(10 / 4) + 1 = 4` schedules (35 minutes 20 seconds), and final proof has `ceil(11 / 4) = 3` (26 minutes 30 seconds); those bounds also cover eleven platform packages plus root. This leaves at least 54 minutes 40 seconds of nominal non-sleep headroom per job at that size. This is an overall fail-closed cap, not a guarantee that every package can exhaust its retry schedule: each attempt can also make separately bounded registry requests, while npm publication and Sigstore verification have no separate total deadline. Pathologically slow or unbounded external work can still reach the outer ceiling. No verification check or per-package retry schedule is relaxed.
+The [registry retry schedule](scripts/npm-registry-verification.mjs) allows
+530 seconds of sleep per package. With eleven platform packages, publication
+has three platform batches plus the root (35 minutes 20 seconds of sequential
+retry sleeps). Final verification has three batches (26 minutes 30 seconds).
+The 90-minute job limits include registry requests, npm publication and
+Sigstore verification. Slow external work can exhaust the job limit before
+all retries run.
 
 If a version already exists, the publishing helper verifies it instead of republishing it. A retry after timeout reuses the collected manifest and tarballs from successful jobs in the same workflow run. Preserve those artifacts when investigating a failure; never rebuild or replace published artifacts to work around a byte, signature, or provenance mismatch.
 

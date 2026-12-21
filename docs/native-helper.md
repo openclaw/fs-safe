@@ -5,60 +5,35 @@ description: "How fs-safe loads its platform-specific native filesystem primitiv
 
 # Native helper policy
 
-`@openclaw/fs-safe` declares exact-version optional packages for Linux
-x64/arm64 (glibc or musl), macOS x64/arm64, Windows x64/arm64, Android arm64 (API 26+), and FreeBSD x64/arm64.
-Android always uses the [guarded openat walk](native.md#android-arm64-api-26-and-newer), with best-effort containment and no `openat2` probe.
-The FreeBSD 14.4+ bindings expose the [qualified subset](native.md#freebsd-14-4-and-newer).
-Package-manager
-OS, CPU, and libc filters install only the matching package. The loader requires
-that package lazily, without runtime downloads, postinstall scripts, or a
-consumer Rust build.
+The loader uses the [platform package](install.md#supported-native-platforms)
+selected at installation. Configure one mode at startup, either in code or
+through [environment variables](config.md#environment-variables).
 
 ```ts
 import { configureFsSafeNative } from "@openclaw/fs-safe/config";
 
-configureFsSafeNative({ mode: "auto" });    // default
-configureFsSafeNative({ mode: "off" });     // disable the addon; reject native-only operations
-configureFsSafeNative({ mode: "require" }); // fail closed when the binding is unavailable
+configureFsSafeNative({ mode: "require" });
 ```
-
-The equivalent environment variables are `FS_SAFE_NATIVE_MODE` and `OPENCLAW_FS_SAFE_NATIVE_MODE`. Accepted values are `auto`, `off`, `require`, `true`, `false`, `on`, `never`, `required`, `1`, and `0`.
 
 ## Modes
 
 | Mode | Behavior |
 |---|---|
-| `auto` | Prefer native primitives when the current platform package loads; otherwise use supported fallbacks and reject native-only operations. |
+| `auto` | Default. Prefer native primitives when the current platform package loads; otherwise use supported fallbacks and reject native-only operations. |
 | `off` | Do not load a native package. Use supported fallbacks and reject native-only operations deterministically. |
-| `require` | Throw `FsSafeError("helper-unavailable")` instead of falling back when an operation needs the native binding and it cannot load. |
+| `require` | Refuse missing required capabilities. Most operations report `helper-unavailable`. [Secure reads](secure-file.md) report `permission-unverified` when required Windows ACL inspection is unavailable. |
 
-See [What needs the native binding](native.md#what-needs-the-native-binding)
-for the native-only APIs and options.
+A loaded binding may provide only a subset of operations. Check the
+[native requirements](native.md#what-needs-the-native-binding) for each API.
+[Archive operations](archive.md) and [Windows security checks](install.md#windows-security-fallback)
+can use a supported fallback when a required capability is absent in `auto`.
+An error from an available native method is terminal for those operations.
 
-See [Archive extraction](archive.md) for native, bundled WASM, and ZIP backends.
-Native archive-operation failures are terminal; `auto` does not retry them through a
-fallback. `require` rejects missing bindings or required capabilities.
-
-A loaded binding may provide only a subset of native operations. Each operation
-checks its required capabilities before native dispatch: missing capabilities
-select the existing guarded fallback in `auto`, or report `helper-unavailable`
-in `require`. A failure from an available native method is still an operation
-failure; it is not treated as a missing capability.
-
-Windows owner/DACL inspection, private-directory creation, and secure reads can
-use [Windows helper fallbacks](install.md#windows-security-fallback) in `auto` and
-`off`; `require` stays strict, and native operation failures remain terminal.
-Bun macOS/Linux canonicalization uses the addon under its
-[runtime requirements](install.md#bun-runtime).
-
-Configure the mode once during startup. Loading is lazy and cached; changing from `auto` to `require` after a failed load changes failure policy but does not repeatedly probe the binary.
+See [Bun runtime requirements](install.md#bun-runtime) for canonicalization.
 
 ## Runtime health checks
 
-`getFsSafeNativeStatus(options?: { probe?: boolean }): Promise<FsSafeNativeStatus>` is
-exported from `@openclaw/fs-safe/config` and the main entry point. It reports the
-loader state without parsing warnings, on every supported runtime. A doctor can
-explicitly probe without changing the configured mode or mutating the filesystem:
+Probe the loader in each Worker that needs native support.
 
 ```ts
 import { getFsSafeNativeStatus } from "@openclaw/fs-safe/config";
@@ -68,34 +43,15 @@ console.log(status.loaded ? "Native helper active" : `Native helper: ${status.re
 if (status.guidance) console.log(status.guidance);
 ```
 
-| Fields | Meaning |
-|---|---|
-| `mode`, `modeSource` | Effective policy and its source; only environment variable names are exposed. |
-| `reason`, `loaded` | `not-probed`, `loaded`, `disabled`, `unsupported-target`, `package-missing`, `load-failed`, or `capability-missing`; `loaded` is true only for `loaded`. |
-| `target` | Runtime platform/architecture/libc, including unsupported targets. |
-| `packageName`, `packageVersion` | Expected platform package and exact pinned manifest version; absent for unsupported targets. |
-| `loadErrorCode` | Allowlisted code or `UNKNOWN`, only for `load-failed`. |
-| `guidance` | The same next-step text as fallback warnings; absent for `not-probed` and `loaded`. |
-
-Await the returned promise. With no options, this API only reads the cache and
-never loads the addon;
-`not-probed` means no load has been attempted. With `{ probe: true }`, it uses
-the existing lazy loader and cache. Mode `off` always reports `disabled` without
-attempting a load. Failures are reported without throwing, including in `require`
-mode. Core `capability-missing` does not expose internal function names, and a
-`loaded` result does not promise that every operation is available or kernel-atomic.
-Fields omit paths and raw loader errors.
-
-Each module instance has its own status, so probe real Workers separately when
-their health matters. After repairing an installation, start a fresh process or
-Worker: the cached failure is not retried by another probe or mode change.
-See the [full API reference](config.md#getfssafenativestatus-options) for exported
-types and field details.
+Without `probe: true`, the call reads the cached result. Mode `off` reports
+`disabled` without loading the addon. A successful probe confirms the core
+binding only. Consult the [status fields](config.md#getfssafenativestatus-options)
+and [operation requirements](native.md#what-needs-the-native-binding).
 
 ## Troubleshooting fallback warnings
 
 Windows security and private-creation fallbacks emit `FS_SAFE_NATIVE_FALLBACK`
-once per feature in each JavaScript context (the main thread or a Worker).
+once per feature per module instance, including in Workers.
 Warnings identify the reason and, on supported targets, the expected platform
 package and its exact version from fs-safe's manifest. They omit caller paths
 and raw loader error messages. Other guarded fallbacks, including Linux/macOS
@@ -112,6 +68,8 @@ operations, do not currently emit this warning.
 Restart the process or Worker after repairing an installation: failed loads are
 cached. These diagnostics do not change `auto`, `off`, or `require` behavior,
 and a loaded addon does not imply that every operation is kernel-atomic.
+
+## Descriptor lifetime
 
 Native-created descriptors retain their originating native close operation through
 normal and error cleanup, including later mode changes. Node-created roots and
@@ -143,15 +101,9 @@ mode-bit or pathname fallback for this capability. See
 [Darwin clone normalization](native.md#the-beneath-model) for descriptor-bound
 admission and terminal errors after a clone payload exists.
 
-The native layer exposes policy-free filesystem mechanisms: beneath-root
-open/mkdir/link, replace and no-replace rename, identity reads, archive decode/execution,
-clone/copy/hash workers, POSIX canonicalization, and Windows security descriptor calls. The TypeScript
-layer owns policy, retries, filters, budgets, modes, cleanup, error
-normalization, and the decision to fall back.
-
-Platform mechanisms and containment limits are documented in the
-[security model](security-model.md#containment-guarantees-by-platform) and
-[native architecture](native.md#the-beneath-model).
+The [native architecture](native.md#the-beneath-model) describes the system
+calls behind each operation. TypeScript owns the policies, budgets, and
+fallback decisions.
 
 Linux root lookups reject negative descriptor sentinels before borrowing a handle or resolving a relative path; they never substitute the process working directory for an admitted root. Public Root operations already supply retained, admitted handles.
 
@@ -179,10 +131,19 @@ resolver: inspect the operation's `containment` and use OS isolation for hostile
 concurrent actors. The [security model](security-model.md#native-root-mutation-capabilities)
 is authoritative for operation and platform guarantees.
 
+### Retained existing Windows file
+
+The Windows native addon supports the public
+[`retainFileInDirectory`](retained-file.md) lifecycle on fixed local NTFS.
+Private native handles, exact identity/generation checks, writable-section
+admission and explicit close results stay behind that public API. Older helpers
+without this capability are unsupported; there is no pathname deletion fallback.
+No Windows namespace persistence barrier is provided.
+
 ## Migration from the Python helper
 
-The Python configuration bridge was intentionally removed in 0.23.0. A remaining
-`FS_SAFE_PYTHON_MODE` or `OPENCLAW_FS_SAFE_PYTHON_MODE` now raises a migration
+The Python configuration bridge was removed in 0.23.0. Since 0.26.7, a remaining
+`FS_SAFE_PYTHON_MODE` or `OPENCLAW_FS_SAFE_PYTHON_MODE` raises a migration
 error when no explicit native policy is selected; it never silently selects `auto`.
 Replace either variable with its corresponding `NATIVE_MODE` name and preserve
 the value (`require` → `require`, `off` → `off`, `auto` → `auto`), or call
@@ -192,19 +153,5 @@ for the removed settings and current precedence.
 
 ## Related pages
 
-- [Config](config.md)
-- [Security model](security-model.md)
-- [Writing](writing.md)
-- [File locks](sidecar-lock.md)
-- [Durability](durability.md)
-- [Migrating to 0.5](migrating-to-0.5.md)
-- [Migrating to 0.6](migrating-to-0.6.md)
-
-### Retained existing Windows file
-
-The maintained Windows helper supports the public
-[`retainFileInDirectory`](retained-file.md) lifecycle on fixed local NTFS.
-Private native handles, exact identity/generation checks, writable-section
-admission and explicit close results stay behind that public API. Older helpers
-without this capability are unsupported; there is no pathname deletion fallback.
-No Windows namespace persistence barrier is provided.
+- [Native architecture](native.md)
+- [Migration to platform packages](migrating-to-0.6.md)
