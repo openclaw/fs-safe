@@ -1,8 +1,8 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useTempDirs } from "./helpers/vitest.js";
 import { expectFsSafeErrorSync } from "./helpers/security.js";
 import * as advanced from "../src/advanced.js";
 import {
@@ -16,28 +16,23 @@ import { readJson, readJsonSync } from "../src/json.js";
 import { root } from "../src/root.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 
-const tempDirs = new Set<string>();
+const { tempRoot } = useTempDirs();
 
 async function tempFile(content: string): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-bounded-read-"));
-  tempDirs.add(dir);
+  const dir = await tempRoot("fs-safe-bounded-read-");
   const filePath = path.join(dir, "input.txt");
   await fs.writeFile(filePath, content);
   return filePath;
 }
 
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
   __setFsSafeTestHooksForTest(undefined);
-  await Promise.all(
-    [...tempDirs].map((dir) => fs.rm(dir, { recursive: true, force: true })),
-  );
-  tempDirs.clear();
 });
 
 describe("bounded descriptor reads", () => {
   it("uses the first descriptor observation for size hints", async () => {
-    const handle = await fs.open(await tempFile("input"), "r");
+    await using handle = await fs.open(await tempFile("input"), "r");
     const stat = vi.spyOn(fsSync, "fstat");
     let observations = 0;
     const reader = {
@@ -47,46 +42,34 @@ describe("bounded descriptor reads", () => {
       },
       read: handle.read.bind(handle),
     };
-    try {
-      await expect(readFileHandleBounded(reader, 5)).resolves.toEqual(Buffer.from("input"));
-      expect(observations).toBe(1);
-      expect(stat.mock.calls.map(([fd]) => fd)).toEqual([handle.fd, handle.fd]);
-    } finally {
-      await handle.close();
-    }
+    await expect(readFileHandleBounded(reader, 5)).resolves.toEqual(Buffer.from("input"));
+    expect(observations).toBe(1);
+    expect(stat.mock.calls.map(([fd]) => fd)).toEqual([handle.fd, handle.fd]);
   });
 
   it.each([0, 4, 128 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024])("reads a known regular file of %s bytes in one call", async (size) => {
     const filePath = await tempFile("x".repeat(size));
-    const handle = await fs.open(filePath, "r");
+    await using handle = await fs.open(filePath, "r");
     const read = vi.spyOn(handle, "read");
-    try {
-      const result = await readFileHandleBounded(handle, size);
-      expect(result.equals(Buffer.alloc(size, "x"))).toBe(true);
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(read.mock.calls[0]?.[2]).toBe(size + 1);
-    } finally {
-      await handle.close();
-    }
+    const result = await readFileHandleBounded(handle, size);
+    expect(result.equals(Buffer.alloc(size, "x"))).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]?.at(2)).toBe(size + 1);
   });
 
   it.each([false, true])("continues after growth fills the first buffer (over limit: %s)", async (overLimit) => {
     const filePath = await tempFile("ab");
-    const handle = await fs.open(filePath, "r");
+    await using handle = await fs.open(filePath, "r");
     const originalRead = handle.read.bind(handle);
     const read = vi.spyOn(handle, "read").mockImplementationOnce(async (...args) => {
       fsSync.appendFileSync(filePath, overLimit ? "cdefgh" : "cd");
       return await originalRead(...args);
     });
-    try {
-      const pending = readFileHandleBounded(handle, 4);
-      if (overLimit) await expect(pending).rejects.toMatchObject({ code: "too-large" });
-      else await expect(pending).resolves.toEqual(Buffer.from("abcd"));
-      expect(read.mock.calls[0]?.[2]).toBe(3);
-      expect(read.mock.calls.length).toBeGreaterThan(1);
-    } finally {
-      await handle.close();
-    }
+    const pending = readFileHandleBounded(handle, 4);
+    if (overLimit) await expect(pending).rejects.toMatchObject({ code: "too-large" });
+    else await expect(pending).resolves.toEqual(Buffer.from("abcd"));
+    expect(read.mock.calls[0]?.at(2)).toBe(3);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
   });
 
   it("keeps reading after short chunks from an unknown-size handle", async () => {
@@ -102,20 +85,16 @@ describe("bounded descriptor reads", () => {
 
   it.each([false, true])("continues a short regular-file read before EOF (over limit: %s)", async (overLimit) => {
     const filePath = await tempFile("abcd");
-    const handle = await fs.open(filePath, "r");
+    await using handle = await fs.open(filePath, "r");
     const originalRead = handle.read.bind(handle);
-    const read = vi.spyOn(handle, "read").mockImplementationOnce(async (buffer, offset, _length, position) => {
+    const read = vi.spyOn(handle, "read").mockImplementationOnce((async (buffer, offset, _length, position) => {
       if (overLimit) fsSync.appendFileSync(filePath, "efgh");
       return await originalRead(buffer, offset, overLimit ? 4 : 1, position);
-    });
-    try {
-      const pending = readFileHandleBounded(handle, 4);
-      if (overLimit) await expect(pending).rejects.toMatchObject({ code: "too-large" });
-      else await expect(pending).resolves.toEqual(Buffer.from("abcd"));
-      expect(read.mock.calls.length).toBeGreaterThan(1);
-    } finally {
-      await handle.close();
-    }
+    }) as typeof handle.read);
+    const pending = readFileHandleBounded(handle, 4);
+    if (overLimit) await expect(pending).rejects.toMatchObject({ code: "too-large" });
+    else await expect(pending).resolves.toEqual(Buffer.from("abcd"));
+    expect(read.mock.calls.length).toBeGreaterThan(1);
   });
 
   it("retains a custom reader when its extra fd property cannot supply a size hint", async () => {
@@ -178,17 +157,13 @@ describe("bounded descriptor reads", () => {
 
   it("rejects handle growth beyond the stat-time budget without buffering the file", async () => {
     const filePath = await tempFile("abcd");
-    const handle = await fs.open(filePath, "r");
-    try {
-      expect((await handle.stat()).size).toBe(4);
-      await fs.appendFile(filePath, "efghijkl");
-      await expect(readFileHandleBounded(handle, 4)).rejects.toMatchObject({
-        constructor: FsSafeError,
-        code: "too-large",
-      });
-    } finally {
-      await handle.close();
-    }
+    await using handle = await fs.open(filePath, "r");
+    expect((await handle.stat()).size).toBe(4);
+    await fs.appendFile(filePath, "efghijkl");
+    await expect(readFileHandleBounded(handle, 4)).rejects.toMatchObject({
+      constructor: FsSafeError,
+      code: "too-large",
+    });
   });
 
   it("keeps Root reads bounded when a file grows after the verified open", async () => {
@@ -197,21 +172,9 @@ describe("bounded descriptor reads", () => {
     __setFsSafeTestHooksForTest({
       afterOpen(_openedPath, handle) {
         const originalRead = handle.read.bind(handle);
-        let grown = false;
-        Object.defineProperty(handle, "read", {
-          configurable: true,
-          value: async (
-            buffer: Buffer,
-            offset: number,
-            length: number,
-            position: number | null,
-          ) => {
-            if (!grown) {
-              grown = true;
-              fsSync.appendFileSync(filePath, "efghijkl");
-            }
-            return await originalRead(buffer, offset, length, position);
-          },
+        vi.spyOn(handle, "read").mockImplementationOnce(async (...args) => {
+          fsSync.appendFileSync(filePath, "efghijkl");
+          return await originalRead(...args);
         });
       },
     });
@@ -236,23 +199,21 @@ describe("bounded descriptor reads", () => {
   });
 
   it("supports zero-byte and explicitly unbounded reads", async () => {
-    const emptyPath = await tempFile("");
-    const empty = await fs.open(emptyPath, "r");
-    try {
-      await expect(readFileHandleBounded(empty, 0)).resolves.toEqual(Buffer.alloc(0));
-    } finally {
-      await empty.close();
+    for (const [contents, maxBytes] of [["", 0], ["content", Infinity]] as const) {
+      await using handle = await fs.open(await tempFile(contents), "r");
+      await expect(readFileHandleBounded(handle, maxBytes)).resolves.toEqual(Buffer.from(contents));
     }
+  });
 
-    const contentPath = await tempFile("content");
-    const content = await fs.open(contentPath, "r");
-    try {
-      await expect(readFileHandleBounded(content, Number.POSITIVE_INFINITY)).resolves.toEqual(
-        Buffer.from("content"),
-      );
-    } finally {
-      await content.close();
-    }
+  it("preserves an async descriptor read error and leaves the descriptor open", async () => {
+    await using handle = await fs.open(await tempFile("input"), "r");
+    const failure = Object.assign(new Error("read failed"), { code: "EIO" });
+    vi.spyOn(fsSync, "read").mockImplementationOnce(((fd, buffer, _offset, _length, _position, callback) => {
+      expect(fd).toBe(handle.fd);
+      callback(failure, 0, buffer);
+    }) as typeof fsSync.read);
+    await expect(readFileDescriptorBounded(handle.fd, 5)).rejects.toBe(failure);
+    expect(fsSync.fstatSync(handle.fd).isFile()).toBe(true);
   });
 
   it.each([-1, 1.5, Number.NaN, Number.NEGATIVE_INFINITY])(
@@ -261,7 +222,12 @@ describe("bounded descriptor reads", () => {
       const filePath = await tempFile("x");
       const fd = fsSync.openSync(filePath, "r");
       try {
+        const stat = vi.spyOn(fsSync, "fstat");
+        const read = vi.spyOn(fsSync, "read");
         expect(() => readFileDescriptorBoundedSync(fd, maxBytes)).toThrow(RangeError);
+        await expect(readFileDescriptorBounded(fd, maxBytes)).rejects.toBeInstanceOf(RangeError);
+        expect(stat).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
       } finally {
         fsSync.closeSync(fd);
       }
