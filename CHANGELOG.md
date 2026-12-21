@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use an 8-vCPU Blacksmith Testbox and the AWS small Crabbox class with automatic root disk sizing for Linux validation.
+
 - Allow standalone ESM bundles loaded from data URLs to use guarded JavaScript reads and native status diagnostics when the native addon is unavailable. Thanks @daniel-lxs.
 
 - Preserve the original move failure and its staged cleanup retry when a cleanup error cannot be classified.

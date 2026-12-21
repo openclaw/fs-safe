@@ -4,4 +4,4 @@ self-hosted-runner:
     - crabbox
     - openclaw
     - fs-safe
-    - blacksmith-16vcpu-ubuntu-2404
+    - blacksmith-8vcpu-ubuntu-2404
