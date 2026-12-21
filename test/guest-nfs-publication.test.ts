@@ -94,13 +94,18 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
       `        raw = struct.pack('@L', ${magicHex})`,
       "        ctypes.memmove(buf, raw, len(raw))",
       "        return 0",
+      "class UnsupportedRenameAt2:",
+      "    def __call__(self, *args):",
+      "        ctypes.set_errno(errno.EINVAL)",
+      "        return -1",
       "class FakeLibc:",
       "    fstatfs = FakeFstatfs()",
+      "    renameat2 = UnsupportedRenameAt2()",
       "ctypes.CDLL = lambda *args, **kwargs: FakeLibc()",
       ...(forbidLink
         ? [
             "def _forbid_link(*args, **kwargs):",
-            "    raise OSError(errno.ESTALE, 'os.link must not run on direct exclusive create')",
+            "    raise OSError(errno.ESTALE, 'os.link must not run on NFS/9p exclusive copy fallback')",
             "os.link = _forbid_link",
           ]
         : []),
@@ -113,7 +118,7 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
     ["SMB2 (0xFE534D42)", "0xFE534D42"],
     ["FUSE (0x65735546)", "0x65735546"],
   ])(
-    "uses direct O_CREAT|O_EXCL|O_NOFOLLOW without os.link on %s mounts",
+    "stages privately then publishes via O_CREAT|O_EXCL|O_NOFOLLOW copy without os.link on %s mounts",
     async (_label, magicHex) => {
       const root = await tempRoot("fs-safe-guest-direct-fs-");
       const setup = fakeLinuxFsMagicSetup(magicHex, true);
@@ -139,7 +144,72 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
     },
   );
 
-  it("refuses collisions and symlinks fail-closed on direct NFS/9p exclusive create", async () => {
+  it("keeps the destination absent while stdin is still streaming on NFS/9p mounts", async () => {
+    const root = await tempRoot("fs-safe-guest-staged-visibility-");
+    const setup = [
+      fakeLinuxFsMagicSetup("0x01021997", true),
+      "orig_stdin = sys.stdin",
+      "class PausingStdinBuffer:",
+      "    def __init__(self):",
+      "        self.calls = 0",
+      "    def read(self, _n=-1):",
+      "        self.calls += 1",
+      "        if self.calls == 1:",
+      "            return b'first-half-'",
+      "        if self.calls == 2:",
+      "            if os.path.exists(os.path.join(sys.argv[2], sys.argv[4])):",
+      "                raise AssertionError('destination became visible before stdin completed')",
+      "            return b'second-half'",
+      "        return b''",
+      "class FakeStdin:",
+      "    buffer = PausingStdinBuffer()",
+      "sys.stdin = FakeStdin()",
+    ].join("\n");
+
+    const result = runGuest(["create", root, "", "photo.png", "0"], "", setup);
+    expect(result.status, result.stderr.toString()).toBe(0);
+    expect(await fs.readFile(path.join(root, "photo.png"), "utf8")).toBe("first-half-second-half");
+    expect(await fs.readdir(root)).toEqual(["photo.png"]);
+  });
+
+  it("rejects post-write destination hardlinking and replacement on NFS/9p exclusive copy", async () => {
+    for (const fault of ["extra-link", "replaced"] as const) {
+      const root = await tempRoot(`fs-safe-guest-copy-${fault}-`);
+      const setup = [
+        fakeLinuxFsMagicSetup("0x6969", false),
+        "import stat",
+        "original_fsync = os.fsync",
+        "real_link = os.link",
+        "injected = False",
+        "def tamper_on_target_fsync(fd):",
+        "    global injected",
+        "    res = original_fsync(fd)",
+        "    dst_path = os.path.join(sys.argv[2], sys.argv[4])",
+        "    if not injected and stat.S_ISREG(os.fstat(fd).st_mode) and os.path.exists(dst_path):",
+        "        injected = True",
+        ...(fault === "extra-link"
+          ? ["        real_link(dst_path, os.path.join(sys.argv[2], 'sneaky-link'))"]
+          : [
+              "        os.rename(dst_path, os.path.join(sys.argv[2], 'saved-original'))",
+              "        with open(dst_path, 'wb') as f: f.write(b'swapped')",
+            ]),
+        "    return res",
+        "os.fsync = tamper_on_target_fsync",
+      ].join("\n");
+
+      const result = runGuest(["create", root, "", "target.bin", "0"], "good-payload", setup);
+      expect(result.status).toBe(1);
+      expect(result.stderr.toString()).toContain(
+        fault === "extra-link" ? "link count changed" : "identity changed",
+      );
+      if (fault === "replaced") {
+        // Must not unlink a peer's replacement file during rollback.
+        expect(await fs.readFile(path.join(root, "target.bin"), "utf8")).toBe("swapped");
+      }
+    }
+  });
+
+  it("refuses collisions and symlinks fail-closed on NFS/9p exclusive copy", async () => {
     const root = await tempRoot("fs-safe-guest-direct-collision-");
     const outside = await tempRoot("fs-safe-guest-direct-outside-");
     const setup = fakeLinuxFsMagicSetup("0x01021997", true);
@@ -164,23 +234,58 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
     await expect(fs.lstat(danglingTarget)).rejects.toThrow();
   });
 
-  it("cleans up a partially written direct-create target on fsync failure", async () => {
+  it("cleans up a partially written copy target and staging dir on fsync failure", async () => {
     const root = await tempRoot("fs-safe-guest-direct-rollback-");
     const setup = [
       fakeLinuxFsMagicSetup("0x6969", true),
       "import stat",
       "original_fsync = os.fsync",
-      "def fail_file_fsync(fd):",
-      "    if stat.S_ISREG(os.fstat(fd).st_mode):",
-      "        raise OSError(errno.ENOSPC, 'injected direct write failure')",
+      "def fail_target_fsync(fd):",
+      "    dst_path = os.path.join(sys.argv[2], sys.argv[4])",
+      "    if stat.S_ISREG(os.fstat(fd).st_mode) and os.path.exists(dst_path):",
+      "        raise OSError(errno.ENOSPC, 'injected copy fsync failure')",
       "    return original_fsync(fd)",
-      "os.fsync = fail_file_fsync",
+      "os.fsync = fail_target_fsync",
     ].join("\n");
 
     const result = runGuest(["create", root, "", "partial.bin", "0"], "partial payload", setup);
     expect(result.status).toBe(1);
-    expect(result.stderr.toString()).toContain("injected direct write failure");
+    expect(result.stderr.toString()).toContain("injected copy fsync failure");
     expect(await fs.readdir(root)).toEqual([]);
+  });
+
+  it("prefers atomic renameat2(RENAME_NOREPLACE) on NFS/FUSE mounts that support it", async () => {
+    const root = await tempRoot("fs-safe-guest-nfs-renameat2-");
+    const setup = [
+      "import ctypes, struct",
+      "sys.platform = 'linux'",
+      "renameat2_called = False",
+      "class FakeFstatfs:",
+      "    def __call__(self, _fd, buf):",
+      "        raw = struct.pack('@L', 0x6969)",
+      "        ctypes.memmove(buf, raw, len(raw))",
+      "        return 0",
+      "class WorkingRenameAt2:",
+      "    def __call__(self, src_dir_fd, src_name, dst_dir_fd, dst_name, flags):",
+      "        global renameat2_called",
+      "        renameat2_called = True",
+      "        os.rename(os.fsdecode(src_name), os.fsdecode(dst_name), src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)",
+      "        return 0",
+      "class FakeLibc:",
+      "    fstatfs = FakeFstatfs()",
+      "    renameat2 = WorkingRenameAt2()",
+      "ctypes.CDLL = lambda *args, **kwargs: FakeLibc()",
+      "def _forbid_copy(*args, **kwargs):",
+      "    raise AssertionError('copy fallback must not run when renameat2 succeeds')",
+      "_publish_staged_exclusive_copy = _forbid_copy",
+      "atexit_check = __import__('atexit')",
+      "atexit_check.register(lambda: sys.stderr.write('RENAMEAT2=' + str(renameat2_called) + '\\n'))",
+    ].join("\n");
+
+    const result = runGuest(["create", root, "", "atomic.txt", "0"], "atomic payload", setup);
+    expect(result.status, result.stderr.toString()).toBe(0);
+    expect(result.stderr.toString()).toContain("RENAMEAT2=True");
+    expect(await fs.readFile(path.join(root, "atomic.txt"), "utf8")).toBe("atomic payload");
   });
 
   it("keeps local filesystems (ext4 0xEF53) on the staged rename_no_replace path", async () => {
