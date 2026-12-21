@@ -48,91 +48,66 @@ describe("synchronous Root-backed removal authority", () => {
     }
   });
 
-  itPosix("refreshes file deny policy after the final mutation callback", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-file-deny-swap-");
-    const locks = path.join(directory, "locks");
-    const safe = path.join(directory, "safe");
-    const alias = path.join(directory, "policy-alias");
-    fs.mkdirSync(locks);
-    fs.mkdirSync(safe);
-    fs.symlinkSync("safe", alias, "dir");
-    const lockPath = path.join(locks, "state.lock");
-    let armed = false;
-    let swapped = false;
-    const lockRoot = await root(directory, {
-      denyMutations: { paths: [path.join(alias, "state.lock")] },
-      assertBeforeMutation: () => {
-        if (!armed || swapped) return;
-        fs.unlinkSync(alias);
-        fs.symlinkSync("locks", alias, "dir");
-        swapped = true;
-      },
-    });
-    const lock = acquireFileLockSync(path.join(directory, "state.json"), {
-      lockPath,
-      lockRoot,
-      payload: () => ({ owner: "test" }),
-    });
-    armed = true;
-    try {
-      expect(() => lock.release()).toThrow(expect.objectContaining({ code: "denied-path" }));
-      expect(swapped).toBe(true);
-      expect(fs.existsSync(lockPath)).toBe(true);
-    } finally {
-      armed = false;
-      if (swapped) fs.unlinkSync(alias);
-      lock.release();
-    }
-    expect(fs.existsSync(lockPath)).toBe(false);
-  });
-
-  itPosix("refreshes reclaim-directory deny policy after its mutation callback", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-directory-deny-swap-");
-    const locks = path.join(directory, "locks");
-    const safe = path.join(directory, "safe");
-    const alias = path.join(directory, "policy-alias");
-    fs.mkdirSync(locks);
-    fs.mkdirSync(safe);
-    fs.symlinkSync("safe", alias, "dir");
-    const lockPath = path.join(locks, "state.lock");
-    const guardPath = `${lockPath}.reclaim`;
-    fs.writeFileSync(lockPath, "{}");
-    let armed = false;
-    let swapped = false;
-    const lockRoot = await root(directory, {
-      denyMutations: {
-        paths: [path.join(alias, "state.lock.reclaim", "protected-child")],
-      },
-      assertBeforeMutation: () => {
-        if (!armed || swapped) return;
-        fs.unlinkSync(alias);
-        fs.symlinkSync("locks", alias, "dir");
-        swapped = true;
-      },
-    });
-    try {
-      expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
-        ...immediate,
-        lockPath,
-        lockRoot,
-        payload: () => ({ owner: "test" }),
-        shouldReclaim: () => true,
-        staleRecovery: "remove-if-unchanged",
-        shouldRemoveStaleLock: () => {
-          armed = true;
-          return false;
+  itPosix.each(["file", "reclaim directory"] as const)(
+    "refreshes %s deny policy after the mutation callback", async (kind) => {
+      const directory = await tempRoot("fs-safe-sync-root-removal-deny-");
+      const locks = path.join(directory, "locks");
+      const alias = path.join(directory, "policy-alias");
+      fs.mkdirSync(locks);
+      fs.mkdirSync(path.join(directory, "safe"));
+      fs.symlinkSync("safe", alias, "dir");
+      const target = path.join(directory, "state.json");
+      const lockPath = path.join(locks, "state.lock");
+      const guardPath = `${lockPath}.reclaim`;
+      const denied = kind === "file"
+        ? path.join(alias, "state.lock")
+        : path.join(alias, "state.lock.reclaim", "protected-child");
+      if (kind === "reclaim directory") fs.writeFileSync(lockPath, "{}");
+      let armed = false;
+      let swapped = false;
+      const lockRoot = await root(directory, {
+        denyMutations: { paths: [denied] },
+        assertBeforeMutation: () => {
+          if (!armed || swapped) return;
+          fs.unlinkSync(alias);
+          fs.symlinkSync("locks", alias, "dir");
+          swapped = true;
         },
-      })).toThrow(expect.objectContaining({ code: "denied-path" }));
-      expect(swapped).toBe(true);
-      expect(fs.statSync(guardPath).isDirectory()).toBe(true);
-      expect(fs.readFileSync(lockPath, "utf8")).toBe("{}");
-    } finally {
-      armed = false;
-      if (swapped) fs.unlinkSync(alias);
-      if (fs.existsSync(guardPath)) fs.rmdirSync(guardPath);
-      if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
-    }
-  });
+      });
+      const options = { lockPath, lockRoot, payload: () => ({ owner: "test" }) };
+      const lock = kind === "file" ? acquireFileLockSync(target, options) : undefined;
+      const deniedPath = expect.objectContaining({ code: "denied-path" });
+      try {
+        if (lock) {
+          armed = true;
+          expect(() => lock.release()).toThrow(deniedPath);
+          expect(fs.existsSync(lockPath)).toBe(true);
+        } else {
+          expect(() => acquireFileLockSync(target, {
+            ...immediate, ...options,
+            shouldReclaim: () => true,
+            staleRecovery: "remove-if-unchanged",
+            shouldRemoveStaleLock: () => {
+              armed = true;
+              return false;
+            },
+          })).toThrow(deniedPath);
+          expect(fs.statSync(guardPath).isDirectory()).toBe(true);
+          expect(fs.readFileSync(lockPath, "utf8")).toBe("{}");
+        }
+        expect(swapped).toBe(true);
+      } finally {
+        armed = false;
+        if (swapped) fs.unlinkSync(alias);
+        if (lock) lock.release();
+        else {
+          if (fs.existsSync(guardPath)) fs.rmdirSync(guardPath);
+          if (fs.existsSync(lockPath)) fs.unlinkSync(lockPath);
+        }
+      }
+      if (lock) expect(fs.existsSync(lockPath)).toBe(false);
+    },
+  );
 
   it("keeps a stale lock when only its owned reclaim guard is replaced", async () => {
     const directory = await tempRoot("fs-safe-sync-root-guard-only-swap-");
