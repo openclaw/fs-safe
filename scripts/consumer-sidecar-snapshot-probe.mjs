@@ -51,7 +51,7 @@ function assertInsideConsumer(file) {
   );
 }
 
-async function createRowDirectories(label) {
+async function createRow(label) {
   const directory = path.join(sandbox, label);
   const before = path.join(directory, "before");
   const after = path.join(directory, "after");
@@ -63,9 +63,18 @@ async function createRowDirectories(label) {
     fs.writeFile(path.join(after, "sentinel"), "after-root-unchanged"),
     fs.writeFile(path.join(after, "locks", "sentinel"), "after-locks-unchanged"),
   ]);
+  const canonicalBefore = fsSync.realpathSync.native(before);
+  const targetPath = "state.json";
   return {
-    before: fsSync.realpathSync.native(before),
+    label, targetPath,
+    before: canonicalBefore,
     after: fsSync.realpathSync.native(after),
+    expectedTargetPath: path.join(canonicalBefore, targetPath),
+    options: {
+      staleMs: 30_000,
+      retry: { retries: 0 },
+      payload: () => ({ owner: label }),
+    },
   };
 }
 
@@ -87,7 +96,8 @@ async function runRow(row) {
   let primary;
   try {
     await assertAfterTreeUnchanged(row.after);
-    const options = row.options();
+    const { options } = row;
+    const { lockPath } = options;
     process.chdir(row.before);
     pending = manager.acquire(row.targetPath, options);
     process.chdir(row.after);
@@ -95,22 +105,22 @@ async function runRow(row) {
 
     handle = await pending;
     assert.equal(handle.normalizedTargetPath, row.expectedTargetPath);
-    assert.equal(handle.lockPath, row.expectedReturnedLockPath);
+    assert.equal(handle.lockPath, row.expectedFilePath);
     assert.equal(await handle.verifyStillHeld(), true);
     assert.equal((await fs.stat(row.expectedFilePath)).isFile(), true);
     assert.equal(manager.heldEntries().length, 1);
     await assertAfterTreeUnchanged(row.after);
-    await row.assertDuring?.();
+    await row.assertRoot?.();
 
     await handle.release();
     await assert.rejects(fs.stat(row.expectedFilePath), { code: "ENOENT" });
     assert.deepEqual(manager.heldEntries(), []);
     await assertAfterTreeUnchanged(row.after);
-    await row.assertAfter?.();
+    await row.assertRoot?.();
     rows.push({
       label: row.label,
       targetPath: row.targetPath,
-      lockPath: row.lockPath,
+      lockPath,
       normalizedTargetPath: handle.normalizedTargetPath,
       returnedLockPath: handle.lockPath,
       expectedFilePath: row.expectedFilePath,
@@ -144,61 +154,29 @@ async function runRow(row) {
   throwCombined(primary, cleanup, `sidecar consumer row ${row.label} and cleanup both failed`);
 }
 
-async function commonRow(label, configure) {
-  const directories = await createRowDirectories(label);
-  const targetPath = "state.json";
-  const expectedTargetPath = path.join(directories.before, targetPath);
-  return configure({ ...directories, label, targetPath, expectedTargetPath });
-}
-
 let failure;
 try {
-  await runRow(await commonRow("relative-default", (row) => ({
-    ...row,
-    expectedReturnedLockPath: `${row.expectedTargetPath}.lock`,
-    expectedFilePath: `${row.expectedTargetPath}.lock`,
-    options: () => ({
-      staleMs: 30_000,
-      retry: { retries: 0 },
-      payload: () => ({ owner: row.label }),
-    }),
-  })));
+  const implicit = await createRow("relative-default");
+  await runRow({ ...implicit, expectedFilePath: `${implicit.expectedTargetPath}.lock` });
 
-  await runRow(await commonRow("relative-explicit", (row) => {
-    const lockPath = path.join("locks", "state.lock");
-    const expectedLockPath = path.join(row.before, lockPath);
-    return {
-      ...row,
-      lockPath,
-      expectedReturnedLockPath: expectedLockPath,
-      expectedFilePath: expectedLockPath,
-      options: () => ({
-        lockPath,
-        staleMs: 30_000,
-        retry: { retries: 0 },
-        payload: () => ({ owner: row.label }),
-      }),
-    };
-  }));
+  const relative = await createRow("relative-explicit");
+  const relativeLock = path.join("locks", "state.lock");
+  await runRow({
+    ...relative,
+    options: { ...relative.options, lockPath: relativeLock },
+    expectedFilePath: path.join(relative.before, relativeLock),
+  });
 
-  await runRow(await commonRow("absolute-spelling", (row) => {
-    const lockPath = `${path.join(row.before, "locks")}${path.sep}${path.sep}state.lock`;
-    return {
-      ...row,
-      lockPath,
-      expectedReturnedLockPath: lockPath,
-      expectedFilePath: lockPath,
-      options: () => ({
-        lockPath,
-        staleMs: 30_000,
-        retry: { retries: 0 },
-        payload: () => ({ owner: row.label }),
-      }),
-    };
-  }));
+  const absolute = await createRow("absolute-spelling");
+  const absoluteLock = `${path.join(absolute.before, "locks")}${path.sep}${path.sep}state.lock`;
+  await runRow({
+    ...absolute,
+    options: { ...absolute.options, lockPath: absoluteLock },
+    expectedFilePath: absoluteLock,
+  });
 
   {
-    const row = await commonRow("root-capability", (value) => value);
+    const row = await createRow("root-capability");
     const firstDirectory = path.join(sandbox, row.label, "first-root");
     const secondDirectory = path.join(sandbox, row.label, "second-root");
     await Promise.all([
@@ -212,28 +190,20 @@ try {
     let lockRootReads = 0;
     await runRow({
       ...row,
-      lockPath,
-      expectedReturnedLockPath: lockPath,
       expectedFilePath: lockPath,
-      options: () => ({
+      options: {
+        ...row.options,
         lockPath,
-        staleMs: 30_000,
-        retry: { retries: 0 },
-        payload: () => ({ owner: row.label }),
         get lockRoot() {
           lockRootReads += 1;
           return selectedRoot;
         },
-      }),
+      },
       afterStart: () => {
         assert.equal(lockRootReads, 1);
         selectedRoot = secondRoot;
       },
-      assertDuring: async () => {
-        assert.equal(lockRootReads, 1);
-        assert.deepEqual(await fs.readdir(secondRoot.rootReal), []);
-      },
-      assertAfter: async () => {
+      assertRoot: async () => {
         assert.equal(lockRootReads, 1);
         assert.deepEqual(await fs.readdir(secondRoot.rootReal), []);
       },
@@ -241,51 +211,20 @@ try {
   }
 
   if (process.platform === "win32") {
-    await runRow(await commonRow("current-drive-rooted", (row) => {
-      const absoluteLockPath = path.join(row.before, "locks", "rooted.lock");
+    for (const [label, file] of [["current-drive-rooted", "rooted.lock"], ["drive-relative", "drive-relative.lock"]]) {
+      const row = await createRow(label);
+      const absoluteLockPath = path.join(row.before, "locks", file);
       const driveRoot = path.parse(absoluteLockPath).root;
       assert.match(driveRoot, /^[A-Za-z]:[\\/]$/u);
-      const lockPath = absoluteLockPath.slice(driveRoot.length - 1);
+      const lockPath = label === "current-drive-rooted"
+        ? absoluteLockPath.slice(driveRoot.length - 1)
+        : `${driveRoot.slice(0, 2)}locks${path.sep}${file}`;
       process.chdir(row.before);
-      const expectedLockPath = path.resolve(lockPath);
+      const expectedFilePath = path.resolve(lockPath);
       process.chdir(originalCwd);
-      assert.equal(expectedLockPath, absoluteLockPath);
-      return {
-        ...row,
-        lockPath,
-        expectedReturnedLockPath: expectedLockPath,
-        expectedFilePath: expectedLockPath,
-        options: () => ({
-          lockPath,
-          staleMs: 30_000,
-          retry: { retries: 0 },
-          payload: () => ({ owner: row.label }),
-        }),
-      };
-    }));
-
-    await runRow(await commonRow("drive-relative", (row) => {
-      const absoluteLockPath = path.join(row.before, "locks", "drive-relative.lock");
-      const driveRoot = path.parse(absoluteLockPath).root;
-      assert.match(driveRoot, /^[A-Za-z]:[\\/]$/u);
-      const lockPath = `${driveRoot.slice(0, 2)}locks${path.sep}drive-relative.lock`;
-      process.chdir(row.before);
-      const expectedLockPath = path.resolve(lockPath);
-      process.chdir(originalCwd);
-      assert.equal(expectedLockPath, absoluteLockPath);
-      return {
-        ...row,
-        lockPath,
-        expectedReturnedLockPath: expectedLockPath,
-        expectedFilePath: expectedLockPath,
-        options: () => ({
-          lockPath,
-          staleMs: 30_000,
-          retry: { retries: 0 },
-          payload: () => ({ owner: row.label }),
-        }),
-      };
-    }));
+      assert.equal(expectedFilePath, absoluteLockPath);
+      await runRow({ ...row, options: { ...row.options, lockPath }, expectedFilePath });
+    }
   }
 
   assert.equal(rows.length, process.platform === "win32" ? 6 : 4);
@@ -304,18 +243,12 @@ try {
     assert.equal(digest, expected.sidecarModuleHashes[name]);
     compiledModules[path.relative(consumer, file)] = digest;
   }
-  assert.equal(
-    fsSync.realpathSync.native(require.resolve("@openclaw/fs-safe/file-lock")),
-    fsSync.realpathSync.native(path.join(packageDirectory, "dist", "file-lock.js")),
-  );
-  assert.equal(
-    fsSync.realpathSync.native(require.resolve("@openclaw/fs-safe/root")),
-    fsSync.realpathSync.native(path.join(packageDirectory, "dist", "root.js")),
-  );
-  assert.equal(
-    fsSync.realpathSync.native(require.resolve("@openclaw/fs-safe/config")),
-    fsSync.realpathSync.native(path.join(packageDirectory, "dist", "config.js")),
-  );
+  for (const name of ["file-lock", "root", "config"]) {
+    assert.equal(
+      fsSync.realpathSync.native(require.resolve(`@openclaw/fs-safe/${name}`)),
+      fsSync.realpathSync.native(path.join(packageDirectory, "dist", `${name}.js`)),
+    );
+  }
 
   const probeHash = hash(new URL(import.meta.url));
   const metadataHelperHash = hash(new URL("./consumer-proof-metadata.mjs", import.meta.url));
