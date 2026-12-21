@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectFsSafeErrorSync } from "./helpers/security.js";
 import { loadTestNative } from "./helpers/native-probe.js";
+import { useTempDirs } from "./helpers/vitest.js";
 import {
   __resetFsSafeNativeConfigForTest,
   configureFsSafeNative,
@@ -14,8 +18,11 @@ import {
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
   getNativeBinding,
+  getNativeFallbackDiagnostic,
   type NativeBinding,
 } from "../src/native.js";
+
+const { tempRoot } = useTempDirs();
 
 const envKeys = [
   "FS_SAFE_NATIVE_MODE",
@@ -182,4 +189,80 @@ describe("platform native loader", () => {
     expect(loader).toContain("@openclaw/fs-safe-");
     expect(loader).not.toContain("dist/native");
   });
+});
+
+describe("bundled native loader", () => {
+  it("preserves ordinary file-module package metadata", () => {
+    const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const diagnostic = getNativeFallbackDiagnostic();
+    const host = `@openclaw/fs-safe-${process.platform}-${process.arch}`;
+    const packages = Object.keys(manifest.optionalDependencies).filter((name) =>
+      name === host || name.startsWith(host + "-"),
+    );
+    expect(diagnostic.reason).toBe("not-probed");
+    expect(packages.length ? packages : [undefined]).toContain(diagnostic.packageName);
+    expect(diagnostic.packageVersion).toBe(manifest.optionalDependencies[diagnostic.packageName ?? ""]);
+  });
+
+  it("copies a guarded file from a standalone data URL without loading the native addon", async () => {
+    const directory = await tempRoot("fs-safe-data-url-");
+    const entry = path.join(directory, "entry.mjs");
+    const sourcePath = (name: string) => JSON.stringify(
+      fileURLToPath(new URL("../src/" + name + ".ts", import.meta.url)).replaceAll("\\", "/"),
+    );
+    await writeFile(entry, [
+      "export { copyRootFileSync } from " + sourcePath("copy-root-file-sync"),
+      "export { configureFsSafeNative } from " + sourcePath("native-config"),
+      "export { readFsSafeNativeStatus } from " + sourcePath("native-status"),
+    ].join(";\n"));
+    const { build } = await import("vite");
+    const built = await build({
+      configFile: false,
+      logLevel: "silent",
+      build: {
+        ssr: true,
+        write: false,
+        target: "node22",
+        rolldownOptions: { input: entry, external: /^node:/, output: { format: "es", codeSplitting: false } },
+      },
+    });
+    const result = Array.isArray(built) ? built[0] : built;
+    if (!result || !("output" in result)) throw new Error("expected an in-memory bundle");
+    const [chunk] = result.output;
+    if (result.output.length !== 1 || chunk?.type !== "chunk") throw new Error("expected one bundled chunk");
+    expect(chunk.imports.every((name) => name.startsWith("node:"))).toBe(true);
+
+    const script = `
+      import assert from 'node:assert/strict';
+      import fs from 'node:fs';
+      import path from 'node:path';
+      try {
+        const api = await import('data:text/javascript;base64,' + fs.readFileSync(0).toString('base64'));
+        api.configureFsSafeNative({ mode: 'auto' });
+        const rootPath = fs.realpathSync('.');
+        const source = { rootPath, absolutePath: path.join(rootPath, 'file.txt') };
+        const copy = (name) => api.copyRootFileSync({ source, destination: { rootPath, absolutePath: path.join(rootPath, name) } });
+        fs.writeFileSync(source.absolutePath, 'contents');
+        copy('copied.txt').close();
+        assert.equal(fs.readFileSync('copied.txt', 'utf8'), 'contents');
+        const expectedPackage = process.argv[1] || undefined;
+        const status = api.readFsSafeNativeStatus();
+        assert.equal(status.packageName, expectedPackage);
+        assert.equal(status.reason, expectedPackage ? 'load-failed' : 'unsupported-target');
+        assert.equal(status.packageVersion, undefined);
+        api.configureFsSafeNative({ mode: 'require' });
+        assert.throws(() => copy('required.txt'), { code: 'helper-unavailable' });
+        assert.equal(fs.existsSync('required.txt'), false);
+      } catch (error) {
+        console.error(error.code, error.message.slice(0, 240));
+        process.exitCode = 1;
+      }
+    `;
+    const expectedPackage = getNativeFallbackDiagnostic().packageName ?? "";
+    const child = spawnSync(process.execPath, ["--input-type=module", "--eval", script, "--", expectedPackage], {
+      cwd: directory, input: chunk.code, encoding: "utf8", timeout: 20_000,
+    });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr.trim()).toBe(0);
+  }, 30_000);
 });
