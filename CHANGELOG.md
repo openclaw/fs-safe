@@ -4,6 +4,8 @@
 
 - Allow standalone ESM bundles loaded from data URLs to use guarded JavaScript reads and native status diagnostics when the native addon is unavailable. Thanks @daniel-lxs.
 
+- Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
+
 - Preserve the original move failure and its staged cleanup retry when a cleanup error cannot be classified.
 
 - Clean up compatible temporary file directories when evaluating the initial filename fails.
