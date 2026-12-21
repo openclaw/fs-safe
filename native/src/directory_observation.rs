@@ -186,16 +186,16 @@ mod platform {
             && FileType::from_raw_mode(retained.st_mode).is_dir()
             && retained.st_nlink != 0
             && named.st_dev as u64 == dev && named.st_ino as u64 == ino
-            && retained.st_dev as u64 == dev && retained.st_ino as u64 == ino;
-        if !matches || canonical_path(fd, retained.st_nlink as u64)? != path { return Ok(false); }
+            && retained.st_dev as u64 == dev && retained.st_ino as u64 == ino
+            && canonical_path(fd, retained.st_nlink as u64)? == path;
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if path.ends_with(" (deleted)") {
+        if matches && path.ends_with(" (deleted)") {
             let after = rustix::fs::fstat(borrowed(fd))
                 .map_err(|error| os_error(error, "confirm staged directory link count"))?;
             if after.st_nlink == 0 || !FileType::from_raw_mode(after.st_mode).is_dir()
                 || after.st_dev as u64 != dev || after.st_ino as u64 != ino { return Ok(false); }
         }
-        Ok(true)
+        Ok(matches)
     }
 
     pub(super) fn observe_directory(path: &str) -> NativeResult<ExactDirectoryObservation> {
