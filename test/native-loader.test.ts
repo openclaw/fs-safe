@@ -236,9 +236,12 @@ describe("bundled native loader", () => {
       import assert from 'node:assert/strict';
       import fs from 'node:fs';
       import path from 'node:path';
+      import { pathToFileURL } from 'node:url';
       try {
-        const api = await import('data:text/javascript;base64,' + fs.readFileSync(0).toString('base64'));
+        const code = fs.readFileSync(0);
+        const api = await import('data:text/javascript;base64,' + code.toString('base64'));
         api.configureFsSafeNative({ mode: 'auto' });
+        assert.equal(api.readFsSafeNativeStatus().reason, 'not-probed');
         const rootPath = fs.realpathSync('.');
         const source = { rootPath, absolutePath: path.join(rootPath, 'file.txt') };
         const copy = (name) => api.copyRootFileSync({ source, destination: { rootPath, absolutePath: path.join(rootPath, name) } });
@@ -247,12 +250,24 @@ describe("bundled native loader", () => {
         assert.equal(fs.readFileSync('copied.txt', 'utf8'), 'contents');
         const expectedPackage = process.argv[1] || undefined;
         const status = api.readFsSafeNativeStatus();
+        assert.equal(status.loaded, false);
         assert.equal(status.packageName, expectedPackage);
         assert.equal(status.reason, expectedPackage ? 'load-failed' : 'unsupported-target');
         assert.equal(status.packageVersion, undefined);
         api.configureFsSafeNative({ mode: 'require' });
         assert.throws(() => copy('required.txt'), { code: 'helper-unavailable' });
         assert.equal(fs.existsSync('required.txt'), false);
+        assert.equal(api.readFsSafeNativeStatus({ probe: true }).reason, status.reason);
+
+        fs.mkdirSync('dist');
+        fs.writeFileSync('dist/app.mjs', code);
+        const app = await import(pathToFileURL(path.resolve('dist/app.mjs')).href);
+        app.configureFsSafeNative({ mode: 'off' });
+        assert.equal(app.readFsSafeNativeStatus().reason, 'disabled');
+        fs.writeFileSync('package.json', JSON.stringify({
+          name: 'host-app', optionalDependencies: { [expectedPackage]: '1.2.3' },
+        }));
+        assert.equal(app.readFsSafeNativeStatus().packageVersion, undefined);
       } catch (error) {
         console.error(error.code, error.message.slice(0, 240));
         process.exitCode = 1;

@@ -88,7 +88,7 @@ type FsSafeNativeStatus = {
 | `loaded` | `true` exactly when `reason` is `loaded`. This confirms the loader's core capability check, not every operation's capabilities or kernel-atomic behavior. |
 | `target` | Runtime platform/architecture/libc, such as `win32-x64-msvc` or `linux-x64-gnu`; also supplied for unsupported targets. |
 | `packageName` | Expected native platform package; absent for unsupported targets. |
-| `packageVersion` | Exact pinned version from fs-safe's manifest, when a platform package exists. |
+| `packageVersion` | Exact pinned version when the platform package and fs-safe's manifest are available. |
 | `loadErrorCode` | Present only for `load-failed`: an allowlisted loader code, or `UNKNOWN`. |
 | `guidance` | Cause-specific next steps, shared with fallback warnings; absent for `not-probed` and `loaded`. |
 
@@ -102,6 +102,11 @@ mutations. Failed loads are reported even in `require` mode, without throwing.
 inside an installed package is `load-failed`. `capability-missing` means the
 loader's core required capability is absent. Individual operations can still
 lack capabilities when this API reports `loaded`.
+
+Standalone ESM bundles loaded from data URLs have no package directory. On a
+supported target a probe reports `load-failed` with the expected package name
+and no version. In `auto` mode, reads can use the guarded JavaScript fallback.
+In `require` mode, operations that need the addon fail with `helper-unavailable`.
 
 For a doctor or startup health check:
 
