@@ -9,7 +9,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 const script = fileURLToPath(import.meta.url);
 const repository = path.resolve(path.dirname(script), "..");
-const expectedOfficialVersion = "7.0.2";
+const expectedOfficialVersion = "7.1.2";
 const digest = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const portable = (value) => value.replaceAll(path.sep, "/");

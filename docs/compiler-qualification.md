@@ -84,7 +84,7 @@ node scripts/compiler-qualification.mjs \
 ```
 
 The output directory must be new and its parent must exist. The harness resolves
-the locked official `typescript@7.0.2` and its matching platform package, then
+the locked official `typescript@7.1.2` and its matching platform package, then
 uses both native executables directly. It sets `TSC_TS_LIB_DIR` to the official
 platform package's libraries and verifies the actual resolved input bytes.
 The official package remains installed for the existing API checker.
@@ -322,10 +322,11 @@ Keep compiler adoption separate from these qualification tools.
 
 ## Platform and clean-output campaign
 
-`compiler-qualification.yml` runs the published tsc-ts 0.0.2 native package on
-Linux, macOS, and Windows with Node 24.22.1. It records npm lockfile integrity,
+`compiler-qualification.yml` compares the published tsc-ts 0.2.0 native package
+with TypeScript 7.1.2 on Linux, macOS, and Windows with Node 24.24.0.
+It records npm lockfile integrity,
 native executable hashes, the exact checkout commit, and toolchain versions.
-Windows uses the existing x64 CI runner; upstream 0.0.2 has no Windows ARM64
+Windows uses the existing x64 CI runner. Upstream 0.2.0 has no Windows ARM64
 package. The npm launcher gets a separate smoke check using its default libraries.
 Parity and package consumers continue to use the official TypeScript libraries.
 

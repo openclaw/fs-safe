@@ -9,6 +9,8 @@ let directory: string;
 let addon: string;
 beforeEach(async () => {
   directory = await tempRoot("fs-safe-darwin-signing-");
+  // The extensionless mock commands use require even when TMPDIR is inside an ESM checkout.
+  await fs.writeFile(path.join(directory, "package.json"), '{"type":"commonjs"}');
   addon = path.join(directory, "addon.node");
   await fs.writeFile(addon, "synthetic addon");
   const mock = `#!${process.execPath}

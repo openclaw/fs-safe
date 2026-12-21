@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isImportDeclaration } from "typescript/unstable/ast";
+import { isImportDeclaration } from "typescript/ast";
 import {
   API,
   SymbolFlags,
   isStringLiteralType,
   isUnionType,
-} from "typescript/unstable/sync";
+} from "typescript/sync";
 
 const MANIFEST_PATH = "test/public-api.json";
 
@@ -83,7 +83,7 @@ function inspectDeclarationExports(workdir, subpaths, specifiers) {
       .join("\n"),
   );
   const api = new API({ cwd: workdir });
-  const snapshot = api.updateSnapshot({ openFiles: [probePath] });
+  const snapshot = api.createSnapshot({ openFiles: [probePath] });
   try {
     const project = snapshot.getDefaultProjectForFile(probePath);
     const source = project?.program.getSourceFile(probePath);

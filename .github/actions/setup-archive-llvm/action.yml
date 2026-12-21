@@ -11,7 +11,7 @@ runs:
       run: node "$ARCHIVE_LLVM_ACTION_PATH/../setup-windows-helper/check.mjs"
     - name: Install pinned SDK when absent
       if: steps.sdk.outputs.available == 'true' && steps.sdk.outputs.installed != 'true'
-      uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         global-json-file: ${{ steps.sdk.outputs.sdk_file }}
     - name: Resolve portable archive cache

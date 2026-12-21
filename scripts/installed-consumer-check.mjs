@@ -39,8 +39,8 @@ writeFileSync(sentinel, JSON.stringify({ compilerOptions, files: ["unused-expect
 for (const [label, compiler] of Object.entries(compilers)) {
   const invoke = (file, extra = []) => runProcess(compiler, ["-p", file, "--pretty", "false", ...extra], { cwd: consumer, env });
   const rejected = invoke(sentinel);
-  // TypeScript's noEmit diagnostic result is outputs-skipped (1), not emitted (2).
-  if (rejected.status !== 1 || !/^unused-expect-error\.mts\(1,1\): error TS2578: Unused '@ts-expect-error' directive\.[\r\n]*$/.test(rejected.stdout) || rejected.stderr) {
+  // TypeScript 7.1 reports diagnostic exit code 2 even with noEmit.
+  if (rejected.status !== 2 || !/^unused-expect-error\.mts\(1,1\): error TS2578: Unused '@ts-expect-error' directive\.[\r\n]*$/.test(rejected.stdout) || rejected.stderr) {
     throw new Error(`${label}: unused-directive control failed (exit ${rejected.status})\n${rejected.stdout}${rejected.stderr}`);
   }
   for (const extra of [[], ["--exactOptionalPropertyTypes"]]) {
