@@ -75,18 +75,8 @@ describe("root-file", () => {
     };
 
     expect(canUseRootFileOpen(validFs as never)).toBe(true);
-    expect(
-      canUseRootFileOpen({
-        ...validFs,
-        openSync: undefined,
-      } as never),
-    ).toBe(false);
-    expect(
-      canUseRootFileOpen({
-        ...validFs,
-        constants: null,
-      } as never),
-    ).toBe(false);
+    expect(canUseRootFileOpen({ ...validFs, openSync: undefined } as never)).toBe(false);
+    expect(canUseRootFileOpen({ ...validFs, constants: null } as never)).toBe(false);
   });
 
   it.each([{ value: {}, expected: true }, { value: null, expected: false }])(
@@ -107,158 +97,66 @@ describe("root-file", () => {
     expect(caught).toBe(marker);
   });
 
-  it("maps sync boundary resolution into verified file opens", () => {
-    const stat = { size: 3 } as never;
-    const ioFs = { marker: "io" } as never;
-    const absolutePath = path.resolve("plugin.json");
+  const plugin = { absolutePath: "plugin.json", rootPath: "/workspace", boundaryLabel: "plugin root" };
+  const notes = { absolutePath: "notes.txt", rootPath: "/workspace", boundaryLabel: "workspace" };
+  const ioFs = { marker: "io" } as never;
 
-    resolveRootPathSyncMock.mockReturnValue({
-      canonicalPath: "/real/plugin.json",
-      rootCanonicalPath: "/real/root",
-    });
-    openPinnedFileSyncMock.mockReturnValue({
-      ok: true,
-      path: "/real/plugin.json",
-      fd: 7,
-      stat,
-      identity: { dev: 1n, ino: 2n },
-    });
-
-    const opened = openRootFileSync({
-      absolutePath: "plugin.json",
-      rootPath: "/workspace",
-      boundaryLabel: "plugin root",
-      ioFs,
-    });
-
-    expect(resolveRootPathSyncMock).toHaveBeenCalledWith(
-      {
-        absolutePath,
-        rootPath: "/workspace",
-        rootCanonicalPath: undefined,
-        boundaryLabel: "plugin root",
-        rejectSymlinks: true,
-        rejectFinalSymlink: false,
-        skipLexicalRootCheck: undefined,
-      },
-      expect.any(Function),
-    );
+  function expectVerifiedOpen(request: typeof plugin, resolve: typeof resolveRootPathMock, policy?: object) {
+    const absolutePath = path.resolve(request.absolutePath);
+    expect(resolve).toHaveBeenCalledWith({
+      ...request, absolutePath, rootCanonicalPath: undefined,
+      rejectSymlinks: true, rejectFinalSymlink: false, skipLexicalRootCheck: undefined,
+      ...(policy && { policy }),
+    }, expect.any(Function));
     expect(openPinnedFileSyncMock).toHaveBeenCalledWith({
-      filePath: absolutePath,
-      resolvedPath: "/real/plugin.json",
-      rejectHardlinks: true,
-      maxBytes: undefined,
-      allowedType: undefined,
-      ioFs,
+      filePath: absolutePath, resolvedPath: `/real/${request.absolutePath}`,
+      rejectHardlinks: true, maxBytes: undefined, allowedType: undefined, ioFs,
       finalAdmission: expect.any(Function),
     });
+  }
+
+  it("maps sync boundary resolution into verified file opens", () => {
+    const stat = { size: 3 } as never;
+    resolveRootPathSyncMock.mockReturnValue({ canonicalPath: "/real/plugin.json", rootCanonicalPath: "/real/root" });
+    openPinnedFileSyncMock.mockReturnValue({
+      ok: true, path: "/real/plugin.json", fd: 7, stat, identity: { dev: 1n, ino: 2n },
+    });
+    const opened = openRootFileSync({ ...plugin, ioFs });
+    expectVerifiedOpen(plugin, resolveRootPathSyncMock);
     expect(opened).toEqual({
-      ok: true,
-      path: "/real/plugin.json",
-      fd: 7,
-      stat,
-      exactIdentity: { dev: 1n, ino: 2n },
-      rootRealPath: "/real/root",
+      ok: true, path: "/real/plugin.json", fd: 7, stat,
+      exactIdentity: { dev: 1n, ino: 2n }, rootRealPath: "/real/root",
     });
   });
 
   it("returns validation errors when sync boundary resolution throws", () => {
     const error = new Error("outside root");
-    resolveRootPathSyncMock.mockImplementation(() => {
-      throw error;
-    });
-
-    const opened = openRootFileSync({
-      absolutePath: "plugin.json",
-      rootPath: "/workspace",
-      boundaryLabel: "plugin root",
-    });
-
-    expect(opened).toEqual({
-      ok: false,
-      reason: "validation",
-      error,
-    });
+    resolveRootPathSyncMock.mockImplementation(() => { throw error; });
+    expect(openRootFileSync({ ...plugin })).toEqual({ ok: false, reason: "validation", error });
     expect(openPinnedFileSyncMock).not.toHaveBeenCalled();
   });
 
   it("awaits async boundary resolution before verifying the file", async () => {
-    const ioFs = { marker: "io" } as never;
-    const absolutePath = path.resolve("notes.txt");
-
-    resolveRootPathMock.mockResolvedValue({
-      canonicalPath: "/real/notes.txt",
-      rootCanonicalPath: "/real/root",
+    resolveRootPathMock.mockResolvedValue({ canonicalPath: "/real/notes.txt", rootCanonicalPath: "/real/root" });
+    openPinnedFileSyncMock.mockReturnValue({ ok: false, reason: "validation", error: new Error("blocked") });
+    const opened = await openRootFile({ ...notes, aliasPolicy: { allowFinalSymlinkForUnlink: true }, ioFs });
+    expectVerifiedOpen(notes, resolveRootPathMock, {
+      allowFinalSymlinkForUnlink: true, allowFinalHardlinkForUnlink: undefined,
     });
-    openPinnedFileSyncMock.mockReturnValue({
-      ok: false,
-      reason: "validation",
-      error: new Error("blocked"),
-    });
-
-    const opened = await openRootFile({
-      absolutePath: "notes.txt",
-      rootPath: "/workspace",
-      boundaryLabel: "workspace",
-      aliasPolicy: { allowFinalSymlinkForUnlink: true },
-      ioFs,
-    });
-
-    expect(resolveRootPathMock).toHaveBeenCalledWith(
-      {
-        absolutePath,
-        rootPath: "/workspace",
-        rootCanonicalPath: undefined,
-        boundaryLabel: "workspace",
-        policy: {
-          allowFinalSymlinkForUnlink: true,
-          allowFinalHardlinkForUnlink: undefined,
-        },
-        rejectSymlinks: true,
-        rejectFinalSymlink: false,
-        skipLexicalRootCheck: undefined,
-      },
-      expect.any(Function),
-    );
-    expect(openPinnedFileSyncMock).toHaveBeenCalledWith({
-      filePath: absolutePath,
-      resolvedPath: "/real/notes.txt",
-      rejectHardlinks: true,
-      maxBytes: undefined,
-      allowedType: undefined,
-      ioFs,
-      finalAdmission: expect.any(Function),
-    });
-    expect(opened).toEqual({
-      ok: false,
-      reason: "validation",
-      error: expect.any(Error),
-    });
+    expect(opened).toEqual({ ok: false, reason: "validation", error: expect.any(Error) });
   });
 
   it("maps async boundary resolution failures to validation errors", async () => {
     const error = new Error("escaped");
     resolveRootPathMock.mockRejectedValue(error);
-
-    const opened = await openRootFile({
-      absolutePath: "notes.txt",
-      rootPath: "/workspace",
-      boundaryLabel: "workspace",
-    });
-
-    expect(opened).toEqual({
-      ok: false,
-      reason: "validation",
-      error,
-    });
+    expect(await openRootFile({ ...notes })).toEqual({ ok: false, reason: "validation", error });
     expect(openPinnedFileSyncMock).not.toHaveBeenCalled();
   });
 
   it("snapshots every async option before boundary resolution yields", async () => {
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
+    const gate = Promise.withResolvers<void>();
     resolveRootPathMock.mockImplementation(async () => {
-      await gate;
+      await gate.promise;
       return {
         canonicalPath: "/real/value",
         rootCanonicalPath: "/real/root",
@@ -297,7 +195,7 @@ describe("root-file", () => {
     params.allowedType = "directory";
     aliasPolicy.allowFinalSymlinkForUnlink = false;
     aliasPolicy.allowFinalHardlinkForUnlink = true;
-    release();
+    gate.resolve();
     await pending;
 
     expect(resolveRootPathMock).toHaveBeenCalledWith(
@@ -360,16 +258,19 @@ describe("root-file", () => {
       reason: "validation",
       error: new Error("finished"),
     });
-    const reads = new Map<PropertyKey, number>();
-    const aliasReads = new Map<PropertyKey, number>();
-    const aliasPolicy = new Proxy({
+    function countReads<T extends object>(values: T) {
+      const reads = new Map<PropertyKey, number>();
+      const proxy = new Proxy(values, {
+        get(target, property, receiver) {
+          reads.set(property, (reads.get(property) ?? 0) + 1);
+          return Reflect.get(target, property, receiver);
+        },
+      });
+      return { proxy, reads };
+    }
+    const { proxy: aliasPolicy, reads: aliasReads } = countReads({
       allowFinalSymlinkForUnlink: false,
       allowFinalHardlinkForUnlink: false,
-    }, {
-      get(target, property, receiver) {
-        aliasReads.set(property, (aliasReads.get(property) ?? 0) + 1);
-        return Reflect.get(target, property, receiver);
-      },
     });
     const values: OpenRootFileParams = {
       absolutePath: "/input/value",
@@ -384,30 +285,12 @@ describe("root-file", () => {
       rejectHardlinks: false,
       allowedType: "file",
     };
-    const params = new Proxy(values, {
-      get(target, property, receiver) {
-        reads.set(property, (reads.get(property) ?? 0) + 1);
-        return Reflect.get(target, property, receiver);
-      },
-    });
-
-    await openRootFile(params);
-
+    const { proxy, reads } = countReads(values);
+    await openRootFile(proxy);
     for (const property of [
-      "absolutePath",
-      "rootPath",
-      "rootRealPath",
-      "boundaryLabel",
-      "aliasPolicy",
-      "rejectSymlinks",
-      "symlinks",
-      "skipLexicalRootCheck",
-      "maxBytes",
-      "rejectHardlinks",
-      "allowedType",
-    ]) {
-      expect(reads.get(property)).toBe(1);
-    }
+      "absolutePath", "rootPath", "rootRealPath", "boundaryLabel", "aliasPolicy", "rejectSymlinks",
+      "symlinks", "skipLexicalRootCheck", "maxBytes", "rejectHardlinks", "allowedType",
+    ]) expect(reads.get(property), property).toBe(1);
     expect(aliasReads.get("allowFinalSymlinkForUnlink")).toBe(1);
     expect(aliasReads.get("allowFinalHardlinkForUnlink")).toBe(1);
   });

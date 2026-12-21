@@ -1,13 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { expectFsSafeError } from "./helpers/security.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import { writeExternalFileWithinRoot } from "../src/output.js";
 
 const { tempRoot } = useTempDirs();
 
-
+function writer(content: string) {
+  return (candidate: string) => fs.writeFile(candidate, content, "utf8");
+}
 
 describe("writeExternalFileWithinRoot", () => {
   it("stages an external writer in private temp storage and finalizes under the root", async () => {
@@ -93,9 +95,7 @@ describe("writeExternalFileWithinRoot", () => {
       rootDir,
       path: "nested/deeper/output.txt",
       staging: "sibling",
-      write: async (candidate) => {
-        await fs.writeFile(candidate, "created", "utf8");
-      },
+      write: writer("created"),
     });
 
     await expect(fs.readFile(path.join(rootDir, "nested/deeper/output.txt"), "utf8"))
@@ -108,14 +108,12 @@ describe("writeExternalFileWithinRoot", () => {
     await fs.writeFile(targetPath, "old", "utf8");
 
     await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: "output.bin",
-        staging: "sibling",
-        maxBytes: 3,
-        write: async (candidate) => {
-          await fs.writeFile(candidate, "too large", "utf8");
-        },
-      }), "too-large");
+      rootDir,
+      path: "output.bin",
+      staging: "sibling",
+      maxBytes: 3,
+      write: writer("too large"),
+    }), "too-large");
 
     await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("old");
     expect((await fs.readdir(rootDir)).filter((name) => name.startsWith(".fs-safe-output-")))
@@ -140,9 +138,7 @@ describe("writeExternalFileWithinRoot", () => {
     ).rejects.toThrow("producer failed");
 
     await expect(fs.readFile(stagedPath, "utf8")).resolves.toBe("partial");
-    await expect(fs.stat(path.join(rootDir, "output.bin"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await expect(fs.stat(path.join(rootDir, "output.bin"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.each(["workspace", "sibling"] as const)(
@@ -167,9 +163,7 @@ describe("writeExternalFileWithinRoot", () => {
       expect(stagedName).toContain("safe-output.bin");
       expect(result.path).toBe(path.join(await fs.realpath(rootDir), "safe-output.bin"));
       await expect(fs.readFile(result.path, "utf8")).resolves.toBe("safe");
-      await expect(fs.stat(path.join(rootDir, controlName))).rejects.toMatchObject({
-        code: "ENOENT",
-      });
+      await expect(fs.stat(path.join(rootDir, controlName))).rejects.toMatchObject({ code: "ENOENT" });
     },
   );
 
@@ -182,9 +176,7 @@ describe("writeExternalFileWithinRoot", () => {
         path: "\u0001",
         fallbackFileName: "<>",
         staging,
-        write: async (candidate) => {
-          await fs.writeFile(candidate, "safe-default", "utf8");
-        },
+        write: writer("safe-default"),
       });
 
       expect(result.path).toBe(path.join(await fs.realpath(rootDir), "output.bin"));
@@ -199,17 +191,13 @@ describe("writeExternalFileWithinRoot", () => {
     const result = await writeExternalFileWithinRoot({
       rootDir,
       path: fileName,
-      write: async (candidate) => {
-        await fs.writeFile(candidate, "spaced", "utf8");
-      },
+      write: writer("spaced"),
     });
 
     const finalPath = path.join(rootDir, fileName);
     expect(result.path).toBe(path.join(await fs.realpath(rootDir), fileName));
     await expect(fs.readFile(finalPath, "utf8")).resolves.toBe("spaced");
-    await expect(fs.stat(path.join(rootDir, fileName.trim()))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await expect(fs.stat(path.join(rootDir, fileName.trim()))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("accepts absolute target paths that resolve inside the root", async () => {
@@ -219,9 +207,7 @@ describe("writeExternalFileWithinRoot", () => {
     const result = await writeExternalFileWithinRoot({
       rootDir,
       path: targetPath,
-      write: async (candidate) => {
-        await fs.writeFile(candidate, "absolute", "utf8");
-      },
+      write: writer("absolute"),
     });
 
     expect(result.path).toBe(path.join(await fs.realpath(rootDir), "nested", "report.txt"));
@@ -233,13 +219,11 @@ describe("writeExternalFileWithinRoot", () => {
     const targetPath = path.join(rootDir, "too-large.bin");
 
     await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: "too-large.bin",
-        maxBytes: 3,
-        write: async (candidate) => {
-          await fs.writeFile(candidate, "larger", "utf8");
-        },
-      }), "too-large");
+      rootDir,
+      path: "too-large.bin",
+      maxBytes: 3,
+      write: writer("larger"),
+    }), "too-large");
 
     await expect(fs.stat(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -261,103 +245,26 @@ describe("writeExternalFileWithinRoot", () => {
     expect(stat.mode & 0o777).toBe(0o600);
   });
 
-  it("rejects empty target paths before invoking the external writer", async () => {
-    const rootDir = await tempRoot("fs-safe-output-default-");
-    let called = false;
-
-    await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: "",
-        write: async (candidate) => {
-          called = true;
-          await fs.writeFile(candidate, "named", "utf8");
-        },
-      }), "invalid-path");
-
-    expect(called).toBe(false);
+  it.each([
+    { name: "empty", target: () => "", code: "invalid-path" },
+    { name: "traversal", target: () => "../../../pwned.txt", code: "outside-workspace" },
+    { name: "root directory", target: (dir: string) => dir, code: "invalid-path" },
+    { name: "trailing separator", target: () => "nested/", code: "invalid-path" },
+    { name: "absolute trailing separator", target: (dir: string) => path.join(dir, "nested") + path.sep, code: "invalid-path" },
+  ] as const)("rejects $name targets before invoking the external writer", async ({ target, code }) => {
+    const rootDir = await tempRoot("fs-safe-output-reject-");
+    const write = vi.fn(writer("unexpected"));
+    await expectFsSafeError(writeExternalFileWithinRoot({ rootDir, path: target(rootDir), write }), code);
+    expect(write).not.toHaveBeenCalled();
   });
 
   it("rejects targets outside the root before invoking the external writer", async () => {
     const rootDir = await tempRoot("fs-safe-output-reject-root-");
-    const outsideDir = await tempRoot("fs-safe-output-reject-outside-");
-    const outsidePath = path.join(outsideDir, "pwned.txt");
-    let called = false;
-
-    await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: outsidePath,
-        write: async (candidate) => {
-          called = true;
-          await fs.writeFile(candidate, "pwned", "utf8");
-        },
-      }), "outside-workspace");
-
-    expect(called).toBe(false);
+    const outsidePath = path.join(await tempRoot("fs-safe-output-reject-outside-"), "pwned.txt");
+    const write = vi.fn(writer("pwned"));
+    await expectFsSafeError(writeExternalFileWithinRoot({ rootDir, path: outsidePath, write }), "outside-workspace");
+    expect(write).not.toHaveBeenCalled();
     await expect(fs.stat(outsidePath)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("rejects traversal targets before invoking the external writer", async () => {
-    const rootDir = await tempRoot("fs-safe-output-traversal-root-");
-    let called = false;
-
-    await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: "../../../pwned.txt",
-        write: async (candidate) => {
-          called = true;
-          await fs.writeFile(candidate, "pwned", "utf8");
-        },
-      }), "outside-workspace");
-
-    expect(called).toBe(false);
-  });
-
-  it("rejects root directory targets before invoking the external writer", async () => {
-    const rootDir = await tempRoot("fs-safe-output-root-target-");
-    let called = false;
-
-    await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: rootDir,
-        write: async (candidate) => {
-          called = true;
-          await fs.writeFile(candidate, "not a file target", "utf8");
-        },
-      }), "invalid-path");
-
-    expect(called).toBe(false);
-  });
-
-  it("rejects trailing-separator targets before invoking the external writer", async () => {
-    const rootDir = await tempRoot("fs-safe-output-dir-target-");
-    let called = false;
-
-    await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: "nested/",
-        write: async (candidate) => {
-          called = true;
-          await fs.writeFile(candidate, "not a file target", "utf8");
-        },
-      }), "invalid-path");
-
-    expect(called).toBe(false);
-  });
-
-  it("rejects absolute in-root trailing-separator targets before normalization", async () => {
-    const rootDir = await tempRoot("fs-safe-output-absolute-dir-target-");
-    let called = false;
-
-    await expectFsSafeError(writeExternalFileWithinRoot({
-        rootDir,
-        path: path.join(rootDir, "nested") + path.sep,
-        write: async (candidate) => {
-          called = true;
-          await fs.writeFile(candidate, "not a file target", "utf8");
-        },
-      }), "invalid-path");
-
-    expect(called).toBe(false);
   });
 
   itPosix("does not let symlinked target parents redirect the external temp write", async () => {
@@ -417,9 +324,7 @@ describe("writeExternalFileWithinRoot", () => {
       writeExternalFileWithinRoot({
         rootDir,
         path: "hardlink.txt",
-        write: async (candidate) => {
-          await fs.writeFile(candidate, "replacement", "utf8");
-        },
+        write: writer("replacement"),
       }),
     ).rejects.toBeTruthy();
 
@@ -444,8 +349,6 @@ describe("writeExternalFileWithinRoot", () => {
     ).rejects.toThrow("download failed");
 
     await expect(fs.stat(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.stat(path.join(rootDir, "out.txt"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+    await expect(fs.stat(path.join(rootDir, "out.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

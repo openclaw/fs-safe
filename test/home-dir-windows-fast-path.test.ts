@@ -16,6 +16,19 @@ function setPlatform(value: NodeJS.Platform | undefined): void {
   });
 }
 
+function forbiddenHomeOptions() {
+  return Object.defineProperties({}, {
+    env: { get: () => { throw new Error("must not read env"); } },
+    homedir: { get: () => { throw new Error("must not read homedir"); } },
+  });
+}
+
+function observePlatform(value: (index: number) => NodeJS.Platform | undefined = () => "win32") {
+  let reads = 0;
+  Object.defineProperty(process, "platform", { configurable: true, get: () => value(reads++) });
+  return () => reads;
+}
+
 function resolveToInput(): void {
   vi.spyOn(path, "resolve").mockImplementation((...segments) => segments.at(-1)!);
 }
@@ -35,24 +48,14 @@ describe("Windows home-path admission fast path", () => {
     "z:\\safe\\nested\\file.txt",
     "D:/safe/nested/file.txt",
   ])("preserves an unchanged ordinary rooted drive path: %s", (input) => {
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => {
-        reads += 1;
-        return "win32";
-      },
-    });
+    const reads = observePlatform();
     resolveToInput();
-    const opts = Object.defineProperties({}, {
-      env: { get: () => { throw new Error("must not read env"); } },
-      homedir: { get: () => { throw new Error("must not read homedir"); } },
-    });
+    const opts = forbiddenHomeOptions();
 
     expect(resolveHomeRelativePath(input, opts)).toBe(input);
     expect(path.resolve).toHaveBeenCalledOnce();
     expect(path.resolve).toHaveBeenCalledWith(input);
-    expect(reads).toBe(2);
+    expect(reads()).toBe(2);
   });
 
   it.each([
@@ -66,19 +69,12 @@ describe("Windows home-path admission fast path", () => {
       expected: "\\\\?\\C:\\", expectedReads: 5,
     },
   ])("$name", ({ input, resolve, expected, expectedReads }) => {
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => {
-        reads += 1;
-        return "win32";
-      },
-    });
+    const reads = observePlatform();
     resolve();
 
     expect(resolveHomeRelativePath(input)).toBe(expected);
     expect(path.resolve).toHaveBeenCalledOnce();
-    expect(reads).toBe(expectedReads);
+    expect(reads()).toBe(expectedReads);
   });
 
   it("fully admits a changed resolver result", () => {
@@ -104,10 +100,7 @@ describe("Windows home-path admission fast path", () => {
   ])("rejects a raw alias before resolution: %s", (input) => {
     setPlatform("win32");
     const resolve = vi.spyOn(path, "resolve");
-    const opts = Object.defineProperties({}, {
-      env: { get: () => { throw new Error("must not read env"); } },
-      homedir: { get: () => { throw new Error("must not read homedir"); } },
-    });
+    const opts = forbiddenHomeOptions();
 
     expect(() => resolveHomeRelativePath(input, opts)).toThrow(
       expect.objectContaining({
@@ -138,55 +131,39 @@ describe("Windows home-path admission fast path", () => {
 
   it("preserves platform reads when the resolved-path read is undefined", () => {
     const platforms = ["win32", undefined, "win32"] as const;
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => platforms[reads++],
-    });
+    const reads = observePlatform(index => platforms[index]);
     resolveToInput();
 
     expect(resolveHomeRelativePath("C:\\safe\\nested\\file.txt"))
       .toBe("C:\\safe\\nested\\file.txt");
-    expect(reads).toBe(3);
+    expect(reads()).toBe(3);
   });
 
   it("rechecks an undefined raw platform before resolving an alias", () => {
     const platforms = [undefined, "win32"] as const;
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => platforms[reads++],
-    });
+    const reads = observePlatform(index => platforms[index]);
     const resolve = vi.spyOn(path, "resolve");
-    const opts = Object.defineProperties({}, {
-      env: { get: () => { throw new Error("must not read env"); } },
-      homedir: { get: () => { throw new Error("must not read homedir"); } },
-    });
+    const opts = forbiddenHomeOptions();
 
     expect(() => resolveHomeRelativePath("C:\\safe\\file.txt:stream", opts)).toThrow(
       expect.objectContaining({ code: "invalid-path" }),
     );
-    expect(reads).toBe(2);
+    expect(reads()).toBe(2);
     expect(resolve).not.toHaveBeenCalled();
   });
 
   it("propagates the classifier platform read after an undefined resolved read", () => {
     const failure = new Error("platform getter failed");
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => {
-        reads += 1;
-        if (reads === 1) return "win32";
-        if (reads === 2) return undefined;
-        throw failure;
-      },
+    const reads = observePlatform(index => {
+      if (index === 0) return "win32";
+      if (index === 1) return undefined;
+      throw failure;
     });
     resolveToInput();
 
     expect(captureThrown(() => resolveHomeRelativePath("C:\\safe\\nested\\file.txt")))
       .toBe(failure);
-    expect(reads).toBe(3);
+    expect(reads()).toBe(3);
   });
 
   it.each([
@@ -200,17 +177,13 @@ describe("Windows home-path admission fast path", () => {
     },
   ])("$name", ({ resolve }) => {
     const platforms = ["linux", "win32"] as const;
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => platforms[reads++],
-    });
+    const reads = observePlatform(index => platforms[index]);
     resolve();
 
     expect(() => resolveHomeRelativePath("relative:literal.txt")).toThrow(
       expect.objectContaining({ code: "invalid-path" }),
     );
-    expect(reads).toBe(2);
+    expect(reads()).toBe(2);
   });
 
   it.each([
@@ -224,37 +197,26 @@ describe("Windows home-path admission fast path", () => {
       expected: "\\\\?\\C:\\", expectedReads: 4,
     },
   ])("$name", ({ input, resolve, expected, expectedReads }) => {
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => {
-        reads += 1;
-        return "win32";
-      },
-    });
+    const reads = observePlatform();
     resolve();
 
     expect(resolveHomeRelativePath(input)).toBe(expected);
-    expect(reads).toBe(expectedReads);
+    expect(reads()).toBe(expectedReads);
   });
 
   it("does not retry general-root repair after a platform transition", () => {
     const failure = new Error("unexpected extra platform read");
     const platforms = ["win32", "win32", "linux", "win32"] as const;
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => {
-        if (reads >= platforms.length) throw failure;
-        return platforms[reads++];
-      },
+    const reads = observePlatform(index => {
+      if (index >= platforms.length) throw failure;
+      return platforms[index];
     });
     vi.spyOn(path, "resolve").mockReturnValue("\\\\?\\C:");
 
     expect(() => resolveHomeRelativePath("C:\\safe")).toThrow(
       expect.objectContaining({ code: "invalid-path" }),
     );
-    expect(reads).toBe(4);
+    expect(reads()).toBe(4);
     expect(path.resolve).toHaveBeenCalledOnce();
   });
 
@@ -266,19 +228,12 @@ describe("Windows home-path admission fast path", () => {
     input,
     expected,
   ) => {
-    let reads = 0;
-    Object.defineProperty(process, "platform", {
-      configurable: true,
-      get: () => {
-        reads += 1;
-        return "win32";
-      },
-    });
+    const reads = observePlatform();
     const resolve = vi.spyOn(path, "resolve");
 
     expect(resolveHomeRelativePath(input)).toBe(expected);
     expect(resolve).not.toHaveBeenCalled();
-    expect(reads).toBe(3);
+    expect(reads()).toBe(3);
   });
 
   it("keeps valid namespace roots on the full admission path", () => {
@@ -330,10 +285,7 @@ describe("Windows home-path admission fast path", () => {
       configurable: true,
       get: () => { throw new Error("must not read platform"); },
     });
-    const opts = Object.defineProperties({}, {
-      env: { get: () => { throw new Error("must not read env"); } },
-      homedir: { get: () => { throw new Error("must not read homedir"); } },
-    });
+    const opts = forbiddenHomeOptions();
 
     expect(Object.is(resolveHomeRelativePath(input as unknown as string, opts), input)).toBe(true);
   });
