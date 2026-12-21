@@ -84,7 +84,7 @@ node scripts/compiler-qualification.mjs \
 ```
 
 The output directory must be new and its parent must exist. The harness resolves
-the locked official `typescript@7.0.2` and its matching platform package, then
+the locked official `typescript@7.1.2` and its matching platform package, then
 uses both native executables directly. It sets `TSC_TS_LIB_DIR` to the official
 platform package's libraries and verifies the actual resolved input bytes.
 The official package remains installed for the existing API checker.

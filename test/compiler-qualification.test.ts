@@ -88,8 +88,9 @@ async function compilerFixture(behavior = "normal") {
   fs.writeFileSync(path.join(root, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
   fs.writeFileSync(path.join(root, "tsconfig.json"), '{"compilerOptions":{"declaration":true}}');
   fs.writeFileSync(path.join(root, "src", "entry.ts"), "export const value = 1;\n");
-  fs.writeFileSync(path.join(officialPackage, "package.json"), JSON.stringify({ name: "typescript", version: "7.0.2" }));
-  fs.writeFileSync(path.join(platformPackage, "package.json"), JSON.stringify({ name: platformName, version: "7.0.2" }));
+  const version = "7.1.2";
+  fs.writeFileSync(path.join(officialPackage, "package.json"), JSON.stringify({ name: "typescript", version }));
+  fs.writeFileSync(path.join(platformPackage, "package.json"), JSON.stringify({ name: platformName, version }));
   fs.writeFileSync(path.join(library, "lib.d.ts"), "interface Object {}\n");
   const candidate = path.join(root, "candidate.cjs");
   function executable(file: string, variant: string) {
@@ -101,7 +102,7 @@ const variant = ${JSON.stringify(variant)};
 const root = ${JSON.stringify(root)};
 const library = ${JSON.stringify(library)};
 const project = args.includes("-p") ? args[args.indexOf("-p") + 1] : "";
-if (args.includes("--version")) console.log("Version 7.0.2");
+if (args.includes("--version")) console.log("Version ${version}");
 else if (args.includes("--showConfig")) console.log(JSON.stringify({compilerOptions:{declaration:true}}));
 else if (args.includes("--listFilesOnly")) {
   if (variant === "final-input-mutation") {
