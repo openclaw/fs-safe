@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   resolveSafeInstallDir,
@@ -67,8 +67,8 @@ describe("versioned install-ID encoding", () => {
     })).toEqual({ ok: true, path: path.join(baseDir, safePathSegmentHashedV2(id)) });
   });
 
-  it("always produces a portable fixed-width lowercase segment", () => {
-    fc.assert(fc.property(codeUnitString, (id) => {
+  it("always produces a portable fixed-width lowercase segment", async () => {
+    await fc.assert(fc.property(codeUnitString, (id) => {
       const encoded = safePathSegmentHashedV2(id);
       expect(encoded).toMatch(/^id-v2-[a-f0-9]{64}$/);
       expect(Buffer.byteLength(encoded)).toBe(70);
@@ -76,8 +76,8 @@ describe("versioned install-ID encoding", () => {
     }), { numRuns: 300, seed: 1702 });
   });
 
-  it("separates distinct trimmed code-unit strings without prefix or case aliases", () => {
-    fc.assert(fc.property(codeUnitString, codeUnitString, (left, right) => {
+  it("separates distinct trimmed code-unit strings without prefix or case aliases", async () => {
+    await fc.assert(fc.property(codeUnitString, codeUnitString, (left, right) => {
       fc.pre(left.trim() !== right.trim());
       expect(safePathSegmentHashedV2(left)).not.toBe(safePathSegmentHashedV2(right));
     }), { numRuns: 300, seed: 1703 });

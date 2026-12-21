@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { pathScope, resolvePathsWithinRoot, resolvePathWithinRoot } from "../src/root-paths.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
@@ -8,13 +8,13 @@ import { useRealTempDirs } from "./helpers/vitest.js";
 const { tempRoot } = useRealTempDirs();
 
 describe("bulk lexical scope resolution", () => {
-  it("matches sequential resolution across root and path spellings", () => {
+  it("matches sequential resolution across root and path spellings", async () => {
     const component = fc.oneof(
       fc.constantFrom(".", "..", "", "..hidden", "é", "雪", "C:", "a\\b", " "),
       fc.string({ unit: "grapheme", maxLength: 12 }),
     );
     const spelling = fc.array(component, { maxLength: 8 }).map((parts) => parts.join("/"));
-    fc.assert(fc.property(spelling, fc.array(spelling, { maxLength: 10 }), (rootDir, requestedPaths) => {
+    await fc.assert(fc.property(spelling, fc.array(spelling, { maxLength: 10 }), (rootDir, requestedPaths) => {
       const scopeLabel = "fixture";
       const paths: string[] = [];
       let expected: ReturnType<typeof resolvePathsWithinRoot> = { ok: true, paths };

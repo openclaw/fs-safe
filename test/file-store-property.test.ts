@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import {
@@ -46,7 +46,7 @@ describe("FileStore path properties", () => {
     const syncStore = fileStoreSync({ rootDir });
 
     await fc.assert(
-      fc.asyncProperty(adversarialPath, async (key) => {
+      fc.property(adversarialPath, async (key) => {
         const asyncResult = validatePath(() => asyncStore.path(key));
         const syncResult = validatePath(() => syncStore.path(key));
         expect(syncResult, JSON.stringify({ key })).toEqual(asyncResult);
@@ -77,7 +77,7 @@ describe("FileStore path properties", () => {
     const store = fileStore({ rootDir: path.join(base, "root") });
 
     await fc.assert(
-      fc.asyncProperty(aliasingPathPair, async ([first, second]) => {
+      fc.property(aliasingPathPair, async ([first, second]) => {
         expect(portableKey(first), JSON.stringify({ first, second })).toBe(portableKey(second));
         const firstResult = validatePath(() => store.path(first));
         const secondResult = validatePath(() => store.path(second));

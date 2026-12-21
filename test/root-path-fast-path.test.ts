@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pathScope, resolvePathWithinRoot } from "../src/root-paths.js";
 import { expandRelativePathWithHome } from "../src/root-context.js";
@@ -35,11 +35,11 @@ function reference(rootDir: string, requestedPath: string, defaultFileName?: str
 }
 
 describe("lexical path-scope containment", () => {
-  it("matches relative-path containment for mixed normalized and raw spellings", () => {
+  it("matches relative-path containment for mixed normalized and raw spellings", async () => {
     const component = fc.oneof(fc.constantFrom(".", "..", "", "..hidden", "é", "雪", "C:", "a\\b", " "),
       fc.string({ unit: "grapheme", maxLength: 12 }));
     const spelling = fc.array(component, { maxLength: 12 }).map(parts => parts.join("/"));
-    fc.assert(fc.property(spelling, spelling, (rootDir, requestedPath) => {
+    await fc.assert(fc.property(spelling, spelling, (rootDir, requestedPath) => {
       expect(resolvePathWithinRoot({ rootDir, requestedPath, scopeLabel: "fixture" }))
         .toEqual(reference(rootDir, requestedPath));
     }), { numRuns: 5000, seed: 24321 });

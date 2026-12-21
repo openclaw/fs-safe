@@ -7,7 +7,7 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import { sameFileIdentity } from "../src/file-identity.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { exactFileIdentity, numberStats } from "../src/exact-identity.js";
 import { root } from "../src/index.js";
 import { openRootFileSync, copyRootFileSync } from "../src/advanced.js";
@@ -65,7 +65,7 @@ it("projects metadata and exact companions from one bigint descriptor observatio
       expect(projected.mtimeMs).toBe(Number(ns) / 1_000_000);
       expect(projected.mtime.getTime()).toBe(Math.round(projected.mtimeMs));
     }
-    fc.assert(fc.property(fc.bigInt({ min: 1n, max: 2n ** 64n - 1n }), fc.bigInt({ min: 1n, max: 2n ** 64n - 1n }), (dev, ino) => {
+    await fc.assert(fc.property(fc.bigInt({ min: 1n, max: 2n ** 64n - 1n }), fc.bigInt({ min: 1n, max: 2n ** 64n - 1n }), (dev, ino) => {
       const signed = { dev: BigInt.asIntN(64, dev), ino: BigInt.asIntN(64, ino) };
       const stat = Object.assign(Object.create(observation), signed);
       const exact = exactFileIdentity(stat);

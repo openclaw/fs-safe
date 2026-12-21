@@ -1,6 +1,6 @@
 import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { TarParserStream } from "../src/archive-tar-wasm.js";
 import { resolveTarMeterLimits, type TarMeterLimits } from "../src/archive-limits.js";
@@ -124,7 +124,7 @@ describe.each([1, 7, 511, 512, 513, 64 * 1024])("ignored raw admission chunk=%i"
 });
 
 it("keeps unsupported raw flags under the same alias/collision policy for arbitrary ordering and chunking", async () => {
-  await fc.assert(fc.asyncProperty(
+  await fc.assert(fc.property(
     fc.constantFrom(...ignoredFlags.filter((byte) => byte !== 0x53)),
     fc.integer({ min: 1, max: 2048 }), fc.boolean(),
     fc.constantFrom("./pkg//item", "pkg\\item", "pkg/./item"),

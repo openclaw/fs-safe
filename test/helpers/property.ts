@@ -1,4 +1,4 @@
-import fc, { type Parameters } from "fast-check";
+import * as fc from "fast-check";
 
 export const PROPERTY_SEED = 0x5eed_c0de;
 
@@ -33,7 +33,7 @@ export const windowsArchivePortabilityName = fc.constantFrom(
   ...WINDOWS_ARCHIVE_PORTABILITY_NAMES,
 );
 
-export function propertyParameters(numRuns: number): Parameters<unknown> {
+export function propertyParameters(numRuns: number): fc.Parameters<unknown> {
   const seedText = process.env.FS_SAFE_PROPERTY_SEED;
   const seed = seedText === undefined ? PROPERTY_SEED : Number(seedText);
   if (!Number.isInteger(seed) || seed < -0x80000000 || seed > 0x7fffffff) {
