@@ -35,6 +35,10 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })));
 });
 
+function forceNativeCopy() {
+  throw Object.assign(new Error("force copy"), { code: "EXDEV" });
+}
+
 describe.runIf(Boolean(native))("native publication primitives", () => {
   it("hashes the same bytes as Node without changing the descriptor position", async () => {
     const root = await tempRoot();
@@ -110,11 +114,12 @@ describe.runIf(Boolean(native))("native publication primitives", () => {
     );
   });
 
-  it("fences a native clone result by identity and hash", async () => {
+  async function cloneFixture(kind: "fenced" | "mismatch") {
     const root = await tempRoot();
-    const sourcePath = path.join(root, "source-fenced");
-    const targetPath = path.join(root, "target-fenced");
-    await fs.writeFile(sourcePath, "clone-fenced-payload");
+    const sourcePath = path.join(root, `source-${kind}`);
+    const targetPath = path.join(root, `target-${kind}`);
+    await fs.writeFile(sourcePath, `clone-${kind}-payload`);
+    let hashCalls = 0;
     __setNativeLoaderForTest(() => ({
       ...native!,
       linkBeneath() {
@@ -126,16 +131,22 @@ describe.runIf(Boolean(native))("native publication primitives", () => {
         return fsSync.openSync(targetPath, "r+");
       },
       closeOwnedFd: fsSync.closeSync,
+      ...(kind === "mismatch" && {
+        async sha256File(fd: number) {
+          const result = await native!.sha256File(fd);
+          return ++hashCalls === 2 ? { ...result, digest: "0".repeat(64) } : result;
+        },
+      }),
     }));
     configureFsSafeNative({ mode: "require" });
+    return { sourcePath, targetPath, strategy: "link-or-copy" as const };
+  }
 
-    const result = await publishFileExclusive({
-      sourcePath,
-      targetPath,
-      strategy: "link-or-copy",
-    });
+  it("fences a native clone result by identity and hash", async () => {
+    const params = await cloneFixture("fenced");
+    const result = await publishFileExclusive(params);
     expect(result.method).toBe("exclusive-copy");
-    await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("clone-fenced-payload");
+    await expect(fs.readFile(params.targetPath, "utf8")).resolves.toBe("clone-fenced-payload");
   });
 
   it("does not retry a terminal native clone normalization failure", async () => {
@@ -169,32 +180,9 @@ describe.runIf(Boolean(native))("native publication primitives", () => {
   });
 
   it("removes a native clone when post-copy hash fencing fails", async () => {
-    const root = await tempRoot();
-    const sourcePath = path.join(root, "source-mismatch");
-    const targetPath = path.join(root, "target-mismatch");
-    await fs.writeFile(sourcePath, "clone-mismatch-payload");
-    let hashCalls = 0;
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      linkBeneath() {
-        throw Object.assign(new Error("force clone"), { code: "EXDEV" });
-      },
-      cloneFileExclusive() {
-        fsSync.copyFileSync(sourcePath, targetPath, fsSync.constants.COPYFILE_EXCL);
-        fsSync.chmodSync(targetPath, 0o600);
-        return fsSync.openSync(targetPath, "r+");
-      },
-      closeOwnedFd: fsSync.closeSync,
-      async sha256File(fd) {
-        const result = await native!.sha256File(fd);
-        hashCalls += 1;
-        return hashCalls === 2 ? { ...result, digest: "0".repeat(64) } : result;
-      },
-    }));
-    configureFsSafeNative({ mode: "require" });
-
-    await expectFsSafeError(publishFileExclusive({ sourcePath, targetPath, strategy: "link-or-copy" }), "path-mismatch");
-    await expect(fs.access(targetPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const params = await cloneFixture("mismatch");
+    await expectFsSafeError(publishFileExclusive(params), "path-mismatch");
+    await expect(fs.access(params.targetPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.runIf(process.platform === "linux")("copies exclusively with copy_file_range", async () => {
@@ -215,22 +203,20 @@ describe.runIf(Boolean(native))("native publication primitives", () => {
   });
 
   itDarwin("falls back for ACL-bearing sources without inheriting the ACL", async () => {
-  const root = await tempRoot();
-  const sourcePath = path.join(root, "source-acl");
-  const targetPath = path.join(root, "target-acl");
-  await fs.writeFile(sourcePath, "private", { mode: 0o600 });
-  execFileSync("chmod", ["+a", "everyone allow read", sourcePath]);
-  __setNativeLoaderForTest(() => ({
-    ...native!,
-    linkBeneath() {
-      throw Object.assign(new Error("force copy"), { code: "EXDEV" });
-    },
-  }));
-  configureFsSafeNative({ mode: "require" });
-  await publishFileExclusive({ sourcePath, targetPath, strategy: "link-or-copy" });
-  expect(execFileSync("ls", ["-lde", targetPath], { encoding: "utf8" })).not.toContain(
-    "everyone:allow read",
-  );
+    const root = await tempRoot();
+    const sourcePath = path.join(root, "source-acl");
+    const targetPath = path.join(root, "target-acl");
+    await fs.writeFile(sourcePath, "private", { mode: 0o600 });
+    execFileSync("chmod", ["+a", "everyone allow read", sourcePath]);
+    __setNativeLoaderForTest(() => ({
+      ...native!,
+      linkBeneath: forceNativeCopy,
+    }));
+    configureFsSafeNative({ mode: "require" });
+    await publishFileExclusive({ sourcePath, targetPath, strategy: "link-or-copy" });
+    expect(execFileSync("ls", ["-lde", targetPath], { encoding: "utf8" })).not.toContain(
+      "everyone:allow read",
+    );
   });
 });
 
@@ -259,9 +245,7 @@ describe.each(publishBackends)("%s publication fallback", (backend) => {
     if (backend === "native") {
       __setNativeLoaderForTest(() => ({
         ...native!,
-        linkBeneath() {
-          throw Object.assign(new Error("force copy"), { code: "EXDEV" });
-        },
+        linkBeneath: forceNativeCopy,
       }));
       configureFsSafeNative({ mode: "require" });
     } else {
