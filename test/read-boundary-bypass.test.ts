@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { resolveAbsolutePathForRead } from "../src/absolute-path.js";
 import { root as openRoot } from "../src/index.js";
 import { openPinnedFileSync } from "../src/pinned-open.js";
@@ -10,18 +10,14 @@ import { openRootFile, openRootFileSync } from "../src/root-file.js";
 import {
   expectFsSafeCode,
   LIST_TRAVERSAL_PAYLOADS,
-  makeTempLayout as makeSecurityTempLayout,
+  useTempLayouts,
   TRAVERSAL_PAYLOADS,
 } from "./helpers/security.js";
 import { allowWindowsFilesystemStalls } from "./helpers/vitest.js";
 
 allowWindowsFilesystemStalls();
 
-const tempDirs: string[] = [];
-
-async function makeTempLayout(prefix: string) {
-  return await makeSecurityTempLayout(prefix, tempDirs);
-}
+const makeTempLayout = useTempLayouts();
 
 type RootRejection = readonly [
   operation: "read" | "open" | "stat" | "list",
@@ -54,10 +50,6 @@ async function expectDirectRootRejections(rootPath: string, absolutePath: string
     if (asyncOpened.ok) await asyncOpened.handle.close();
   }
 }
-
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => fsp.rm(dir, { force: true, recursive: true })));
-});
 
 describe("read boundary bypass attempts", () => {
   it("rejects a payload corpus of traversal, encoded, NUL, Windows, and UNC read attempts", async () => {

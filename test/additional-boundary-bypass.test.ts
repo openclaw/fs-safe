@@ -15,7 +15,7 @@ import { prepareArchiveOutputPath } from "../src/archive-staging.js";
 import { sanitizeTempFileName, tempFile } from "../src/temp-target.js";
 import { walkDirectory, walkDirectorySync } from "../src/walk.js";
 
-const { tempDirs } = useTempDirs();
+const { tempDirs, tempRoot } = useTempDirs();
 
 const ARCHIVE_ESCAPE_PAYLOADS = [
   "../evil.txt",
@@ -29,35 +29,33 @@ const ARCHIVE_ESCAPE_PAYLOADS = [
   "nested\\..\\..\\evil.txt",
 ] as const;
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe("additional helper boundary bypass attempts", () => {
   it("rejects archive traversal payloads before resolving output paths", async () => {
-    const layout = await makeTempLayout("fs-safe-archive-payloads", tempDirs);
+    const root = await tempRoot("fs-safe-archive-payloads-");
 
     for (const payload of ARCHIVE_ESCAPE_PAYLOADS) {
       expect(() => validateArchiveEntryPath(payload), `validate ${payload}`).toThrow();
       await expect(
-        prepareArchiveOutputPath({ destDir: layout.root, relativePath: payload, originalPath: payload }),
+        prepareArchiveOutputPath({ destDir: root, relativePath: payload, originalPath: payload }),
       ).rejects.toThrow();
     }
   });
 
   it("keeps archive output resolution inside the destination for benign weird names", async () => {
-    const layout = await makeTempLayout("fs-safe-archive-literals", tempDirs);
+    const root = await tempRoot("fs-safe-archive-literals-");
     const payloads = ["%2e%2e%2fevil.txt", "..%2fevil.txt", "safe/..hidden/file.txt"];
 
     for (const payload of payloads) {
       validateArchiveEntryPath(payload);
-      const output = resolveArchiveOutputPath({ rootDir: layout.root, relPath: payload, originalPath: payload });
-      expect(output.startsWith(`${layout.root}${path.sep}`)).toBe(true);
+      const output = resolveArchiveOutputPath({ rootDir: root, relPath: payload, originalPath: payload });
+      expect(output.startsWith(`${root}${path.sep}`)).toBe(true);
     }
   });
 
   it("sanitizes temp file names and keeps temp file helpers inside their created directory", async () => {
-    const layout = await makeTempLayout("fs-safe-temp", tempDirs);
+    const root = await tempRoot("fs-safe-temp-");
     expect(sanitizeTempFileName("../../evil.txt")).toBe("evil.txt");
     if (process.platform !== "win32") {
       // On windows "\" is a reserved path separator and cannot appear in a
@@ -67,9 +65,8 @@ describe("additional helper boundary bypass attempts", () => {
     }
     expect(sanitizeTempFileName("\u0000../evil.txt")).toBe("evil.txt");
 
-    const target = await tempFile({ rootDir: layout.root, prefix: "../../prefix", fileName: "../../evil.txt" });
-    tempDirs.push(target.dir);
-    expect(target.dir.startsWith(`${layout.root}${path.sep}`)).toBe(true);
+    const target = await tempFile({ rootDir: root, prefix: "../../prefix", fileName: "../../evil.txt" });
+    expect(target.dir.startsWith(`${root}${path.sep}`)).toBe(true);
     expect(target.path).toBe(path.join(target.dir, "evil.txt"));
     expect(target.file("../../other.txt")).toBe(path.join(target.dir, "other.txt"));
     await target.cleanup();
@@ -77,8 +74,8 @@ describe("additional helper boundary bypass attempts", () => {
   });
 
   it("does not clean up a replacement at a temp file directory path", async () => {
-    const layout = await makeTempLayout("fs-safe-temp-replacement", tempDirs);
-    const target = await tempFile({ rootDir: layout.root, prefix: "download" });
+    const root = await tempRoot("fs-safe-temp-replacement-");
+    const target = await tempFile({ rootDir: root, prefix: "download" });
     const original = `${target.dir}.original`;
     await fsp.rename(target.dir, original);
     await fsp.mkdir(target.dir);
@@ -91,9 +88,9 @@ describe("additional helper boundary bypass attempts", () => {
   });
 
   it("captures exact directory identities for temp file cleanup", async () => {
-    const layout = await makeTempLayout("fs-safe-temp-exact-identity", tempDirs);
+    const root = await tempRoot("fs-safe-temp-exact-identity-");
     const lstat = vi.spyOn(fs, "lstatSync");
-    const target = await tempFile({ rootDir: layout.root, prefix: "download" });
+    const target = await tempFile({ rootDir: root, prefix: "download" });
     expect(lstat).toHaveBeenCalledWith(target.dir, { bigint: true });
 
     lstat.mockClear();
@@ -153,19 +150,19 @@ describe("additional helper boundary bypass attempts", () => {
   it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
     "rejects an invalid walk budget instead of silently becoming unbounded: %s",
     async (budget) => {
-      const layout = await makeTempLayout("fs-safe-walk-budget", tempDirs);
-      expect(() => walkDirectorySync(layout.root, { maxEntries: budget })).toThrow(RangeError);
-      expect(() => walkDirectorySync(layout.root, { maxDepth: budget })).toThrow(RangeError);
-      await expect(walkDirectory(layout.root, { maxEntries: budget })).rejects.toThrow(RangeError);
-      await expect(walkDirectory(layout.root, { maxDepth: budget })).rejects.toThrow(RangeError);
+      const root = await tempRoot("fs-safe-walk-budget-");
+      expect(() => walkDirectorySync(root, { maxEntries: budget })).toThrow(RangeError);
+      expect(() => walkDirectorySync(root, { maxDepth: budget })).toThrow(RangeError);
+      await expect(walkDirectory(root, { maxEntries: budget })).rejects.toThrow(RangeError);
+      await expect(walkDirectory(root, { maxDepth: budget })).rejects.toThrow(RangeError);
     },
   );
 
   it("rejects an unknown standalone symlink policy instead of following it", async () => {
-    const layout = await makeTempLayout("fs-safe-walk-policy", tempDirs);
+    const root = await tempRoot("fs-safe-walk-policy-");
     const invalidOptions = { symlinks: "unexpected" } as never;
-    expect(() => walkDirectorySync(layout.root, invalidOptions)).toThrow(TypeError);
-    await expect(walkDirectory(layout.root, invalidOptions)).rejects.toThrow(TypeError);
+    expect(() => walkDirectorySync(root, invalidOptions)).toThrow(TypeError);
+    await expect(walkDirectory(root, invalidOptions)).rejects.toThrow(TypeError);
   });
 
   it("refuses to trash targets outside explicit allowed roots and does not move them", async () => {

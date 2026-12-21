@@ -3,7 +3,7 @@ import type { MutationDirectoryObservation } from "../../src/pinned-mutation-obs
 import type { PinnedCreatedDirectoryReceipt } from "../../src/pinned-write-types.js";
 import * as writeAdmission from "../../src/root-write-admission.js";
 
-export type MutationAdmissionRequest = Readonly<{
+type MutationAdmissionRequest = Readonly<{
   targetPath: string;
   mutationPath: string;
   phase: "parent" | "parent-create";

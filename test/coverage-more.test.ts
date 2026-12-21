@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errno } from "./helpers/errno.js";
 import { expectFsSafeError } from "./helpers/security.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import { createByteLimitTransform } from "../src/bounded-read-stream.js";
@@ -34,11 +35,6 @@ type SecureDirStat = NonNullable<ResolveSecureTempRootOptions["lstatSync"]> exte
 
 const { tempRoot } = useTempDirs();
 
-
-function nodeError(code: string): Error & { code: string } {
-  return Object.assign(new Error(code), { code });
-}
-
 function dirStat(params?: {
   isDirectory?: boolean;
   isSymbolicLink?: boolean;
@@ -53,9 +49,7 @@ function dirStat(params?: {
   };
 }
 
-afterEach(async () => {
-  vi.restoreAllMocks();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe("secure temp root fallback coverage", () => {
   itPosix("rejects creation without a known UID or descriptor finalization", () => {
@@ -67,7 +61,7 @@ describe("secure temp root fallback coverage", () => {
       getuid: () => undefined,
       lstatSync: vi.fn((candidate: string) => {
         if (candidate === fallbackPath && !created) {
-          throw nodeError("ENOENT");
+          throw errno("ENOENT");
         }
         return dirStat();
       }),

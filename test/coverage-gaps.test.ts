@@ -32,7 +32,7 @@ import {
 } from "../src/string-coerce.js";
 import { movePathToTrash } from "../src/trash.js";
 
-const { tempRoot } = useTempDirs();
+const { tempRoot, tempDirs } = useTempDirs();
 
 
 
@@ -222,13 +222,10 @@ describe("trash helper", () => {
       .toThrow("outside allowed roots");
 
     const dest = await movePathToTrash(filePath, { allowedRoots: [root] });
-    try {
-      expect(path.basename(dest)).toBe("delete-me.txt");
-      expect(fsSync.existsSync(dest)).toBe(true);
-      expect(fsSync.existsSync(filePath)).toBe(false);
-    } finally {
-      await fs.rm(path.dirname(dest), { recursive: true, force: true });
-    }
+    tempDirs.push(path.dirname(dest));
+    expect(path.basename(dest)).toBe("delete-me.txt");
+    expect(fsSync.existsSync(dest)).toBe(true);
+    expect(fsSync.existsSync(filePath)).toBe(false);
   });
 });
 

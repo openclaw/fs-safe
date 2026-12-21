@@ -1,6 +1,6 @@
 import fc, { type Parameters } from "fast-check";
 
-export const PROPERTY_SEED = 0x5eed_c0de;
+const PROPERTY_SEED = 0x5eed_c0de;
 
 const WINDOWS_RESERVED_ARCHIVE_NAMES = [
   "CON",
@@ -29,7 +29,7 @@ export const WINDOWS_ARCHIVE_PORTABILITY_NAMES = [
   "éc:relative",
 ] as const;
 
-export const windowsArchivePortabilityName = fc.constantFrom(
+const windowsArchivePortabilityName = fc.constantFrom(
   ...WINDOWS_ARCHIVE_PORTABILITY_NAMES,
 );
 
@@ -117,7 +117,7 @@ const safePart = fc
   })
   .map((characters) => characters.join(""));
 
-export const aliasingPathPair = fc.oneof(
+const separatorAliases = [
   fc.tuple(safePart, safePart).map(([parent, child]) => [
     `${parent}/${child}`,
     `${parent}//${child}`,
@@ -126,23 +126,18 @@ export const aliasingPathPair = fc.oneof(
     `${parent}/${child}`,
     `${parent}/./${child}`,
   ] as const),
+] as const;
+const unicodeAlias = safePart.map((part) => [`${part}/café`, `${part}/cafe\u0301`] as const);
+
+export const aliasingPathPair = fc.oneof(
+  ...separatorAliases,
   fc.tuple(safePart, safePart).map(([parent, child]) => [
     `${parent}/${child}`,
     `./${parent}/${child}`,
   ] as const),
-  safePart.map((part) => [`${part}/café`, `${part}/cafe\u0301`] as const),
+  unicodeAlias,
   safePart.map((part) => [`${part}/value`, `${part}/value.`] as const),
   safePart.map((part) => [`${part}/value`, `${part}/value `] as const),
 );
 
-export const archiveAliasingPathPair = fc.oneof(
-  fc.tuple(safePart, safePart).map(([parent, child]) => [
-    `${parent}/${child}`,
-    `${parent}//${child}`,
-  ] as const),
-  fc.tuple(safePart, safePart).map(([parent, child]) => [
-    `${parent}/${child}`,
-    `${parent}/./${child}`,
-  ] as const),
-  safePart.map((part) => [`${part}/café`, `${part}/cafe\u0301`] as const),
-);
+export const archiveAliasingPathPair = fc.oneof(...separatorAliases, unicodeAlias);

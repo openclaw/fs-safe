@@ -1,10 +1,10 @@
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { expect } from "vitest";
+import { trackedTempDir, useTempDirs } from "./vitest.js";
 import { FsSafeError } from "../../src/index.js";
 
-export type TempLayout = {
+type TempLayout = {
   outside: string;
   outsideFile: string;
   root: string;
@@ -27,19 +27,6 @@ export const TRAVERSAL_PAYLOADS = [
   "nested\\..\\..\\secret.txt",
   "C:\\Windows\\win.ini",
   "\\\\server\\share\\secret.txt",
-] as const;
-
-export const LIST_TRAVERSAL_PAYLOADS = [
-  "..",
-  "../",
-  "../../",
-  "nested/../..",
-  "nested/../../outside",
-  "%2e%2e",
-  "%2e%2e%2f",
-  "..\\",
-  "C:\\Windows",
-  "\\\\server\\share",
 ] as const;
 
 export const ESCAPING_WRITE_PAYLOADS = [
@@ -88,13 +75,24 @@ export const WINDOWS_REJECTED_SUSPICIOUS_DIRECTORY_PAYLOADS = [
   "\\\\server\\share",
 ] as const;
 
+export const LIST_TRAVERSAL_PAYLOADS = [
+  ...ESCAPING_DIRECTORY_PAYLOADS,
+  ...LITERAL_SUSPICIOUS_DIRECTORY_PAYLOADS,
+  ...SAFE_REJECTED_SUSPICIOUS_DIRECTORY_PAYLOADS,
+  ...WINDOWS_REJECTED_SUSPICIOUS_DIRECTORY_PAYLOADS,
+] as const;
+
+export function useTempLayouts() {
+  const { tempDirs } = useTempDirs();
+  return (prefix: string) => makeTempLayout(prefix, tempDirs);
+}
+
 export async function makeTempLayout(
   prefix: string,
   tempDirs: string[],
 ): Promise<TempLayout> {
-  const root = await fsp.mkdtemp(path.join(os.tmpdir(), `${prefix}-root-`));
-  const outside = await fsp.mkdtemp(path.join(os.tmpdir(), `${prefix}-outside-`));
-  tempDirs.push(root, outside);
+  const root = await trackedTempDir(`${prefix}-root-`, tempDirs);
+  const outside = await trackedTempDir(`${prefix}-outside-`, tempDirs);
   const outsideFile = path.join(outside, "secret.txt");
   await fsp.writeFile(outsideFile, "outside secret");
   return { outside, outsideFile, root };
