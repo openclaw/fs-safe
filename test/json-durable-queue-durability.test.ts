@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  type JsonDurableQueueEntryPaths,
   ackJsonDurableQueueEntry,
   ensureJsonDurableQueueDirs,
   loadJsonDurableQueueEntry,
@@ -36,15 +37,16 @@ async function fixture(suiteRoot: string) {
   const failedDir = path.join(root, "failed");
   await ensureJsonDurableQueueDirs({ queueDir, failedDir });
   const paths = resolveJsonDurableQueueEntryPaths(queueDir, "job");
-  return { root, queueDir, failedDir, paths };
+  await writeGeneration(paths.jsonPath, 1);
+  return { queueDir, failedDir, paths };
 }
 
-async function writeGeneration(filePath: string, generation: number): Promise<void> {
-  await writeJsonDurableQueueEntry({
-    filePath,
-    entry: { generation },
-    tempPrefix: "queue",
-  });
+function writeGeneration(filePath: string, generation: number) {
+  return writeJsonDurableQueueEntry({ filePath, entry: { generation }, tempPrefix: "queue" });
+}
+
+function loadGeneration(paths: JsonDurableQueueEntryPaths) {
+  return loadJsonDurableQueueEntry<{ generation: number }>({ paths, tempPrefix: "queue" });
 }
 
 function observeDirectorySyncs(events: string[]): void {
@@ -63,9 +65,10 @@ function observeDirectorySyncs(events: string[]): void {
 
 function failDirectorySyncOnce(
   directoryPath: string,
-  failure: Error,
+  message: string,
   occurrence = 1,
-): void {
+): Error {
+  const failure = Object.assign(new Error(message), { code: "EIO" });
   const target = path.resolve(directoryPath);
   const targetReal = fs.realpath(directoryPath).catch(() => target);
   const realOpen = fs.open.bind(fs);
@@ -82,12 +85,12 @@ function failDirectorySyncOnce(
     });
     return handle;
   });
+  return failure;
 }
 
 describe("durable JSON queue transition durability", () => {
   queueTest("syncs claim and acknowledgement directory transitions in order", async (suiteRoot) => {
     const { queueDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
     const events: string[] = [];
     const realLink = fs.link.bind(fs);
     const realRename = fs.rename.bind(fs);
@@ -107,7 +110,7 @@ describe("durable JSON queue transition durability", () => {
       await realUnlink(target);
     });
 
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    await loadGeneration(paths);
     const queueSync = `sync:${path.resolve(queueDir)}`;
     const retirementSync = `sync:${path.join(
       path.resolve(queueDir),
@@ -138,76 +141,50 @@ describe("durable JSON queue transition durability", () => {
   ] as const) {
     queueTest(name, async (suiteRoot) => {
       const { queueDir, paths } = await fixture(suiteRoot);
-      await writeGeneration(paths.jsonPath, 1);
-      failDirectorySyncOnce(queueDir, Object.assign(new Error(message), { code: "EIO" }), occurrence);
+      failDirectorySyncOnce(queueDir, message, occurrence);
 
-      await expect(loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" })).rejects.toThrow(message);
+      await expect(loadGeneration(paths)).rejects.toThrow(message);
       await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
       if (occurrence === 2) {
         await expect(fs.stat(path.join(queueDir, ".fs-safe-retirements"))).resolves.toMatchObject({});
       }
 
       vi.restoreAllMocks();
-      await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-        paths,
-        tempPrefix: "queue",
-      })).resolves.toEqual({ generation: 1 });
+      await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
       await expect(fs.access(paths.jsonPath)).rejects.toMatchObject({ code: "ENOENT" });
     });
   }
 
   queueTest("resyncs a restored replacement before deleting retirement evidence", async (suiteRoot) => {
     const { queueDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    await loadGeneration(paths);
     const recordPath = path.join(queueDir, ".fs-safe-retirements", "job.json");
     const entryPath = path.join(recordPath, "entry");
     await fs.mkdir(recordPath, { recursive: true, mode: 0o700 });
     await fs.writeFile(entryPath, JSON.stringify({ generation: 2 }));
-    failDirectorySyncOnce(
-      queueDir,
-      Object.assign(new Error("restore directory sync failed"), { code: "EIO" }),
-    );
+    failDirectorySyncOnce(queueDir, "restore directory sync failed");
 
-    await expect(loadJsonDurableQueueEntry({
-      paths,
-      tempPrefix: "queue",
-    })).rejects.toThrow("restore directory sync failed");
+    await expect(loadGeneration(paths)).rejects.toThrow("restore directory sync failed");
     await expect(fs.lstat(entryPath, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
     await expect(fs.lstat(paths.jsonPath, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
 
     vi.restoreAllMocks();
-    failDirectorySyncOnce(
-      queueDir,
-      Object.assign(new Error("restore retry sync failed"), { code: "EIO" }),
-    );
-    await expect(loadJsonDurableQueueEntry({
-      paths,
-      tempPrefix: "queue",
-    })).rejects.toThrow("restore retry sync failed");
+    failDirectorySyncOnce(queueDir, "restore retry sync failed");
+    await expect(loadGeneration(paths)).rejects.toThrow("restore retry sync failed");
     await expect(fs.lstat(entryPath, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
 
     vi.restoreAllMocks();
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
     await expect(fs.access(entryPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readFile(paths.jsonPath, "utf8")).resolves.toContain('"generation":2');
   });
 
   queueTest("propagates acknowledgement sync failure and resumes its delivered marker", async (suiteRoot) => {
     const { queueDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
-    failDirectorySyncOnce(
-      queueDir,
-      Object.assign(new Error("ack directory sync failed"), { code: "EIO" }),
-    );
+    await loadGeneration(paths);
+    failDirectorySyncOnce(queueDir, "ack directory sync failed");
 
-    await expect(ackJsonDurableQueueEntry(paths)).rejects.toThrow(
-      "ack directory sync failed",
-    );
+    await expect(ackJsonDurableQueueEntry(paths)).rejects.toThrow("ack directory sync failed");
     await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readFile(paths.deliveredPath, "utf8")).resolves.toContain('"generation": 1');
 
@@ -216,127 +193,78 @@ describe("durable JSON queue transition durability", () => {
     await expect(fs.access(paths.deliveredPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  queueTest("resyncs acknowledgement retries after final marker unlink before completing", async (suiteRoot) => {
-    const { queueDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
-    await expect(loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" }))
-      .resolves.toEqual({ generation: 1 });
-    const failure = Object.assign(new Error("ack final unlink sync failed"), { code: "EIO" });
-    failDirectorySyncOnce(queueDir, failure, 2);
+  for (const [outcome, replacement] of [["completing", false], ["a generation mismatch", true]] as const) {
+    queueTest(`resyncs acknowledgement retries after final marker unlink before ${outcome}`, async (suiteRoot) => {
+      const { queueDir, paths } = await fixture(suiteRoot);
+      await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
+      if (replacement) await writeGeneration(paths.jsonPath, 2);
+      const pending = replacement ? await fs.readFile(paths.jsonPath) : undefined;
+      const failure = failDirectorySyncOnce(queueDir, "ack final unlink sync failed", 2);
 
-    await expect(ackJsonDurableQueueEntry(paths)).rejects.toBe(failure);
-    await expect(fs.access(paths.jsonPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.access(paths.deliveredPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(ackJsonDurableQueueEntry(paths)).rejects.toBe(failure);
+      if (pending) await expect(fs.readFile(paths.jsonPath)).resolves.toEqual(pending);
+      else await expect(fs.access(paths.jsonPath)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(fs.access(paths.deliveredPath)).rejects.toMatchObject({ code: "ENOENT" });
 
-    vi.restoreAllMocks();
-    const retryFailure = Object.assign(new Error("ack retry sync failed"), { code: "EIO" });
-    failDirectorySyncOnce(queueDir, retryFailure, 1);
-    await expect(ackJsonDurableQueueEntry(paths)).rejects.toBe(retryFailure);
+      vi.restoreAllMocks();
+      const retryFailure = failDirectorySyncOnce(queueDir, "ack retry sync failed");
+      await expect(ackJsonDurableQueueEntry(paths)).rejects.toBe(retryFailure);
+      if (pending) await expect(fs.readFile(paths.jsonPath)).resolves.toEqual(pending);
 
-    vi.restoreAllMocks();
-    await expect(ackJsonDurableQueueEntry(paths)).resolves.toBeUndefined();
-  });
-
-  queueTest("resyncs acknowledgement retries after final marker unlink before a generation mismatch", async (suiteRoot) => {
-    const { queueDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
-    await expect(loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" }))
-      .resolves.toEqual({ generation: 1 });
-    await writeGeneration(paths.jsonPath, 2);
-    const pendingBytes = await fs.readFile(paths.jsonPath);
-    const failure = Object.assign(new Error("ack final unlink sync failed"), { code: "EIO" });
-    failDirectorySyncOnce(queueDir, failure, 2);
-
-    await expect(ackJsonDurableQueueEntry(paths)).rejects.toBe(failure);
-    await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.access(paths.deliveredPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.readFile(paths.jsonPath)).resolves.toEqual(pendingBytes);
-
-    vi.restoreAllMocks();
-    const retryFailure = Object.assign(new Error("ack retry sync failed"), { code: "EIO" });
-    failDirectorySyncOnce(queueDir, retryFailure, 1);
-    await expect(ackJsonDurableQueueEntry(paths)).rejects.toBe(retryFailure);
-    await expect(fs.readFile(paths.jsonPath)).resolves.toEqual(pendingBytes);
-
-    vi.restoreAllMocks();
-    await expect(ackJsonDurableQueueEntry(paths)).rejects.toMatchObject({
-      code: "path-mismatch",
-      message: "queue acknowledgement requires a processing claim",
+      vi.restoreAllMocks();
+      if (pending) {
+        await expect(ackJsonDurableQueueEntry(paths)).rejects.toMatchObject({
+          code: "path-mismatch",
+          message: "queue acknowledgement requires a processing claim",
+        });
+        await expect(fs.readFile(paths.jsonPath)).resolves.toEqual(pending);
+      } else {
+        await expect(ackJsonDurableQueueEntry(paths)).resolves.toBeUndefined();
+      }
     });
-    await expect(fs.readFile(paths.jsonPath)).resolves.toEqual(pendingBytes);
-  });
+  }
 
   queueTest("propagates quarantine sync failure and completes the retained hardlink", async (suiteRoot) => {
     const { queueDir, failedDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
-    failDirectorySyncOnce(
-      failedDir,
-      Object.assign(new Error("failed directory sync failed"), { code: "EIO" }),
-      2,
-    );
+    await loadGeneration(paths);
+    const quarantine = () => moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" });
+    failDirectorySyncOnce(failedDir, "failed directory sync failed", 2);
 
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toThrow("failed directory sync failed");
+    await expect(quarantine()).rejects.toThrow("failed directory sync failed");
     const failedPath = path.join(failedDir, "job.json");
-    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({
-      nlink: 2n,
-    });
+    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
     await expect(fs.lstat(failedPath, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
 
     vi.restoreAllMocks();
-    failDirectorySyncOnce(
-      failedDir,
-      Object.assign(new Error("failed retry sync failed"), { code: "EIO" }),
-      2,
-    );
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toThrow("failed retry sync failed");
-    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({
-      nlink: 2n,
-    });
+    failDirectorySyncOnce(failedDir, "failed retry sync failed", 2);
+    await expect(quarantine()).rejects.toThrow("failed retry sync failed");
+    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({ nlink: 2n });
 
     vi.restoreAllMocks();
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).resolves.toBeUndefined();
+    await expect(quarantine()).resolves.toBeUndefined();
     await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.lstat(failedPath, { bigint: true })).resolves.toMatchObject({ nlink: 1n });
   });
 
   queueTest("retries quarantine source-removal sync after the source path is gone", async (suiteRoot) => {
     const { queueDir, failedDir, paths } = await fixture(suiteRoot);
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
-    failDirectorySyncOnce(
-      queueDir,
-      Object.assign(new Error("queue removal sync failed"), { code: "EIO" }),
-    );
+    await loadGeneration(paths);
+    const quarantine = () => moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" });
+    failDirectorySyncOnce(queueDir, "queue removal sync failed");
 
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toThrow("queue removal sync failed");
+    await expect(quarantine()).rejects.toThrow("queue removal sync failed");
     const failedPath = path.join(failedDir, "job.json");
     await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.lstat(failedPath, { bigint: true })).resolves.toMatchObject({ nlink: 1n });
 
     vi.restoreAllMocks();
-    failDirectorySyncOnce(
-      queueDir,
-      Object.assign(new Error("queue removal retry sync failed"), { code: "EIO" }),
-    );
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toThrow("queue removal retry sync failed");
+    failDirectorySyncOnce(queueDir, "queue removal retry sync failed");
+    await expect(quarantine()).rejects.toThrow("queue removal retry sync failed");
     await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
 
     vi.restoreAllMocks();
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).resolves.toBeUndefined();
+    await expect(quarantine()).resolves.toBeUndefined();
     await expect(fs.readFile(failedPath, "utf8")).resolves.toContain('"generation": 1');
   });
 
@@ -347,36 +275,23 @@ describe("durable JSON queue transition durability", () => {
     await fs.mkdir(queueDir);
     const paths = resolveJsonDurableQueueEntryPaths(queueDir, "job");
     await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    await loadGeneration(paths);
+    const quarantine = () => moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" });
     const failedParent = path.join(await fs.realpath(root), "a");
-    failDirectorySyncOnce(
-      failedParent,
-      Object.assign(new Error("failed parent creation sync failed"), { code: "EIO" }),
-    );
+    failDirectorySyncOnce(failedParent, "failed parent creation sync failed");
 
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toThrow("failed parent creation sync failed");
+    await expect(quarantine()).rejects.toThrow("failed parent creation sync failed");
     const failedPath = path.join(failedDir, "job.json");
     await expect(fs.access(failedPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({
-      nlink: 1n,
-    });
+    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({ nlink: 1n });
 
     vi.restoreAllMocks();
-    failDirectorySyncOnce(
-      failedParent,
-      Object.assign(new Error("failed parent creation retry failed"), { code: "EIO" }),
-    );
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toThrow("failed parent creation retry failed");
+    failDirectorySyncOnce(failedParent, "failed parent creation retry failed");
+    await expect(quarantine()).rejects.toThrow("failed parent creation retry failed");
     await expect(fs.access(failedPath)).rejects.toMatchObject({ code: "ENOENT" });
 
     vi.restoreAllMocks();
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).resolves.toBeUndefined();
+    await expect(quarantine()).resolves.toBeUndefined();
     await expect(fs.readFile(failedPath, "utf8")).resolves.toContain('"generation": 1');
   });
 
@@ -403,24 +318,14 @@ describe("durable JSON queue transition durability", () => {
     const queueDir = path.join(root, "a", "b", "queue");
     const failedDir = path.join(root, "c", "failed");
     const nestedParent = path.join(await fs.realpath(root), "a");
-    failDirectorySyncOnce(
-      nestedParent,
-      Object.assign(new Error("nested parent sync failed"), { code: "EIO" }),
-    );
+    failDirectorySyncOnce(nestedParent, "nested parent sync failed");
 
-    await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).rejects.toThrow(
-      "nested parent sync failed",
-    );
+    await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).rejects.toThrow("nested parent sync failed");
     await expect(fs.stat(queueDir)).resolves.toMatchObject({});
 
     vi.restoreAllMocks();
-    failDirectorySyncOnce(
-      nestedParent,
-      Object.assign(new Error("nested parent retry sync failed"), { code: "EIO" }),
-    );
-    await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).rejects.toThrow(
-      "nested parent retry sync failed",
-    );
+    failDirectorySyncOnce(nestedParent, "nested parent retry sync failed");
+    await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).rejects.toThrow("nested parent retry sync failed");
 
     vi.restoreAllMocks();
     await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).resolves.toBeUndefined();
@@ -431,14 +336,9 @@ describe("durable JSON queue transition durability", () => {
     const root = await fs.mkdtemp(path.join(suiteRoot, "fs-safe-queue-directory-sync-"));
     const queueDir = path.join(root, "queue");
     const failedDir = path.join(root, "failed");
-    failDirectorySyncOnce(
-      await fs.realpath(root),
-      Object.assign(new Error("queue parent sync failed"), { code: "EIO" }),
-    );
+    failDirectorySyncOnce(await fs.realpath(root), "queue parent sync failed");
 
-    await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).rejects.toThrow(
-      "queue parent sync failed",
-    );
+    await expect(ensureJsonDurableQueueDirs({ queueDir, failedDir })).rejects.toThrow("queue parent sync failed");
     await expect(fs.stat(queueDir)).resolves.toMatchObject({});
     await expect(fs.access(failedDir)).rejects.toMatchObject({ code: "ENOENT" });
 

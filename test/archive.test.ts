@@ -27,51 +27,33 @@ beforeEach(() => {
   configureFsSafeNative({ mode: "off" });
 });
 
-
-async function withRealpathSymlinkRebindRace<T>(params: {
-  shouldFlip: (realpathInput: string) => boolean;
-  symlinkPath: string;
-  symlinkTarget: string;
-  run: () => Promise<T>;
-}): Promise<T> {
-  const realRealpath = realpathSync.native;
-  let flipped = false;
-  const realpathSpy = vi
-    .spyOn(realpathSync, "native")
-    .mockImplementation((filePath) => {
-      if (!flipped && params.shouldFlip(filePath)) {
-        flipped = true;
-        const resolved = realRealpath(filePath);
-        fsSync.rmSync(params.symlinkPath, { recursive: true, force: true });
-        fsSync.symlinkSync(params.symlinkTarget, params.symlinkPath,
-          process.platform === "win32" ? "junction" : undefined);
-        return resolved;
-      }
-      return realRealpath(filePath);
-    });
-  try {
-    return await params.run();
-  } finally {
-    realpathSpy.mockRestore();
-  }
+async function zipFixture(prefix: string) {
+  const root = await tempRoot(prefix);
+  const archivePath = path.join(root, "pkg.zip");
+  const destDir = path.join(root, "dest");
+  await fs.mkdir(destDir);
+  return { root, archivePath, destDir };
 }
 
-afterEach(async () => {
+async function writeZip(archivePath: string, zip: JSZip, platform: "UNIX" | "DOS" = "DOS") {
+  const bytes = await zip.generateAsync({ type: "nodebuffer", platform });
+  await fs.writeFile(archivePath, bytes);
+  return bytes;
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
   __resetFsSafeNativeConfigForTest();
   __setFsSafeTestHooksForTest(undefined);
 });
 
 describe("archive extraction", () => {
   it("extracts zip archives through safe destination checks", async () => {
-    const root = await tempRoot("fs-safe-archive-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
-    await fs.mkdir(destDir, { recursive: true });
-
+    const { archivePath, destDir } = await zipFixture("fs-safe-archive-");
     const zip = new JSZip();
     zip.file("package/hello.txt", "hi");
     zip.file("package/my file.txt", "space");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, zip);
 
     await extractArchive({ archivePath, destDir, timeoutMs: 15_000 });
     const packageDir = await resolvePackedRootDir(destDir);
@@ -89,7 +71,7 @@ describe("archive extraction", () => {
     await expect(fs.readFile(target, "utf8")).resolves.toBe("original");
     const zip = new JSZip().file(basename, "replacement");
     const archivePath = path.join(directory, "fixture.zip");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, zip);
 
     await extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 });
 
@@ -98,14 +80,8 @@ describe("archive extraction", () => {
   });
 
   it("supports buffer-only ZIP entries while stripping the archive root", async () => {
-    const root = await tempRoot("fs-safe-archive-buffer-only-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
-    await fs.mkdir(destDir);
-    const zip = new JSZip();
-    zip.file("package/hello.txt", "buffer-only");
-    const bytes = await zip.generateAsync({ type: "nodebuffer" });
-    await fs.writeFile(archivePath, bytes);
+    const { archivePath, destDir } = await zipFixture("fs-safe-archive-buffer-only-");
+    const bytes = await writeZip(archivePath, new JSZip().file("package/hello.txt", "buffer-only"));
 
     const loaded = await JSZip.loadAsync(bytes);
     const entry = loaded.file("package/hello.txt");
@@ -130,14 +106,8 @@ describe("archive extraction", () => {
   });
 
   it("copies every byte when staging archive input after short writes", async () => {
-    const root = await tempRoot("fs-safe-archive-short-write-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
-    await fs.mkdir(destDir, { recursive: true });
-
-    const zip = new JSZip();
-    zip.file("package/hello.txt", "hi");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    const { archivePath, destDir } = await zipFixture("fs-safe-archive-short-write-");
+    await writeZip(archivePath, new JSZip().file("package/hello.txt", "hi"));
 
     const realOpen = fs.open.bind(fs);
     let shortened = false;
@@ -182,17 +152,8 @@ describe("archive extraction", () => {
   });
 
   itPosix("preserves executable zip entry modes", async () => {
-    const root = await tempRoot("fs-safe-archive-mode-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
-    await fs.mkdir(destDir, { recursive: true });
-
-    const zip = new JSZip();
-    zip.file("bin/tool", "#!/bin/sh\n", { unixPermissions: 0o100755 });
-    await fs.writeFile(
-      archivePath,
-      await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" }),
-    );
+    const { archivePath, destDir } = await zipFixture("fs-safe-archive-mode-");
+    await writeZip(archivePath, new JSZip().file("bin/tool", "#!/bin/sh\n", { unixPermissions: 0o100755 }), "UNIX");
 
     await extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 });
     const mode = (await fs.stat(path.join(destDir, "bin", "tool"))).mode & 0o777;
@@ -200,15 +161,10 @@ describe("archive extraction", () => {
   });
 
   it("does not truncate existing destination files when zip extraction fails", async () => {
-    const root = await tempRoot("fs-safe-archive-fail-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
-    await fs.mkdir(destDir, { recursive: true });
+    const { archivePath, destDir } = await zipFixture("fs-safe-archive-fail-");
     await fs.writeFile(path.join(destDir, "keep.txt"), "old-content");
 
-    const zip = new JSZip();
-    zip.file("keep.txt", "new-content-that-exceeds-the-entry-limit");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, new JSZip().file("keep.txt", "new-content-that-exceeds-the-entry-limit"));
 
     await expect(
       extractArchive({
@@ -227,15 +183,11 @@ describe("archive extraction", () => {
   });
 
   it("does not remove existing destination directories when zip extraction fails", async () => {
-    const root = await tempRoot("fs-safe-archive-dir-conflict-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
+    const { archivePath, destDir } = await zipFixture("fs-safe-archive-dir-conflict-");
     const conflictDir = path.join(destDir, "conflict");
     await fs.mkdir(conflictDir, { recursive: true });
 
-    const zip = new JSZip();
-    zip.file("conflict", "file-over-dir");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, new JSZip().file("conflict", "file-over-dir"));
 
     await expect(
       extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 }),
@@ -244,19 +196,11 @@ describe("archive extraction", () => {
   });
 
   itPosix("rejects zip symlink entries", async () => {
-    const root = await tempRoot("fs-safe-archive-link-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
+    const { root, archivePath, destDir } = await zipFixture("fs-safe-archive-link-");
     const outsidePath = path.join(root, "outside.txt");
-    await fs.mkdir(destDir, { recursive: true });
     await fs.writeFile(outsidePath, "outside", "utf8");
 
-    const zip = new JSZip();
-    zip.file("link.txt", outsidePath, { unixPermissions: 0o120777 });
-    await fs.writeFile(
-      archivePath,
-      await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" }),
-    );
+    await writeZip(archivePath, new JSZip().file("link.txt", outsidePath, { unixPermissions: 0o120777 }), "UNIX");
 
     await expect(
       extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 }),
@@ -266,9 +210,7 @@ describe("archive extraction", () => {
   });
 
   itPosix("does not clobber out-of-destination file when parent dir is symlink-rebound", async () => {
-    const root = await tempRoot("fs-safe-archive-rebind-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
+    const { root, archivePath, destDir } = await zipFixture("fs-safe-archive-rebind-");
     const outsideDir = path.join(root, "outside");
     const slotDir = path.join(destDir, "slot");
     await fs.mkdir(slotDir, { recursive: true });
@@ -276,38 +218,31 @@ describe("archive extraction", () => {
     const outsideTarget = path.join(outsideDir, "target.txt");
     await fs.writeFile(outsideTarget, "SAFE", "utf8");
 
-    const zip = new JSZip();
-    zip.file("slot/target.txt", "owned");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, new JSZip().file("slot/target.txt", "owned"));
 
-    await withRealpathSymlinkRebindRace({
-      shouldFlip: (realpathInput) => realpathInput === slotDir,
-      symlinkPath: slotDir,
-      symlinkTarget: outsideDir,
-      run: async () => {
-        await expect(
-          extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 }),
-        ).rejects.toMatchObject({
-          code: "destination-symlink-traversal",
-        } satisfies Partial<ArchiveSecurityError>);
-      },
+    const realpath = realpathSync.native;
+    let flipped = false;
+    vi.spyOn(realpathSync, "native").mockImplementation((filePath) => {
+      if (flipped || filePath !== slotDir) return realpath(filePath);
+      flipped = true;
+      const resolved = realpath(filePath);
+      fsSync.rmSync(slotDir, { recursive: true, force: true });
+      fsSync.symlinkSync(outsideDir, slotDir);
+      return resolved;
     });
-
+    await expect(extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 }))
+      .rejects.toMatchObject({ code: "destination-symlink-traversal" } satisfies Partial<ArchiveSecurityError>);
+    expect(flipped).toBe(true);
     await expect(fs.readFile(outsideTarget, "utf8")).resolves.toBe("SAFE");
   });
 
   itPosix("does not cleanup through a swapped zip entry parent before commit", async () => {
-    const root = await tempRoot("fs-safe-archive-cleanup-race-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
+    const { root, archivePath, destDir } = await zipFixture("fs-safe-archive-cleanup-race-");
     const outsideDir = path.join(root, "outside");
     const outsideFile = path.join(outsideDir, "payload.txt");
-    await fs.mkdir(destDir);
     await fs.mkdir(outsideDir);
     await fs.writeFile(outsideFile, "outside");
-    const zip = new JSZip();
-    zip.file("nested/payload.txt", "inside");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, new JSZip().file("nested/payload.txt", "inside"));
     const realMkdir = fs.mkdir.bind(fs);
     let swapped = false;
     vi.spyOn(fs, "mkdir").mockImplementation(async (...args: Parameters<typeof fs.mkdir>) => {
@@ -322,23 +257,19 @@ describe("archive extraction", () => {
 
     await expect(extractArchive({ archivePath, destDir, kind: "zip", timeoutMs: 15_000 }))
       .rejects.toBeTruthy();
+    expect(swapped).toBe(true);
     await expect(fs.readFile(outsideFile, "utf8")).resolves.toBe("outside");
   });
 
   itPosix("rejects zip extraction when a hardlink appears after write", async () => {
-    const root = await tempRoot("fs-safe-archive-hardlink-");
-    const archivePath = path.join(root, "pkg.zip");
-    const destDir = path.join(root, "dest");
+    const { root, archivePath, destDir } = await zipFixture("fs-safe-archive-hardlink-");
     const outsideDir = path.join(root, "outside");
     const outsideAlias = path.join(outsideDir, "payload.bin");
     const extractedPath = path.join(destDir, "package", "payload.bin");
-    await fs.mkdir(destDir, { recursive: true });
     await fs.mkdir(outsideDir, { recursive: true });
     const extractedRealPath = path.join(await fs.realpath(destDir), "package", "payload.bin");
 
-    const zip = new JSZip();
-    zip.file("package/payload.bin", "owned");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, new JSZip().file("package/payload.bin", "owned"));
 
     const realLstat = fsSync.lstatSync.bind(fsSync);
     let linked = false;
@@ -366,18 +297,11 @@ describe("archive extraction", () => {
   });
 
   itPosix("pins the archive file before extraction", async () => {
-    const root = await tempRoot("fs-safe-archive-input-race-");
-    const archivePath = path.join(root, "pkg.zip");
+    const { root, archivePath, destDir } = await zipFixture("fs-safe-archive-input-race-");
     const replacementPath = path.join(root, "replacement.zip");
-    const destDir = path.join(root, "dest");
-    await fs.mkdir(destDir, { recursive: true });
 
-    const zip = new JSZip();
-    zip.file("safe.txt", "safe");
-    await fs.writeFile(archivePath, await zip.generateAsync({ type: "nodebuffer" }));
-    const replacement = new JSZip();
-    replacement.file("owned.txt", "owned");
-    await fs.writeFile(replacementPath, await replacement.generateAsync({ type: "nodebuffer" }));
+    await writeZip(archivePath, new JSZip().file("safe.txt", "safe"));
+    await writeZip(replacementPath, new JSZip().file("owned.txt", "owned"));
 
     const realLstat = fsSync.lstatSync.bind(fsSync);
     let swapped = false;

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type JsonDurableQueueEntryPaths,
   ackJsonDurableQueueEntry,
   ensureJsonDurableQueueDirs,
   loadJsonDurableQueueEntry,
@@ -30,12 +31,27 @@ async function queueFixture(id = "job") {
   return { queueDir, failedDir, paths };
 }
 
-async function writeGeneration(filePath: string, generation: number): Promise<void> {
-  await writeJsonDurableQueueEntry({
-    filePath,
-    entry: { generation },
-    tempPrefix: "queue",
-  });
+function writeGeneration(filePath: string, generation: number) {
+  return writeJsonDurableQueueEntry({ filePath, entry: { generation }, tempPrefix: "queue" });
+}
+
+function loadGeneration(paths: JsonDurableQueueEntryPaths) {
+  return loadJsonDurableQueueEntry<{ generation: number }>({ paths, tempPrefix: "queue" });
+}
+
+function loadPending(queueDir: string) {
+  return loadPendingJsonDurableQueueEntries<{ generation: number }>({ queueDir, tempPrefix: "queue" });
+}
+
+async function claimedJob() {
+  const { queueDir, failedDir, paths } = await queueFixture();
+  await writeGeneration(paths.jsonPath, 1);
+  await loadGeneration(paths);
+  return {
+    paths,
+    failedPath: path.join(failedDir, "job.json"),
+    quarantine: () => moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
+  };
 }
 
 describe("durable queue generation ownership", () => {
@@ -44,15 +60,10 @@ describe("durable queue generation ownership", () => {
     await writeGeneration(paths.processingPath!, 1);
     await writeGeneration(paths.jsonPath, 2);
 
-    await expect(loadJsonDurableQueueEntry({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
 
     await expect(fs.readFile(paths.jsonPath, "utf8")).resolves.toContain('"generation": 2');
-    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain(
-      '"generation": 1',
-    );
+    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain('"generation": 1');
   });
 
   it("claims entries addressed through relative queue paths", async () => {
@@ -63,24 +74,16 @@ describe("durable queue generation ownership", () => {
     );
     await writeGeneration(relativePaths.jsonPath, 1);
 
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths: relativePaths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(relativePaths)).resolves.toEqual({ generation: 1 });
   });
 
   it("claims near-limit queue ids without expanding their path component", async () => {
     const { paths } = await queueFixture("x".repeat(240));
     await writeGeneration(paths.jsonPath, 1);
 
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
 
-    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain(
-      '"generation": 1',
-    );
+    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain('"generation": 1');
   });
 
   it("atomically claims one generation while a producer replaces the source", async () => {
@@ -104,10 +107,7 @@ describe("durable queue generation ownership", () => {
       return await link(sourcePath, targetPath);
     });
 
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 2 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 2 });
 
     await expect(fs.readFile(paths.jsonPath, "utf8")).resolves.toContain('"generation":3');
     await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain('"generation":2');
@@ -118,17 +118,11 @@ describe("durable queue generation ownership", () => {
     await writeGeneration(paths.jsonPath, 1);
     await fs.link(paths.jsonPath, paths.processingPath!);
 
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
     await expect(fs.access(paths.jsonPath)).rejects.toMatchObject({ code: "ENOENT" });
 
     await ackJsonDurableQueueEntry(paths);
-    await expect(loadJsonDurableQueueEntry({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toBeNull();
+    await expect(loadGeneration(paths)).resolves.toBeNull();
   });
 
   it("cleans an empty retirement record before claiming", async () => {
@@ -137,10 +131,7 @@ describe("durable queue generation ownership", () => {
     const recordPath = path.join(queueDir, ".fs-safe-retirements", "job.json");
     await fs.mkdir(recordPath, { recursive: true, mode: 0o700 });
 
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
 
     await expect(fs.access(recordPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -154,21 +145,16 @@ describe("durable queue generation ownership", () => {
     await fs.mkdir(recordPath, { recursive: true, mode: 0o700 });
     await fs.rename(paths.jsonPath, entryPath);
 
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
 
     await expect(fs.access(entryPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({
-      nlink: 1n,
-    });
+    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({ nlink: 1n });
   });
 
   it.each(["stale", "interrupted"] as const)("batch load preserves the next generation after a %s delivered marker", async marker => {
     const { queueDir, paths } = await queueFixture();
     await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    await loadGeneration(paths);
     if (marker === "stale") {
       await fs.copyFile(paths.processingPath!, paths.deliveredPath);
       await fs.unlink(paths.processingPath!);
@@ -176,11 +162,9 @@ describe("durable queue generation ownership", () => {
       await fs.rename(paths.processingPath!, paths.deliveredPath);
     }
     await writeGeneration(paths.jsonPath, 2);
-    if (marker === "stale") await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    if (marker === "stale") await loadGeneration(paths);
 
-    await expect(loadPendingJsonDurableQueueEntries<{ generation: number }>({
-      queueDir, tempPrefix: "queue",
-    })).resolves.toEqual([{ generation: 2 }]);
+    await expect(loadPending(queueDir)).resolves.toEqual([{ generation: 2 }]);
     await expect(fs.access(paths.deliveredPath)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain('"generation": 2');
   });
@@ -188,11 +172,11 @@ describe("durable queue generation ownership", () => {
   it("acknowledges current processing after cleaning a stale delivered marker", async () => {
     const { paths } = await queueFixture();
     await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    await loadGeneration(paths);
     await fs.copyFile(paths.processingPath!, paths.deliveredPath);
     await fs.unlink(paths.processingPath!);
     await writeGeneration(paths.jsonPath, 2);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    await loadGeneration(paths);
 
     await ackJsonDurableQueueEntry(paths);
 
@@ -219,10 +203,7 @@ describe("durable queue generation ownership", () => {
   it("acknowledges only the generation claimed by load", async () => {
     const { paths } = await queueFixture();
     await writeGeneration(paths.jsonPath, 1);
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 1 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 1 });
     await writeGeneration(paths.jsonPath, 2);
 
     await ackJsonDurableQueueEntry(paths);
@@ -230,36 +211,24 @@ describe("durable queue generation ownership", () => {
     await expect(fs.readFile(paths.jsonPath, "utf8")).resolves.toContain('"generation": 2');
     await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.access(paths.deliveredPath)).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(loadJsonDurableQueueEntry<{ generation: number }>({
-      paths,
-      tempPrefix: "queue",
-    })).resolves.toEqual({ generation: 2 });
+    await expect(loadGeneration(paths)).resolves.toEqual({ generation: 2 });
   });
 
   it("quarantines the claimed generation without moving its replacement", async () => {
-    const { queueDir, failedDir, paths } = await queueFixture();
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
+    const { paths, failedPath, quarantine } = await claimedJob();
     await writeGeneration(paths.jsonPath, 2);
 
-    await moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" });
+    await quarantine();
 
-    await expect(fs.readFile(path.join(failedDir, "job.json"), "utf8")).resolves.toContain(
-      '"generation": 1',
-    );
+    await expect(fs.readFile(failedPath, "utf8")).resolves.toContain('"generation": 1');
     await expect(fs.readFile(paths.jsonPath, "utf8")).resolves.toContain('"generation": 2');
   });
 
   it("completes an interrupted hardlink quarantine", async () => {
-    const { queueDir, failedDir, paths } = await queueFixture();
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
-    const failedPath = path.join(failedDir, "job.json");
+    const { paths, failedPath, quarantine } = await claimedJob();
     await fs.link(paths.processingPath!, failedPath);
 
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).resolves.toBeUndefined();
+    await expect(quarantine()).resolves.toBeUndefined();
 
     await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.readFile(failedPath, "utf8")).resolves.toContain('"generation": 1');
@@ -267,35 +236,21 @@ describe("durable queue generation ownership", () => {
   });
 
   it("preserves prior quarantine evidence on a destination collision", async () => {
-    const { queueDir, failedDir, paths } = await queueFixture();
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
-    const failedPath = path.join(failedDir, "job.json");
+    const { paths, failedPath, quarantine } = await claimedJob();
     await fs.writeFile(failedPath, JSON.stringify({ generation: "older-failure" }));
 
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toBeDefined();
+    await expect(quarantine()).rejects.toBeDefined();
     await expect(fs.readFile(failedPath, "utf8")).resolves.toContain("older-failure");
-    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain(
-      '"generation": 1',
-    );
+    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain('"generation": 1');
   });
 
   it("does not treat identical failed content as generation ownership", async () => {
-    const { queueDir, failedDir, paths } = await queueFixture();
-    await writeGeneration(paths.jsonPath, 1);
-    await loadJsonDurableQueueEntry({ paths, tempPrefix: "queue" });
-    const failedPath = path.join(failedDir, "job.json");
+    const { paths, failedPath, quarantine } = await claimedJob();
     await fs.copyFile(paths.processingPath!, failedPath);
 
-    await expect(
-      moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" }),
-    ).rejects.toBeDefined();
+    await expect(quarantine()).rejects.toBeDefined();
 
-    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain(
-      '"generation": 1',
-    );
+    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toContain('"generation": 1');
     const processing = await fs.lstat(paths.processingPath!, { bigint: true });
     const failed = await fs.lstat(failedPath, { bigint: true });
     expect({ dev: processing.dev, ino: processing.ino }).not.toEqual({
@@ -318,16 +273,10 @@ describe("durable queue generation ownership", () => {
     });
     await writeGeneration(paths.jsonPath, 2);
 
-    await expect(loadPendingJsonDurableQueueEntries<{ generation: number }>({
-      queueDir,
-      tempPrefix: "queue",
-    })).resolves.toEqual([{ generation: 1 }]);
+    await expect(loadPending(queueDir)).resolves.toEqual([{ generation: 1 }]);
     expect(seenPaths).toEqual([paths.jsonPath]);
 
     await ackJsonDurableQueueEntry(paths);
-    await expect(loadPendingJsonDurableQueueEntries<{ generation: number }>({
-      queueDir,
-      tempPrefix: "queue",
-    })).resolves.toEqual([{ generation: 2 }]);
+    await expect(loadPending(queueDir)).resolves.toEqual([{ generation: 2 }]);
   });
 });

@@ -37,15 +37,10 @@ for (const variant of ["async", "sync"] as const) {
     }
 
     function observeChildModeOperations(rootDir: string) {
-      let opens = 0;
-      let chmods = 0;
-      let fstats = 0;
-      let lstats = 0;
-      let bigintFstats = 0;
-      let bigintLstats = 0;
-      let opensAtFirstChmod: number | undefined;
-      let fstatsAtFirstChmod: number | undefined;
-      let lstatsAtFirstChmod: number | undefined;
+      const counts = {
+        opens: 0, chmods: 0, fstats: 0, lstats: 0, bigintFstats: 0, bigintLstats: 0,
+        firstChmod: undefined as { opens: number; fstats: number; lstats: number } | undefined,
+      };
       const childFds = new Set<number>();
       const projectChildIdentity = (stat: { dev: number | bigint; ino: number | bigint }) => {
         stat.dev = typeof stat.dev === "bigint" ? 701n : 701;
@@ -53,7 +48,7 @@ for (const variant of ["async", "sync"] as const) {
       };
       observeSyncOpen((args, fd) => {
         if (isWorkspaceChild(rootDir, args[0])) {
-          opens += 1;
+          counts.opens += 1;
           childFds.add(fd);
         }
       });
@@ -62,8 +57,8 @@ for (const variant of ["async", "sync"] as const) {
         const stat = lstat(name, options);
         if (isWorkspaceChild(rootDir, name)) {
           if (supportsNumericIdentityReplay) projectChildIdentity(stat);
-          lstats += 1;
-          if (options?.bigint === true) bigintLstats += 1;
+          counts.lstats += 1;
+          if (options?.bigint === true) counts.bigintLstats += 1;
         }
         return stat;
       });
@@ -72,45 +67,31 @@ for (const variant of ["async", "sync"] as const) {
         const stat = fstat(fd, options);
         if (childFds.has(fd)) {
           if (supportsNumericIdentityReplay) projectChildIdentity(stat);
-          fstats += 1;
-          if (options?.bigint === true) bigintFstats += 1;
+          counts.fstats += 1;
+          if (options?.bigint === true) counts.bigintFstats += 1;
         }
         return stat;
       });
+      function observeChmod(fd: number) {
+        if (!childFds.has(fd)) return;
+        counts.chmods += 1;
+        const { opens, fstats, lstats } = counts;
+        counts.firstChmod ??= { opens, fstats, lstats };
+      }
       if (variant === "async") {
         const fchmod = fsSync.fchmod.bind(fsSync);
         vi.spyOn(fsSync, "fchmod").mockImplementation((fd, mode, callback) => {
-          if (childFds.has(fd)) chmods += 1;
-          if (childFds.has(fd) && opensAtFirstChmod === undefined) {
-            opensAtFirstChmod = opens;
-            fstatsAtFirstChmod = fstats;
-            lstatsAtFirstChmod = lstats;
-          }
+          observeChmod(fd);
           return fchmod(fd, mode, callback);
         });
       } else {
         const fchmod = fsSync.fchmodSync.bind(fsSync);
         vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
-          if (childFds.has(fd)) chmods += 1;
-          if (childFds.has(fd) && opensAtFirstChmod === undefined) {
-            opensAtFirstChmod = opens;
-            fstatsAtFirstChmod = fstats;
-            lstatsAtFirstChmod = lstats;
-          }
+          observeChmod(fd);
           fchmod(fd, mode);
         });
       }
-      return {
-        opens: () => opens,
-        chmods: () => chmods,
-        fstats: () => fstats,
-        lstats: () => lstats,
-        bigintFstats: () => bigintFstats,
-        bigintLstats: () => bigintLstats,
-        opensAtFirstChmod: () => opensAtFirstChmod,
-        fstatsAtFirstChmod: () => fstatsAtFirstChmod,
-        lstatsAtFirstChmod: () => lstatsAtFirstChmod,
-      };
+      return counts;
     }
 
     it.runIf(process.platform !== "win32")(
@@ -121,13 +102,13 @@ for (const variant of ["async", "sync"] as const) {
         const chmodSync = vi.spyOn(fsSync, "chmodSync");
         const workspace = await create(rootDir);
         try {
-          expect(operations.opens()).toBe(1);
-          expect(operations.chmods()).toBe(0);
-          expect(operations.fstats()).toBe(1);
-          expect(operations.lstats()).toBe(2);
+          expect(operations.opens).toBe(1);
+          expect(operations.chmods).toBe(0);
+          expect(operations.fstats).toBe(1);
+          expect(operations.lstats).toBe(2);
           if (supportsNumericIdentityReplay) {
-            expect(operations.bigintFstats()).toBe(0);
-            expect(operations.bigintLstats()).toBe(1);
+            expect(operations.bigintFstats).toBe(0);
+            expect(operations.bigintLstats).toBe(1);
           }
           expect(fsSync.lstatSync(workspace.dir).mode & 0o7777).toBe(0o700);
           expect(chmod).not.toHaveBeenCalled();
@@ -253,22 +234,19 @@ for (const variant of ["async", "sync"] as const) {
         try {
           if (usesDirectCreator) expect(initialMode).toBeDefined();
           else expect(initialMode).toBe(expectedInitialMode);
-          expect(operations.opens()).toBe(1);
-          expect(operations.chmods()).toBe(modeCorrection ? 1 : 0);
-          expect(operations.fstats()).toBe(usesDirectCreator ? 2 : modeCorrection ? 2 : 1);
-          expect(operations.lstats()).toBe(usesDirectCreator
+          expect(operations.opens).toBe(1);
+          expect(operations.chmods).toBe(modeCorrection ? 1 : 0);
+          expect(operations.fstats).toBe(usesDirectCreator || modeCorrection ? 2 : 1);
+          expect(operations.lstats).toBe(usesDirectCreator
             ? modeCorrection ? 2 : 1
             : modeCorrection ? 3 : 2);
           if (supportsNumericIdentityReplay) {
-            expect(operations.bigintFstats()).toBe(usesDirectCreator ? 1 : 0);
-            expect(operations.bigintLstats()).toBe(usesDirectCreator ? 0 : 1);
+            expect(operations.bigintFstats).toBe(usesDirectCreator ? 1 : 0);
+            expect(operations.bigintLstats).toBe(usesDirectCreator ? 0 : 1);
           }
-          expect(operations.opensAtFirstChmod()).toBe(modeCorrection ? 1 : undefined);
-          expect(operations.fstatsAtFirstChmod()).toBe(modeCorrection ? 1 : undefined);
-          // Direct creation consumes its exact fd receipt and needs only the
-          // fresh named check before correction. Other routes keep both checks.
-          expect(operations.lstatsAtFirstChmod()).toBe(modeCorrection
-            ? usesDirectCreator ? 1 : 2
+          // Direct creation already has an exact fd receipt and needs one named check.
+          expect(operations.firstChmod).toEqual(modeCorrection
+            ? { opens: 1, fstats: 1, lstats: usesDirectCreator ? 1 : 2 }
             : undefined);
           expect(fsSync.lstatSync(workspace.dir).mode & 0o7777).toBe(dirMode);
         } finally {
@@ -308,8 +286,8 @@ for (const variant of ["async", "sync"] as const) {
       },
     );
 
-    it("re-observes a missing component that appears with EEXIST", async () => {
-      const base = await tempRoot("fs-safe-workspace-root-eexist-");
+    async function raceComponent(prefix: string, insecure = false) {
+      const base = await tempRoot(prefix);
       const raced = path.join(base, "raced");
       const rootDir = path.join(raced, "root");
       let injected = false;
@@ -317,27 +295,30 @@ for (const variant of ["async", "sync"] as const) {
       if (variant === "async") {
         const mkdir = fs.mkdir.bind(fs);
         vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
-          if (!injected && args[0] === raced) {
-            injected = true;
-            await mkdir(...args);
-            throw eexist();
-          }
-          return await mkdir(...args);
+          if (injected || args[0] !== raced) return await mkdir(...args);
+          injected = true;
+          await mkdir(...args);
+          if (insecure) await fs.chmod(raced, 0o770);
+          throw eexist();
         });
       } else {
         const mkdir = fsSync.mkdirSync.bind(fsSync);
         vi.spyOn(fsSync, "mkdirSync").mockImplementation((...args) => {
-          if (!injected && args[0] === raced) {
-            injected = true;
-            mkdir(...args);
-            throw eexist();
-          }
-          return mkdir(...args);
+          if (injected || args[0] !== raced) return mkdir(...args);
+          injected = true;
+          mkdir(...args);
+          if (insecure) fsSync.chmodSync(raced, 0o770);
+          throw eexist();
         });
       }
+      return { rootDir, raced, injected: () => injected };
+    }
+
+    it("re-observes a missing component that appears with EEXIST", async () => {
+      const { rootDir, raced, injected } = await raceComponent("fs-safe-workspace-root-eexist-");
       const workspace = await create(rootDir);
       try {
-        expect(injected).toBe(true);
+        expect(injected()).toBe(true);
         expect(path.dirname(workspace.dir)).toBe(rootDir);
         if (process.platform !== "win32") {
           expect(fsSync.lstatSync(raced).mode & 0o7777).toBe(0o700);
@@ -349,37 +330,10 @@ for (const variant of ["async", "sync"] as const) {
 
     it.runIf(process.platform !== "win32")(
       "rejects an insecure missing component that appears with EEXIST", async () => {
-        const base = await tempRoot("fs-safe-workspace-root-eexist-insecure-");
-        const raced = path.join(base, "raced");
-        const rootDir = path.join(raced, "root");
-        let injected = false;
-        const eexist = () => Object.assign(new Error("component appeared"), { code: "EEXIST" });
-        if (variant === "async") {
-          const mkdir = fs.mkdir.bind(fs);
-          vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
-            if (!injected && args[0] === raced) {
-              injected = true;
-              await mkdir(...args);
-              await fs.chmod(raced, 0o770);
-              throw eexist();
-            }
-            return await mkdir(...args);
-          });
-        } else {
-          const mkdir = fsSync.mkdirSync.bind(fsSync);
-          vi.spyOn(fsSync, "mkdirSync").mockImplementation((...args) => {
-            if (!injected && args[0] === raced) {
-              injected = true;
-              mkdir(...args);
-              fsSync.chmodSync(raced, 0o770);
-              throw eexist();
-            }
-            return mkdir(...args);
-          });
-        }
+        const { rootDir, injected } = await raceComponent("fs-safe-workspace-root-eexist-insecure-", true);
         const register = vi.spyOn(cleanup, "registerTempPathForExit");
         await expect(create(rootDir)).rejects.toMatchObject({ code: "insecure-permissions" });
-        expect(injected).toBe(true);
+        expect(injected()).toBe(true);
         expect(register).not.toHaveBeenCalled();
         await expect(fs.lstat(rootDir)).rejects.toMatchObject({ code: "ENOENT" });
       },
@@ -428,8 +382,8 @@ for (const variant of ["async", "sync"] as const) {
         const chmodSync = vi.spyOn(fsSync, "chmodSync");
         const fchmod = vi.spyOn(fsSync, "fchmodSync");
         const workspace = await create(rootDir, { dirMode });
-        expect(operations.opens()).toBe(1);
-        expect(operations.chmods()).toBe(0);
+        expect(operations.opens).toBe(1);
+        expect(operations.chmods).toBe(0);
         expect(chmod).not.toHaveBeenCalled();
         expect(chmodSync).not.toHaveBeenCalled();
         expect(fchmod).not.toHaveBeenCalled();
