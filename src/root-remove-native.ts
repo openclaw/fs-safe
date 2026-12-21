@@ -31,16 +31,23 @@ function normalize(error: unknown, details?: FsSafeErrorDetails): unknown {
   return normalizeRemovePathError(error, details);
 }
 
+function assertNotAborted(options: InternalRemoveOptions): void {
+  try { options.signal?.throwIfAborted(); } catch (error) { throw new MutationAuthorityError(error); }
+}
+
+function assertSameEntry(entry: NativeRootRemovalEntry, expected?: NativeRootRemovalEntry): void {
+  if (expected && (entry.dev !== expected.dev || entry.ino !== expected.ino || entry.directory !== expected.directory)) {
+    throw new FsSafeError("path-mismatch", "removal entry changed");
+  }
+}
+
 async function removeNativeLeaf(
   binding: NativeBinding, parent: NativeParentAdmission, target: string,
   options: InternalRemoveOptions,
   boundary: NonNullable<Awaited<ReturnType<typeof captureNonrecursiveRemovalAdmission>>>,
   rootGuardCurrent: boolean,
 ): Promise<void> {
-  const assertNotAborted = () => {
-    try { options.signal?.throwIfAborted(); } catch (error) { throw new MutationAuthorityError(error); }
-  };
-  assertNotAborted();
+  assertNotAborted(options);
   const before = getFsSafeTestHooks()?.beforeRootFallbackMutation;
   if (before) {
     try { await before("remove", target); } catch (error) { throw normalizeRemoveGuardError(error); }
@@ -48,14 +55,12 @@ async function removeNativeLeaf(
   if (options.denyMutations) await assertMutationNotDenied(target, options.denyMutations, { protectAncestors: true });
   const name = path.basename(target);
   const observe = (expected?: NativeRootRemovalEntry) => {
-    assertNotAborted();
+    assertNotAborted(options);
     if (!rootGuardCurrent) boundary.assertCurrent();
     rootGuardCurrent = false;
     try {
       const entry = binding.rootRemovalStat!(parent.fd, name);
-      if (expected && (entry.dev !== expected.dev || entry.ino !== expected.ino || entry.directory !== expected.directory)) {
-        throw new FsSafeError("path-mismatch", "removal entry changed");
-      }
+      assertSameEntry(entry, expected);
       if (entry.symlink && options.mutationSymlinks !== undefined) throw new FsSafeError("symlink", "symlink not allowed", {
         details: { operation: "remove", phase: expected ? "remove" : "inspect", relativePath: "" },
       });
@@ -79,7 +84,7 @@ async function removeNativeLeaf(
     if (!(options.force && isNotFoundPathError(error))) throw normalize(error, { operation: "remove", phase: "remove", relativePath: "" });
   }
   boundary.assertAfterMutation();
-  assertNotAborted();
+  assertNotAborted(options);
 }
 
 export async function removePathInRootNative(
@@ -110,7 +115,6 @@ export async function removePathInRootNative(
   let parent: NativeParentAdmission | undefined;
   let initialEntry: NativeRootRemovalEntry | undefined;
   let initialDirectory: NativeRootRemovalDirectory | undefined;
-  let initialDirectoryAttempted = false;
   let operationError: unknown;
   let failed = false;
   try {
@@ -138,7 +142,6 @@ export async function removePathInRootNative(
         }
         if (initialEntry?.directory) {
           if (!openDirectory) unavailable();
-          initialDirectoryAttempted = true;
           try { initialDirectory = openDirectory(parent.fd, path.basename(target), initialEntry.dev, initialEntry.ino); }
           catch (error) {
             boundary.assertCurrent();
@@ -149,13 +152,13 @@ export async function removePathInRootNative(
             }
           }
         }
+        if (initialEntry) await removeEntries(parent);
+      } else {
+        // The borrowed root guard covers the first leaf sample only without an intervening callback or await.
+        await removeNativeLeaf(binding, parent, target, options, boundary,
+          parentPath === root.rootReal && !options.signal && !options.denyMutations &&
+          !options.assertBeforeMutation && !getFsSafeTestHooks()?.beforeRootFallbackMutation);
       }
-      if (!options.recursive) await removeNativeLeaf(binding, parent, target, options, boundary,
-        // The borrowed Root guard is the complete parent fence. Without an
-        // intervening callback or await, the first leaf sample shares its phase.
-        parentPath === root.rootReal && !options.signal && !options.denyMutations &&
-        !options.assertBeforeMutation && !getFsSafeTestHooks()?.beforeRootFallbackMutation);
-      else if (initialEntry) await removeEntries(parent);
     }
   } catch (error) {
     failed = true;
@@ -188,9 +191,6 @@ export async function removePathInRootNative(
       try { await getFsSafeTestHooks()?.beforeRootFallbackMutation?.("remove", entryPath); }
       catch (error) { throw normalizeRemoveGuardError(error); }
     }
-    function assertNotAborted(): void {
-      try { options.signal?.throwIfAborted(); } catch (error) { throw new MutationAuthorityError(error); }
-    }
     function assertTraversalCurrent(): void {
       for (const guard of guards) {
         try { assertRemovalDirectoryCurrent(guard); } catch (cause) {
@@ -199,7 +199,7 @@ export async function removePathInRootNative(
       }
     }
     function assertCurrent(): void {
-      assertNotAborted();
+      assertNotAborted(options);
       boundary!.assertCurrent();
       assertTraversalCurrent();
     }
@@ -207,9 +207,7 @@ export async function removePathInRootNative(
       assertCurrent();
       try {
         const entry = inspect(fd, name);
-        if (expected && (entry.dev !== expected.dev || entry.ino !== expected.ino || entry.directory !== expected.directory)) {
-          throw new FsSafeError("path-mismatch", "removal entry changed");
-        }
+        assertSameEntry(entry, expected);
         if (entry.symlink && options.mutationSymlinks !== undefined) {
           throw new FsSafeError("symlink", "symlink not allowed", { details: details(entryPath, expected ? "remove" : "inspect") });
         }
@@ -220,8 +218,8 @@ export async function removePathInRootNative(
       }
     }
     async function visit(fd: number, name: string, entryPath: string, depth: number, counted = false): Promise<void> {
-      assertNotAborted();
-      if (options.recursive && ((!counted && examined >= maxEntries) || depth > maxDepth)) {
+      assertNotAborted(options);
+      if ((!counted && examined >= maxEntries) || depth > maxDepth) {
         throw new FsSafeError("too-large", "recursive removal budget exceeded", { details: details(entryPath, "inspect") });
       }
       if (!counted) examined++;
@@ -231,10 +229,11 @@ export async function removePathInRootNative(
       if (!initial.directory && options[nonrecursiveRemovalKind] === "directory") {
         throw new FsSafeError("path-mismatch", "store entry is no longer a directory");
       }
-      if (initial.directory && options.recursive) {
+      if (initial.directory) {
         let directory;
         try {
-          if (depth === 0 && initialDirectoryAttempted) {
+          if (depth === 0) {
+            // The first observation already matched the directory admitted above.
             directory = initialDirectory;
             initialDirectory = undefined;
           } else directory = openDirectory!(fd, name, initial.dev, initial.ino);
@@ -284,11 +283,9 @@ export async function removePathInRootNative(
           }
         }
       }
-      if (options.recursive) {
-        await beforeMutation(entryPath);
-        await assertMutationNotDenied(entryPath, options.denyMutations, { protectAncestors: true });
-        if (!observe(fd, name, entryPath, initial)) return;
-      }
+      await beforeMutation(entryPath);
+      await assertMutationNotDenied(entryPath, options.denyMutations, { protectAncestors: true });
+      if (!observe(fd, name, entryPath, initial)) return;
       if (options.assertBeforeMutation) {
         options.assertBeforeMutation();
         if (!observe(fd, name, entryPath, initial)) return;
@@ -299,7 +296,7 @@ export async function removePathInRootNative(
       }
       boundary!.assertCurrent();
       assertTraversalCurrent();
-      assertNotAborted();
+      assertNotAborted(options);
     }
     await visit(admitted.fd, path.basename(target), target, 0);
   }

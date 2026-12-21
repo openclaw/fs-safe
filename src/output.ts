@@ -6,6 +6,7 @@ import { FsSafeError } from "./errors.js";
 import { fitFileNameToPortableComponent, sanitizeUntrustedFileName } from "./filename.js";
 import { isPathInside } from "./path.js";
 import { root } from "./root.js";
+import { ensureTrailingSep } from "./root-context.js";
 import { tempFile } from "./temp-target.js";
 import { assertNoWindowsPathAlias } from "./windows-path-alias.js";
 import { createAsyncDirectoryGuard, type AsyncDirectoryGuard } from "./directory-guard.js";
@@ -43,10 +44,6 @@ function sanitizedTargetPath(targetPath: string, fallbackFileName?: string): str
   }
   const sanitized = tempFileNameForTarget(targetPath, fallbackFileName);
   return sanitized === basename ? targetPath : path.join(path.dirname(targetPath), sanitized);
-}
-
-function ensureTrailingSep(value: string): string {
-  return value.endsWith(path.sep) ? value : `${value}${path.sep}`;
 }
 
 function toRootPathInput(params: {

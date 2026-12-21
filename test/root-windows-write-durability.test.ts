@@ -23,6 +23,33 @@ async function fixture(defaultDurable?: boolean) {
   return { dir, scoped, target: path.join(dir, "target") };
 }
 
+type OpenObserver = (handle: fs.FileHandle, pathname: string) => void;
+
+function observeOpen(observe: OpenObserver) {
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    observe(handle, String(args[0]));
+    return handle;
+  });
+}
+
+function observeStage(observe: OpenObserver) {
+  observeOpen((handle, pathname) => {
+    if (path.basename(pathname).startsWith(".fs-safe-")) observe(handle, pathname);
+  });
+}
+
+function countPublications(target: string) {
+  const rename = fs.rename.bind(fs);
+  let calls = 0;
+  vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
+    if (String(args[1]) === target) calls++;
+    await rename(...args);
+  });
+  return () => calls;
+}
+
 const operations = ["write", "replace", "create", "exclusive", "writeJson", "createJson"] as const;
 const settings = [
   { label: "default", enabled: true },
@@ -37,18 +64,13 @@ it.each([false, true])("keeps the destination old or absent while buffering (exi
   if (existing) await fs.writeFile(target, "original");
   const entered = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const open = fs.open.bind(fs);
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (path.basename(String(args[0])).startsWith(".fs-safe-")) {
-      const write = handle.write.bind(handle);
-      vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
-        entered.resolve();
-        await resume.promise;
-        return await write(...writeArgs);
-      });
-    }
-    return handle;
+  observeStage(handle => {
+    const write = handle.write.bind(handle);
+    vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
+      entered.resolve();
+      await resume.promise;
+      return await write(...writeArgs);
+    });
   });
   const pending = scoped.write("target", Buffer.from("complete replacement"));
   try {
@@ -69,10 +91,8 @@ it.each(operations.flatMap(operation => settings.map(setting => ({ operation, ..
     if (operation === "replace") await fs.writeFile(target, "original");
     const events: string[] = [];
     const destinationHandles: fs.FileHandle[] = [];
-    const open = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      if (String(args[0]) === target) destinationHandles.push(handle);
+    observeOpen((handle, pathname) => {
+      if (pathname === target) destinationHandles.push(handle);
       const write = handle.write.bind(handle);
       vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
         events.push("write");
@@ -82,7 +102,6 @@ it.each(operations.flatMap(operation => settings.map(setting => ({ operation, ..
       vi.spyOn(handle, "sync").mockImplementation(async () => { events.push("sync"); await sync(); });
       const chmod = handle.chmod.bind(handle);
       vi.spyOn(handle, "chmod").mockImplementation(async mode => { events.push("chmod"); await chmod(mode); });
-      return handle;
     });
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
@@ -123,11 +142,8 @@ it.each(["write", "replace", "create"] as const)("%s reports file sync failure a
   }
   const scoped = await root(dir);
   const error = Object.assign(new Error("sync failed"), { code: "EIO" });
-  const open = fs.open.bind(fs);
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
+  observeOpen(handle => {
     vi.spyOn(handle, "sync").mockRejectedValue(error);
-    return handle;
   });
   await expect(scoped[operation === "replace" ? "write" : operation]("target", "new bytes")).rejects.toBe(error);
   expect(await fs.readdir(dir)).toEqual(operation === "replace" ? ["target"] : []);
@@ -141,16 +157,13 @@ it.each(["stage", "published"].flatMap(phase => [false, true].map(strictFileSync
     const { dir, scoped, target } = await fixture();
     await fs.writeFile(target, "original");
     const failure = Object.assign(new Error("file sync denied"), { code: "EPERM" });
-    const open = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
+    observeOpen(handle => {
       const sync = handle.sync.bind(handle);
       vi.spyOn(handle, "sync").mockImplementation(async () => {
         if (fsSync.fstatSync(handle.fd).isFile() &&
           (phase === "stage" || fsSync.readFileSync(target, "utf8") === "new bytes")) throw failure;
         await sync();
       });
-      return handle;
     });
     const options = { durable: true, strictFileSync };
     await expect(scoped.write("target", "new bytes", options)).rejects.toBe(failure);
@@ -168,11 +181,7 @@ it.each(["write failure", "sync failure", "successful sync"] as const)(
     let stagingPath!: string;
     let opened: fs.FileHandle | undefined;
     const error = Object.assign(new Error("injected failure"), { code: "EIO" });
-    const open = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      const pathname = String(args[0]);
-      if (!path.basename(pathname).startsWith(".fs-safe-")) return handle;
+    observeStage((handle, pathname) => {
       stagingPath = pathname;
       opened = handle;
       const swap = async () => {
@@ -190,7 +199,6 @@ it.each(["write failure", "sync failure", "successful sync"] as const)(
       } else {
         vi.spyOn(handle, "sync").mockImplementation(swap);
       }
-      return handle;
     });
     const result = scoped.write("target", "new bytes");
     if (fault === "successful sync") await expect(result).rejects.toMatchObject({ code: "path-mismatch" });
@@ -205,16 +213,11 @@ it.each(["write failure", "sync failure", "successful sync"] as const)(
 it("preserves a destination created by another writer after staging sync failure", async () => {
   const { dir, scoped, target } = await fixture();
   const error = Object.assign(new Error("sync failed"), { code: "EIO" });
-  const open = fs.open.bind(fs);
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (path.basename(String(args[0])).startsWith(".fs-safe-")) {
-      vi.spyOn(handle, "sync").mockImplementation(async () => {
-        await fs.writeFile(target, "unowned destination", { flag: "wx" });
-        throw error;
-      });
-    }
-    return handle;
+  observeStage(handle => {
+    vi.spyOn(handle, "sync").mockImplementation(async () => {
+      await fs.writeFile(target, "unowned destination", { flag: "wx" });
+      throw error;
+    });
   });
   await expect(scoped.write("target", "new bytes")).rejects.toBe(error);
   expect(await fs.readFile(target, "utf8")).toBe("unowned destination");
@@ -242,36 +245,26 @@ it.each(["regular", "write-only", "read-only", "hardlink", "directory"] as const
     const { dir, scoped, target } = await fixture(false);
     const sentinel = path.join(dir, "sentinel");
     await fs.writeFile(sentinel, "unowned");
-    const open = fs.open.bind(fs);
     let injected = false;
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      if (path.basename(String(args[0])).startsWith(".fs-safe-")) {
-        const write = handle.write.bind(handle);
-        vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
-          const result = await write(...writeArgs);
-          if (!injected) {
-            injected = true;
-            await fs.rm(target, { force: true });
-            if (kind === "regular" || kind === "write-only" || kind === "read-only") {
-              await fs.writeFile(target, "raced ordinary file", {
-                mode: kind === "read-only" ? 0o400 : kind === "write-only" ? 0o200 : 0o600,
-              });
-            }
-            else if (kind === "hardlink") await fs.link(sentinel, target);
-            else await fs.mkdir(target);
+    observeStage(handle => {
+      const write = handle.write.bind(handle);
+      vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
+        const result = await write(...writeArgs);
+        if (!injected) {
+          injected = true;
+          await fs.rm(target, { force: true });
+          if (kind === "regular" || kind === "write-only" || kind === "read-only") {
+            await fs.writeFile(target, "raced ordinary file", {
+              mode: kind === "read-only" ? 0o400 : kind === "write-only" ? 0o200 : 0o600,
+            });
           }
-          return result;
-        });
-      }
-      return handle;
+          else if (kind === "hardlink") await fs.link(sentinel, target);
+          else await fs.mkdir(target);
+        }
+        return result;
+      });
     });
-    const rename = fs.rename.bind(fs);
-    let publications = 0;
-    vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
-      if (String(args[1]) === target) publications++;
-      await rename(...args);
-    });
+    const publications = countPublications(target);
     const options = { durable: false, append: true };
     const pending = scoped.write("target", Buffer.from("complete"), options);
     if (kind === "regular" || kind === "write-only") {
@@ -285,7 +278,7 @@ it.each(["regular", "write-only", "read-only", "hardlink", "directory"] as const
       await expect(pending).rejects.toMatchObject({ code: kind === "hardlink" ? "hardlink" : "path-mismatch" });
     }
     expect(injected).toBe(true);
-    expect(publications).toBe(kind === "regular" || kind === "write-only" ? 1 : 0);
+    expect(publications()).toBe(kind === "regular" || kind === "write-only" ? 1 : 0);
     expect(await fs.readFile(sentinel, "utf8")).toBe("unowned");
   },
 );
@@ -295,27 +288,17 @@ it.each([undefined, "reject"] as const)("rejects a final junction inserted by th
   const outside = await tempRoot("fs-safe-windows-write-outside-");
   const sentinel = path.join(outside, "sentinel");
   await fs.writeFile(sentinel, "unowned");
-  const open = fs.open.bind(fs);
   let written = false;
   let injected = false;
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (path.basename(String(args[0])).startsWith(".fs-safe-")) {
-      const write = handle.write.bind(handle);
-      vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
-        const result = await write(...writeArgs);
-        written = true;
-        return result;
-      });
-    }
-    return handle;
+  observeStage(handle => {
+    const write = handle.write.bind(handle);
+    vi.spyOn(handle, "write").mockImplementation(async (...writeArgs) => {
+      const result = await write(...writeArgs);
+      written = true;
+      return result;
+    });
   });
-  const rename = fs.rename.bind(fs);
-  let publications = 0;
-  vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
-    if (String(args[1]) === target) publications++;
-    await rename(...args);
-  });
+  const publications = countPublications(target);
   await expect(scoped.write("target", Buffer.from("complete"), {
     mutationSymlinks,
     assertBeforeMutation: () => {
@@ -327,7 +310,7 @@ it.each([undefined, "reject"] as const)("rejects a final junction inserted by th
     },
   })).rejects.toMatchObject({ code: "path-mismatch" });
   expect(injected).toBe(true);
-  expect(publications).toBe(0);
+  expect(publications()).toBe(0);
   expect((await fs.lstat(target)).isSymbolicLink()).toBe(true);
   expect(await fs.readFile(sentinel, "utf8")).toBe("unowned");
 });

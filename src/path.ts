@@ -210,11 +210,7 @@ export function splitSafeRelativePath(relativePath: string): string[] {
   if (relativePath.includes("\\")) {
     throw new FsSafeError("invalid-path", "relative path must use forward slashes");
   }
-  if (
-    path.posix.isAbsolute(relativePath) ||
-    path.win32.isAbsolute(relativePath) ||
-    relativePath.startsWith("//")
-  ) {
+  if (path.posix.isAbsolute(relativePath) || path.win32.isAbsolute(relativePath)) {
     throw new FsSafeError("invalid-path", "relative path must not be absolute");
   }
 
