@@ -1,7 +1,5 @@
 # External outputs
 
-
-For sibling staging, `allowDrvfsRenameRecovery` enables the [verified DrvFS exception](atomic.md#drvfs-hidden-rename-recovery). The callback output is hashed before rename and compared after recovery; the same identity, owner, mode, size and parent checks still apply.
 `@openclaw/fs-safe/output` covers the case where another library insists on
 writing to an absolute path you give it. Browser downloads, renderers, media
 tools, and native libraries often have this shape:
@@ -36,6 +34,7 @@ type ExternalFileWriteOptions<T = void> = {
   write: (filePath: string) => Promise<T>;
   maxBytes?: number;
   mode?: number;
+  allowDrvfsRenameRecovery?: boolean; // sibling staging only, default false
   staging?: "workspace" | "sibling"; // default: "workspace"
   producerIsolation?: "private-directory"; // opt-in for sibling staging
   fallbackFileName?: string;          // safe staged-name fallback
@@ -46,6 +45,10 @@ type ExternalFileWriteResult<T = void> = {
   result: T;    // value returned by write()
 };
 ```
+
+For sibling staging, [verified DrvFS recovery](atomic.md#drvfs-hidden-rename-recovery)
+compares the output with its pre-rename digest and retains the identity, owner,
+mode, size, and parent checks.
 
 The requested `path` must name a file. Missing destination parents are created
 by the helper because the operation is "produce this output file under the

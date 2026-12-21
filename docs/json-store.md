@@ -1,12 +1,8 @@
 # JSON store
 
-
-`jsonStore` and `fileStore().json()` accept `allowDrvfsRenameRecovery`, inherited from the parent store unless overridden. See [verified DrvFS recovery](atomic.md#drvfs-hidden-rename-recovery) before enabling this off-by-default exception.
-`jsonStore` is exported from `@openclaw/fs-safe/store`. It is the single-path
-convenience wrapper for `fileStore(...).json(...)`: a small read-modify-write
-handle around a single JSON file. It bakes in atomic writes, explicit fallback
-reads, and optional cross-process locking via
-[`acquireFileLock`](sidecar-lock.md).
+Use `jsonStore()` for a single private state file. Each update serializes the
+read, callback, and write. Enable a [sidecar lock](#locking) when cooperating
+processes share the file.
 
 ```ts
 import { jsonStore } from "@openclaw/fs-safe/store";
@@ -30,21 +26,12 @@ const files = fileStore({ rootDir: "/var/lib/app", private: true });
 const settings = files.json<Settings>("settings.json", { lock: true });
 ```
 
-## When to reach for it
-
-- You have a single JSON state file and want `read / readOr / readRequired / write / update` semantics.
-- You want every write atomic at file mode `0o600` and parents at `0o700` by default.
-- You want optional cross-process locking with one boolean.
-
-For ad-hoc read/write of multiple JSON files, use the standalone helpers in
-[`json`](json.md). For object-style storage of many files at known modes, use
-[`fileStore`](file-store.md) and bind JSON files with `store.json(rel)`.
-
 ## Factory: `jsonStore<T>(options)`
 
 ```ts
 type JsonStoreOptions<T> = {
   filePath: string;
+  allowDrvfsRenameRecovery?: boolean; // default false
   dirMode?: number | "preserve";                   // default 0o700; preserve is rejected for private stores
   mode?: number;                                   // default 0o600
   durable?: boolean;                              // default true
@@ -87,36 +74,24 @@ For `fileStore(...).json(rel, options)`, `options.durable` overrides the parent
 file store's durability, while omission or `undefined` inherits it. Modes,
 identity checks, mutation serialization, and sidecar locking are unchanged.
 
-Each `write`, `update`, or `updateOr` invocation captures the retained options'
+[`allowDrvfsRenameRecovery`](atomic.md#drvfs-hidden-rename-recovery) follows
+the parent store unless overridden. Each mutation captures this setting and the
 `durable` and `trailingNewline` values before queueing, locking, reading, or
 calling the updater. Changes to those options affect later invocations only,
 including when a mutation is waiting behind another operation.
 
 The store does **not** validate the parsed value against `T` at runtime — the cast is unchecked. Wrap with a schema (zod/valibot) if the file might be hand-edited or written by another process you don't control.
 
-## `read()`
+## Reading
 
-Returns the parsed contents, or `undefined` if the file does not exist. Invalid JSON throws (via [`readJsonIfExists`](json.md)).
+| Method | Missing file |
+|---|---|
+| `read()` | Returns `undefined`. |
+| `readOr(fallback)` | Returns the fallback, cloning object values with `structuredClone`. |
+| `readRequired()` | Throws. |
 
-```ts
-const state = await store.read();
-```
-
-## `readOr(fallback)`
-
-Returns the parsed contents or the per-call fallback. Object fallbacks are cloned so callers can safely mutate the returned value:
-
-```ts
-const state = await store.readOr(defaultState);
-```
-
-## `readRequired()`
-
-Strict disk read. Throws when the file is missing or invalid:
-
-```ts
-const state = await store.readRequired();
-```
+All three parse through `Root.readJson()`. Invalid JSON throws a `SyntaxError`.
+A stored JSON `null` is a value and does not select a fallback.
 
 ## `write(value)`
 
@@ -177,9 +152,15 @@ When `lock` is falsy, writes and updates still serialize inside this process by
 canonical file path, including across separate `jsonStore` handles. They offer
 no concurrency guarantees if another process also writes to the file.
 
-Process-wide lock defaults from `configureFsSafeLocks()` apply only after locking is explicitly enabled. They do not make JSON stores lock by default.
+The handle captures [configured lock defaults](config.md#configurefssafelocks-config)
+at construction if you enable locking. With no overrides, both the timeout
+and the stale threshold are 30 seconds.
 
-JSON store locks fail closed on stale sidecars by default. Opt-in `staleRecovery: "remove-if-unchanged"` requires caller approval and uses the same exclusive reclaim guard as the low-level sidecar-lock API.
+JSON stores cannot approve removal of a stale lock. Even with
+`staleRecovery: "remove-if-unchanged"`, `JsonStoreLockOptions` provides no
+`shouldRemoveStaleLock` callback. A stale record that needs approval fails
+closed with `file_lock_stale`. See [file lock recovery](sidecar-lock.md)
+before arranging offline cleanup.
 
 The default `managerKey` namespaces the `FileLockManager` per absolute file
 path. The JSON-store queue is independent of the manager key, so separate
@@ -218,27 +199,6 @@ const counter = jsonStore<{ count: number }>({
 const { count } = await counter.updateOr({ count: 0 }, (prev) => ({ count: prev.count + 1 }));
 console.log("now at", count);
 ```
-
-### Migration on boot
-
-```ts
-const config = jsonStore<Config>({ filePath });
-const current = await config.readOr(defaultConfig);
-if (current.version !== CURRENT_VERSION) {
-  await config.write(migrate(current));
-}
-```
-
-## Difference from raw `writeJson` / `readJsonIfExists`
-
-| `jsonStore` | Raw helpers |
-|---|---|
-| Read-modify-write in one call (`update`). | Compose `readJsonIfExists` + `writeJson` yourself. |
-| Optional cross-process lock with one flag. | Manage `withFileLock` yourself. |
-| Explicit `readOr` / `updateOr` fallbacks. | Caller handles `null` and clones. |
-| Mode/dirMode locked per store. | Per-call. |
-
-`jsonStore` is the right shape when one file owns one piece of state and many call sites read or update it. For one-off writes, the raw helpers are leaner.
 
 ## See also
 

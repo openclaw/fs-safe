@@ -1,6 +1,8 @@
 # Errors
 
-Every failure that's the library's job to surface lands as an `FsSafeError` with a closed `code` union you can branch on. Catch by code, not by message text — messages may change, codes will not.
+Check the error type before branching on its code. `FsSafeError` covers
+filesystem policy and operational failures. Some helpers have [their own errors](#specialty-errors), and parsing, callbacks, and Node I/O can throw
+directly.
 
 Result-based APIs are an exception to throwing: [`pathScope().ensureDir()`](path-scope.md#ensuredir-rel-options)
 and `ensureDirectoryWithinRoot()` return operational failures as
@@ -22,8 +24,7 @@ import { FsSafeError, type FsSafeErrorCode } from "@openclaw/fs-safe";
 ## Shape
 
 ```ts
-class FsSafeError extends Error {
-  readonly name: "FsSafeError";
+declare class FsSafeError extends Error {
   readonly code: FsSafeErrorCode;
   readonly category: "policy" | "operational";
   readonly details?: Readonly<Record<string, unknown>>;
@@ -150,7 +151,7 @@ it is not an existing destination.
 | `already-exists` | `create()`, `createJson()`, `move({ overwrite: false })`. | Target file or directory already at the destination. |
 | `denied-path` | A root mutation matched `denyMutations.paths` or `denyMutations.prefixes`. | Caller configured application-sensitive paths that must not be written, removed, moved, or created. |
 | `device-path` | A read/open target is a known unsafe device or process-fd path. | `/dev/zero`, `/dev/random`, `/dev/stdin`, `/dev/fd/*`, `/proc/*/fd/*`, or a Windows reserved device name. |
-| `hardlink` | Read or copy with `hardlinks: "reject"` saw `nlink > 1`. | File is hardlinked — possibly an alias of an out-of-tree inode. |
+| `hardlink` | A read with `hardlinks: "reject"` or a copy with `sourceHardlinks: "reject"` saw `nlink > 1`. | File is hardlinked — possibly an alias of an out-of-tree inode. |
 | `helper-failed` | A native mechanism or multi-step operational helper failed. | Inspect `cause` and any operation-specific `details`; retrying may be unsafe if the operation partially completed. |
 | `helper-unavailable` | A required native binding or bounded primitive could not be loaded. | Unsupported platform, omitted/missing/incompatible platform package, `FS_SAFE_NATIVE_MODE=off`, or a no-clobber `Root.move()` without safe native parent admission. `auto` falls back only where a safe fallback exists. |
 | `insecure-permissions` | A secure file or path permission check found a mode/ACL that allows broader access than requested. | File or directory is group/world writable/readable; Windows ACL grants broad read. |
@@ -186,27 +187,21 @@ Preview symlinks report `symlink`, preview or descriptor non-files report
 ```ts
 import { FsSafeError } from "@openclaw/fs-safe";
 
-try {
-  await fs.write("../escape.txt", "x");
-} catch (err) {
-  if (!(err instanceof FsSafeError)) throw err;
-  switch (err.code) {
-    case "outside-workspace":
-      return reply(400, "path escapes workspace");
-    case "already-exists":
-      return reply(409, "exists");
-    case "too-large":
-      return reply(413, "too large");
-    case "not-found":
-      return reply(404, "missing");
-    case "symlink":
-    case "device-path":
-    case "hardlink":
-    case "path-mismatch":
-    case "path-alias":
-      return reply(400, "unsafe path");
-    default:
-      throw err;
+async function writeNote(name: string, text: string) {
+  try {
+    await fs.create(name, text);
+    return 201;
+  } catch (err) {
+    if (!(err instanceof FsSafeError)) throw err;
+    switch (err.code) {
+      case "outside-workspace":
+      case "invalid-path":
+        return 400;
+      case "already-exists":
+        return 409;
+      default:
+        throw err;
+    }
   }
 }
 ```
@@ -217,28 +212,16 @@ an exhaustive switch with a `never` assertion instead of a general `default`.
 
 ## Distinguishing from `NodeJS.ErrnoException`
 
-Some failures bubble up as native Node errors (e.g. `EACCES`, `EPERM`, `EISDIR`, `EBUSY`) when they don't map cleanly to a library code. Inspect both:
+Node errors such as `EACCES` and `EPERM` can propagate directly. Use
+[`hasNodeErrorCode`](path.md) to check an unknown value safely.
 
 ```ts
-import { FsSafeError } from "@openclaw/fs-safe";
+import { hasNodeErrorCode } from "@openclaw/fs-safe/path";
 
-try {
-  await op();
-} catch (err) {
-  if (err instanceof FsSafeError) {
-    handleFsSafe(err);
-    return;
-  }
-  const code = (err as NodeJS.ErrnoException).code;
-  if (code === "EACCES" || code === "EPERM") {
-    handleAccess();
-    return;
-  }
-  throw err;
+function isAccessDenied(error: unknown) {
+  return hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM");
 }
 ```
-
-A common pattern is to wrap your domain code in a single try/catch that maps both shapes to your application's typed error format.
 
 On Windows, access-denied failures from native root/open filesystem operations
 use `EPERM` to match Node/libuv and the JavaScript fallback. Security-descriptor
@@ -261,27 +244,9 @@ No read-only failure selects a less restrictive fallback or authorizes a retry.
 
 ## Specialty errors
 
-A handful of helpers throw their own typed errors instead of `FsSafeError`:
-
-- `JsonFileReadError` — thrown by [`readJson`](json.md). Carries `cause` so you can distinguish missing (`ENOENT`) from invalid (`SyntaxError`).
-- `ArchiveLimitError` — thrown by [`extractArchive`](archive.md) when an archive size, entry count, path depth, metadata, or extracted-byte budget is exceeded. The `code` field uses the string values exposed by `ARCHIVE_LIMIT_ERROR_CODE` (for example `archive-entry-path-components-exceeds-limit`).
-- `ArchiveSecurityError` — thrown by extraction when entry policy or destination safety fails. Entry codes are `entry-path`, `entry-link`, and `entry-filtered`; destination codes cover non-directory, symlink, and symlink-traversal failures.
-
-These are exported from their respective subpaths.
-
-## Why `FsSafeError`?
-
-Two reasons it isn't a richer hierarchy of subclasses:
-
-1. **Switch on `code`, don't `instanceof` a tree.** `code` is a closed string union the TypeScript compiler can exhaust-check. Subclasses make `instanceof` ladders that drift over time.
-2. **One catch handler.** Library callers often want a single "is this an `fs-safe` failure?" gate before deciding what to do — `instanceof FsSafeError` plus a switch is the cleanest expression of that.
-
-## See also
-
-- [`root()`](root.md) — every method documents the codes it can throw.
-- [Reading](reading.md) — read-path codes.
-- [Writing](writing.md) — write-path codes.
-- [Archive extraction](archive.md) — `ArchiveLimitError` and `ArchiveSecurityError`.
+- The [standalone JSON readers](json.md) throw `JsonFileReadError` with `reason` set to `"read"` or `"parse"` and preserve the underlying `cause`. The lenient readers return `null` on failure.
+- [Archive operations](archive.md) distinguish `ArchiveFormatError`, `ArchiveLimitError`, and `ArchiveSecurityError`. Use each type's own code union.
+- [File locks](sidecar-lock.md) report contention timeouts and stale owners with `file_lock_timeout` and `file_lock_stale` on ordinary errors.
 
 ## Unsupported no-replace moves
 

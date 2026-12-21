@@ -187,7 +187,8 @@ The compact factory. Returns:
 ```ts
 type TempWorkspace = {
   dir: string;
-  identity: { dev: number | bigint; ino: number | bigint };
+  identity: TempPathIdentityReceipt;
+  exactIdentity?: ExactFileIdentity;
   store: FileStore;
   path(fileName: string): string;
   write(fileName: string, data: string | Uint8Array): Promise<string>;
@@ -261,7 +262,7 @@ does not use this POSIX mode gate. A search-only descriptor remains valid identi
 evidence but is never native traversal authority: compatible cleanup selects
 the JavaScript fallback, while `require-bounded` rejects and leaves the
 unregistered child in place for caller-directed recovery. The compatible
-default retains its fallback even if process-global native mode is `require`;
+default retains its fallback even if native mode is `require`;
 select `require-bounded` to make cleanup capability mandatory for this API.
 
 On Linux, bounded cleanup requires a successful runtime probe of the exact
@@ -303,7 +304,7 @@ traversed and is preserved as `"indeterminate"`, but a leaf replacement removed
 in that irreducible final gap cannot be distinguished after the syscall.
 
 The workspace captures its identity, binding, and descriptors until cleanup.
-Later process-global mode changes or loader resets do not revoke that authority.
+Later native mode changes or loader resets do not revoke that authority.
 Manual, disposal, and process-exit cleanup share one serialized owner,
 registered before store construction; a construction failure after registration
 remains exit-cleanable. Earlier creation failures close retained descriptors
@@ -380,6 +381,7 @@ type TempWorkspaceOptions = {
   prefix: string;           // dir prefix (sanitized)
   dirMode?: number | "preserve"; // new workspace mode; preserve means default 0o700
   mode?: number;            // file write mode; default 0o600
+  trustedWritableAncestors?: readonly string[]; // only with external isolation
   cleanupSafety?: "compatible" | "require-bounded"; // default compatible
 };
 ```
@@ -423,6 +425,7 @@ type TempFileOptions = {
   prefix: string;
   fileName?: string;
   onCleanupError?: (error: unknown) => void;
+  trustedWritableAncestors?: readonly string[]; // only with external isolation
   cleanupSafety?: "compatible" | "require-bounded"; // default compatible
 };
 ```
@@ -728,7 +731,7 @@ type ResolveSecureTempRootOptions = {
   platform?: NodeJS.Platform;
   getuid?: () => number | undefined;
   tmpdir?: () => string;
-  accessSync?: typeof import("node:fs").accessSync;
+  accessSync?: (path: string, mode?: number) => void;
   descriptor?: SecureTempRootDescriptorAdapter; // complete bundle; see below
   lstatSync?: (path: string) => {
     isDirectory(): boolean;

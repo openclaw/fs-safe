@@ -24,6 +24,7 @@ JavaScript raw-sidecar creation passes mode `0o600` to that exclusive open. On P
 Root-backed lock records and reclaim guards retain their admitted parent and native cleanup receipt through publication. Their internal create path uses the same complete-record publication and the same exclusive-create compatibility fallback, while preserving Root mutation policy and exact identity checks. Ordinary Root creates retain their existing publication contract.
 
 ```ts
+import os from "node:os";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 
 const handle = await acquireFileLock("/var/lib/app/state.json", {
@@ -38,7 +39,7 @@ try {
 }
 ```
 
-## Why sidecar?
+## Ownership and process exit
 
 The lock file sits next to the protected resource. If a process crashes mid-lock, the next acquirer notices the held entry, inspects its payload (PID, host, acquired-at timestamp), and decides — via `shouldReclaim` (defaulting to "is the lock older than `staleMs`?") — whether it should keep waiting or fail.
 
@@ -178,9 +179,9 @@ type FileLockAcquireOptions<TPayload extends Record<string, unknown>> = {
 type FileLockRetryOptions = {
   retries?: number;       // number of retry attempts after the first failure
   factor?: number;        // exponential backoff factor (default 1: constant delay)
-  minTimeout?: number;    // initial delay (ms)
-  maxTimeout?: number;    // delay cap (ms)
-  randomize?: boolean;    // jitter
+  minTimeout?: number;    // initial delay in ms (default 50)
+  maxTimeout?: number;    // delay cap in ms (default 1_000)
+  randomize?: boolean;    // jitter (default off)
 };
 ```
 
@@ -473,7 +474,7 @@ final syscall. An observed mismatch fails closed and ambiguous entries remain;
 use OS-enforced directory permissions or a native descriptor-relative primitive
 when that attacker model must be excluded.
 
-Both synchronous helpers consume the [process-wide lock defaults](config.md#configurefssafelocks-config).
+Both synchronous helpers consume the [configured lock defaults](config.md#configurefssafelocks-config).
 A synchronous retry sleep is clamped to the remaining finite deadline, so a long or jittered backoff cannot extend the configured timeout or block forever.
 Per-call options take precedence, including zero values; a per-call `retry`
 object replaces the entire configured retry object. A configured
@@ -514,7 +515,7 @@ Synchronous `shouldReclaim` and `shouldRemoveStaleLock` reject Promise or thenab
 
 If termination skips the relevant cleanup handler or cleanup fails, the sidecar remains. In particular, `process.exit()` skips asynchronous Root cleanup; await explicit release or drain during application-managed graceful shutdown. Once `staleMs` elapses (or your `shouldReclaim` returns true), acquisition fails closed by default instead of deleting by path.
 
-## `withFileLock` — common shape made one-liner
+## `withFileLock`
 
 ```ts
 const result = await withFileLock(
@@ -565,6 +566,7 @@ import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 
 const handle = await acquireFileLock(targetPath, {
   staleMs: 60_000,
+  staleRecovery: "fail-closed",
   payload: () => ({ pid: process.pid }),
   shouldReclaim: ({ payload }) => {
     if (!payload || typeof payload !== "object" || !("pid" in payload)) return true;
@@ -584,8 +586,10 @@ const handle = await acquireFileLock(targetPath, {
 The observed payload is `unknown`, even when this caller writes a typed payload.
 Validate it before reading fields. Permission failures such as `EPERM` do not
 prove that the holder exited. PID checks assume a shared local PID namespace;
-PID reuse can keep a stale lock waiting. This callback classifies staleness,
-not ownership or permission to remove another holder's lock.
+PID reuse can keep a stale lock waiting. This example reports an invalid PID
+as `file_lock_stale` so an operator can investigate. Neither a malformed
+record nor its age proves the holder is dead. Never use this callback as
+removal approval.
 
 `heldByThisProcess` is true when this manager already holds the lock. A `true` result marks the observed sidecar as stale; `staleRecovery` then decides whether acquisition fails closed or attempts caller-approved removal.
 
@@ -593,40 +597,21 @@ not ownership or permission to remove another holder's lock.
 
 The default `staleRecovery: "fail-closed"` never removes third-party sidecars. Use `staleRecovery: "remove-if-unchanged"` only when your app has a reliable owner-liveness policy and can prove a stale owner cannot still be writing.
 
-Opt-in recovery creates an exclusive `<lockPath>.reclaim` directory before the final snapshot check and unlink. Every compliant acquirer waits while that guard exists, so two reclaimers cannot perform the check/unlink race that could delete a fresh replacement lock. If another acquirer creates the replacement during the handoff, its exclusive create wins and the reclaimer leaves it untouched.
+The reclaimer reserves `<lockPath>.reclaim` exclusively. Async Root-backed
+locks use a regular file. Raw locks and synchronous Root locks use a
+directory. Cooperating acquirers wait while either guard exists.
 
-`shouldRemoveStaleLock` receives the exact lock snapshot that fs-safe inspected. The callback must approve that owner as definitely stale. If the callback is missing, returns false, or the file changed, acquisition fails closed or keeps retrying according to the normal retry policy.
+`shouldRemoveStaleLock` must approve the observed owner. The reclaimer checks
+the snapshot again before unlinking. Missing or refused approval fails closed,
+and a changed record requires fresh admission. If a crash leaves a guard,
+recover it offline only after excluding all competing acquirers and proving
+the attempt has stopped.
 
-A process killed during the short reclaim section can leave the empty `.reclaim` directory behind. That ambiguous state intentionally fails closed; remove the guard only under external authority that excludes every competing lock acquirer.
-
-## What sidecar locks defend against
-
-- **Two processes writing the same file at once.** `acquire` serializes the critical section.
-- **Accidentally deleting a fresh lock during stale recovery.** Opt-in removal is serialized by the reclaim guard and rechecks the approved snapshot before unlinking.
-- **Race between simultaneous acquire attempts.** `O_CREAT | O_EXCL` ensures one wins.
-
-## What they do **not** defend against
-
-- **Misbehaving holders that ignore the lock.** Locks are advisory — only callers that go through `acquire` are bound.
-- **Unapproved stale lock deletion.** If a process crashes, use the payload and your own liveness policy before opting into guarded recovery.
-- **Multi-host coordination over network filesystems.** Behavior depends on the underlying filesystem's `O_EXCL` semantics; treat as best-effort.
+Locks coordinate cooperating writers. A hostile peer can still race pathname
+operations. On network filesystems, coordination depends on the server's
+exclusive creation, publication, and visibility guarantees.
 
 ## Common patterns
-
-### Compact under lock
-
-```ts
-await withFileLock(
-  "/var/lib/app/db.sqlite",
-  {
-    staleMs: 30_000,
-    payload: () => ({ pid: process.pid, what: "compact" }),
-  },
-  async () => {
-    await runCompaction();
-  },
-);
-```
 
 ### Try once, give up if held
 
@@ -638,7 +623,9 @@ try {
     async () => await work(),
   );
 } catch (err) {
-  console.log("another process is doing this; skipping");
+  if (!err || typeof err !== "object" || !("code" in err) ||
+      err.code !== "file_lock_timeout") throw err;
+  console.log("Lock unavailable, skipping this attempt");
 }
 ```
 

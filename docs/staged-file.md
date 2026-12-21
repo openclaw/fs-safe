@@ -1,7 +1,5 @@
 ---
 title: Retained-directory staging
-
-`stageFileInDirectory` accepts `allowDrvfsRenameRecovery`. It is off by default and retains exact staged bytes for the [verified DrvFS recovery check](atomic.md#drvfs-hidden-rename-recovery). Restrictive modes are applied before rename when this option is enabled.
 description: "Prepare and publish one file while retaining its original directory for abort cleanup."
 ---
 
@@ -50,9 +48,10 @@ remain with the caller.
 ## API
 
 ```ts
-function stageFileInDirectory(options: {
+declare function stageFileInDirectory(options: {
   directory: string | DirectoryReceipt<Stats | BigIntStats>;
   content: string | Uint8Array;
+  allowDrvfsRenameRecovery?: boolean; // default false
   mode?: number;
 }): Promise<StagedFile>;
 
@@ -72,7 +71,9 @@ by `assertCurrent()`, and before publication; a successful but ineffective
 `chmod` fails with `insecure-permissions`. Final mode verification after
 publication can fail with a `published` receipt while preserving the completed
 file. These are POSIX mode checks, not ACL or ownership admission.
-After rename succeeds and the published entry passes identity validation, the
+With [verified DrvFS recovery](atomic.md#drvfs-hidden-rename-recovery) enabled,
+the helper retains the staged bytes for comparison and can apply restrictive
+modes before rename. By default, after rename and identity validation, the
 owner applies the requested mode through its retained file descriptor. Content
 was synchronized during preparation; publication always synchronizes the parent.
 Modes retaining owner read/write skip the extra mode-only file sync, so a crash

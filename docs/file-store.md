@@ -1,8 +1,8 @@
 # File store
 
-
-Store defaults and write options accept `allowDrvfsRenameRecovery`, including synchronous stores and private writes. Buffered/JSON writes compare bytes during [verified DrvFS recovery](atomic.md#drvfs-hidden-rename-recovery); streamed copies retain metadata checks.
-`fileStore` is exported from `@openclaw/fs-safe/store`. It is a managed wrapper around `root()` for the common "store files under a directory at known modes, prune old ones, hand back absolute paths" pattern. Useful for caches, ingest staging, generated artifacts, anywhere the consumer wants object-style access plus stream and copy primitives.
+Use `fileStore()` for multiple files under one directory with portable keys,
+shared mode and size policies, and optional expiry. Use [`jsonStore()`](json-store.md)
+for a single JSON file.
 
 ```ts
 import {
@@ -13,13 +13,6 @@ import {
   type FileStorePruneOptions,
 } from "@openclaw/fs-safe/store";
 ```
-
-## When to reach for it
-
-- You want a single directory holding files written by your code, with consistent mode bits and atomic placement.
-- You want a `FileStore.write(rel, data)` / `read(rel)` / `pruneExpired(...)` interface.
-- You want to feed a stream into the store with a byte cap.
-- You don't need the full `Root` surface (move, list, mkdir, …); the store can hand you a real `Root` via `.root()` when you do.
 
 ## Factory: `fileStore(options)`
 
@@ -37,6 +30,7 @@ const cache = fileStore({
 | `FileStoreOptions` option | Default | Purpose |
 |---|---|---|
 | `rootDir` | Required | Store directory. |
+| `allowDrvfsRenameRecovery` | `false` | Enables [verified DrvFS recovery](atomic.md#drvfs-hidden-rename-recovery) for supported writes. |
 | `private` | `false` | Use the secret-file atomic path. |
 | `mode` / `dirMode` | `0o600` / `0o700` | File and parent-directory modes; non-private stores also accept `dirMode: "preserve"`. |
 | `maxBytes` | Unset | Store read/write byte limit. |
@@ -44,31 +38,11 @@ const cache = fileStore({
 
 Store and per-call `maxBytes` values must be non-negative safe integers or positive `Infinity`. Zero is an active zero-byte cap; `Infinity` disables the cap. An omitted or explicitly `undefined` per-call value preserves the store-level limit. The same rule applies to buffer writes, streams, copies, async reads, and synchronous reads/writes.
 
-Returns a `FileStore`:
-
-```ts
-type FileStore = {
-  readonly rootDir: string;
-  path(relativePath: string): string;
-  root(): Promise<Root>;
-  write(rel, data: string | Uint8Array, options?): Promise<string>;
-  writeStream(rel, stream: Readable, options?): Promise<string>;
-  copyIn(rel, sourcePath: string, options?): Promise<string>;
-  open(rel, options?): Promise<OpenResult>;
-  read(rel, options?): Promise<ReadResult>;
-  readBytes(rel, options?): Promise<Buffer>;
-  readText(rel, options?): Promise<string>;
-  readTextIfExists(rel, options?): Promise<string | null>;
-  readJson<T = unknown>(rel, options?): Promise<T>;
-  readJsonIfExists<T = unknown>(rel, options?): Promise<T | null>;
-  writeText(rel, data: string | Uint8Array, options?): Promise<string>;
-  writeJson(rel, data: unknown, options?): Promise<string>;
-  json<T = unknown>(rel, options?): JsonStore<T>;
-  remove(rel): Promise<void>;
-  exists(rel): Promise<boolean>;
-  pruneExpired(options: FileStorePruneOptions): Promise<void>;
-};
-```
+With no configured limit, buffered async reads and private `writeStream` and
+`copyIn` use 16 MiB. Sync reads, buffered writes, and non-private streams and
+copies have no default byte cap. Set a finite `maxBytes` for untrusted input.
+As with [Root.open](reading.md#fs-open-rel-options), the caller limits reads
+through the handle returned by `open()`.
 
 `path()` returns the absolute path the store would use, after asserting it stays inside `rootDir`. Useful for logging or for handing to other libraries.
 
@@ -248,7 +222,9 @@ import { Readable } from "node:stream";
 const path = await cache.writeStream("downloads/blob.bin", Readable.from(remoteFetch));
 ```
 
-Streams into a sibling temp with a running byte budget. Aborts the source stream with `too-large` if `maxBytes` is exceeded mid-stream — partial writes are cleaned up.
+Private stores buffer the input in memory before writing through the secret-file
+helper. Non-private stores stage the stream in a temporary file. Both reject
+with `too-large` when the input exceeds `maxBytes`.
 
 Streams honor `durable` in both private modes. Non-private streams stage their
 input and forward the resolved durability option to Root `copyIn` for publication.
@@ -278,20 +254,14 @@ it does not control the publication policy.
 
 ```ts
 type FileStoreWriteOptions = {
+  allowDrvfsRenameRecovery?: boolean;
   durable?: boolean;   // store default, otherwise true
   dirMode?: number | "preserve";
   mode?: number;
   maxBytes?: number;
-  tempPrefix?: string;  // override the default "." + basename
+  tempPrefix?: string;  // retained for compatibility, does not select the stage name
 };
 ```
-
-| `FileStoreWriteOptions` option | Default |
-|---|---|
-| `durable` | Store option, otherwise `true`. |
-| `dirMode` / `mode` | Store directory/file modes. |
-| `maxBytes` | Store byte limit. |
-| `tempPrefix` | Writer-specific temporary prefix. |
 
 The same durability precedence applies to `fileStoreSync().write`,
 `writeText`, and `writeJson`. The synchronous store has no `writeStream` or
@@ -302,7 +272,7 @@ The same durability precedence applies to `fileStoreSync().write`,
 `open`, `read`, `readBytes`, `readText`, and `readJson` delegate to a fresh `Root` with `hardlinks: "reject"` and the store's `maxBytes`. Same return shapes as `Root`.
 Async and sync reads both report `not-file` when the key names a directory;
 stable hardlinks and symlinks retain `hardlink` and `symlink`. The `IfExists`
-methods return their nullish result only for `not-found`. Operational filesystem
+methods return `null` on missing files. Valid JSON `null` gives the same result. Operational filesystem
 read failures use `read-failed` with the Node error retained in `cause`.
 
 ## `remove(rel)` / `exists(rel)`
@@ -346,16 +316,8 @@ are preserved, and a directory that becomes nonempty is left in place.
 
 ## Difference from `Root`
 
-| `FileStore` | `Root` |
-|---|---|
-| Object-style with mode+dirMode baked in. | Method-style boundary; mode is per-call or per-default. |
-| `writeStream` with built-in byte budget. | Manual via `openWritable()`. |
-| `writeText` / `writeJson` return the final absolute path. | `Root.write` / `writeJson` return void. |
-| `copyIn` returns the final absolute path. | `Root.copyIn` returns void. |
-| `pruneExpired` walks by `mtime`. | No prune helper. |
-| Reads delegate via `Root` internally. | The boundary itself. |
-
-If you need richer ops (move, list, append, mkdir), call `store.root()` to get a `Root` and use that.
+Store writes return the final absolute path. Root writes return `void`. Use
+`store.root()` for operations such as moves, listing, and appends.
 
 `FileStore` owns portable key identity; `Root` owns filesystem confinement.
 Existing-object Root lookups intentionally retain broader confined path

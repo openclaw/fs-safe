@@ -1,8 +1,8 @@
 # JSON files
 
-
-`WriteJsonSyncOptions`, used by `writeJsonSync`, and `WriteJsonOptions`, used by `writeJson`, accept `allowDrvfsRenameRecovery` in their options. It is off by default; [verified DrvFS recovery](atomic.md#drvfs-hidden-rename-recovery) compares the serialized bytes and documents the residual inode-reuse risk.
-`@openclaw/fs-safe/json` is the standalone JSON surface: strict and lenient read variants plus atomic JSON writes.
+Use `@openclaw/fs-safe/json` for standalone operations on trusted paths.
+For untrusted filenames use [Root](root.md) or the
+[root-bounded structured readers](#root-bounded-structured-reads).
 
 ```ts
 import {
@@ -20,25 +20,27 @@ import {
 } from "@openclaw/fs-safe/json";
 ```
 
-## Three reads, three failure shapes
+## Reading
 
-Same input, three distinct contracts — pick the one whose error story matches your call site:
+| Reader | Missing file | Other read or parse failure |
+|---|---|---|
+| `readJson`, `readJsonSync` | Throw | Throw |
+| `readJsonIfExists` | Return `null` | Throw |
+| `tryReadJson`, `tryReadJsonSync` | Return `null` | Return `null` |
+
+All five readers accept `{ maxBytes?: number }`. Set a finite limit to bound the
+read to at most `maxBytes + 1` bytes per attempt even when the file grows. A valid JSON
+`null` is indistinguishable from a `null` fallback. The generic type does no
+runtime validation.
 
 ```ts
-await readJson<T>("./manifest.json");      // throws JsonFileReadError on missing or invalid
-await readJsonIfExists<T>("./cache.json"); // returns null on missing; throws on invalid
-await tryReadJson<T>("./optional.json");   // returns null on missing or invalid
+const manifest = await readJson<unknown>("./manifest.json", {
+  maxBytes: 256 * 1024,
+});
 ```
 
-| Helper | Missing file | Invalid JSON |
-|---|---|---|
-| `readJson` | throws | throws |
-| `readJsonIfExists` | `null` | throws |
-| `tryReadJson` | `null` | `null` |
-
-Use `readJson` when missing-or-malformed is a programmer error you want to surface immediately. Use `readJsonIfExists` when "file not there" is normal but malformed bytes should still page someone. Use `tryReadJson` when neither outcome should crash the caller.
-
-`JsonFileReadError` carries `cause` so you can inspect whether the underlying failure was an `ENOENT`, a `SyntaxError`, or something else.
+When a standalone reader throws `JsonFileReadError`, inspect `reason`
+(`"read"` or `"parse"`) and `cause` for the original failure.
 
 On Windows, filesystem path inputs reject NTFS alternate-stream and
 directory-index namespace spellings such as `file:stream` and
@@ -50,47 +52,6 @@ rejected before filesystem access.
 Strict standalone readers retain `JsonFileReadError` and expose the
 `invalid-path` rejection as its cause, lenient `tryReadJson*` calls return
 `null`, and root-bounded readers report an `open`/`validation` failure.
-
-## Reading
-
-### `readJson<T>(filePath, options?)`
-
-Async strict reader. Throws `JsonFileReadError` on missing or invalid input. The cast is unchecked — validate the shape with your own schema (zod, valibot, …) if it came from an untrusted source.
-
-```ts
-const manifest = await readJson<Manifest>("./manifest.json");
-const smallManifest = await readJson<Manifest>("./manifest.json", {
-  maxBytes: 256 * 1024,
-});
-```
-
-All standalone readers accept `{ maxBytes?: number }`. When set, the read is
-incremental and consumes no more than `maxBytes + 1` bytes before rejecting, so
-file growth after the initial stat cannot cause an unbounded allocation.
-
-### `readJsonIfExists<T>(filePath, options?)`
-
-Async semi-lenient reader. Returns `null` if the file is missing; throws `JsonFileReadError` if the file exists but cannot be parsed.
-
-```ts
-const cache = (await readJsonIfExists<Cache>("./cache.json")) ?? freshCache();
-```
-
-### `tryReadJson<T>(filePath, options?)`
-
-Async lenient reader. Returns `null` for any failure (missing, unreadable, invalid). The "no fuss" sibling.
-
-```ts
-const optional = (await tryReadJson<Settings>("./settings.json")) ?? defaults;
-```
-
-### `readJsonSync<T>(filePath, options?)`
-
-Synchronous strict reader. Throws `JsonFileReadError` on missing or invalid input, matching the async `readJson` contract.
-
-### `tryReadJsonSync<T>(pathname, options?)`
-
-Synchronous, generic, lenient. Returns `T | null`. Useful in boot paths where you want a typed result without async.
 
 ## Root-bounded structured reads
 
@@ -123,7 +84,10 @@ without making `fs-safe` depend on those formats.
 
 ### `writeJson(filePath, value, options?)`
 
-Async atomic JSON write. `JSON.stringify(value, null, 2)` + sibling-temp + rename. Defaults to file mode `0o600`.
+The async writer uses two-space indentation and [`writeTextAtomic`](atomic.md#writetextatomic).
+The normal path renames a complete sibling file over the destination. The
+[permission-error copy fallback](atomic.md#eperm-and-copy-fallback) can modify
+the destination in place.
 
 ```ts
 await writeJson("./state.json", state, { trailingNewline: true });
@@ -134,7 +98,7 @@ Options:
 ```ts
 type WriteJsonOptions = {
   mode?: number;             // file mode (default 0o600)
-  dirMode?: number | "preserve"; // parent policy; see atomic writes
+  dirMode?: number | "preserve"; // default 0o777 masked by process umask
   trailingNewline?: boolean; // append "\n" if missing (default false)
   durable?: boolean;         // default true; false skips temp/parent fsync
   allowDrvfsRenameRecovery?: boolean; // opt in to verified DrvFS rename recovery (default false)
@@ -159,8 +123,8 @@ adopt a substituted temporary file: a changed identity, type or link count rejec
 the write and leaves the replacement untouched. A swap detected after publication
 also rejects without deleting or changing the replacement.
 
-Pass `{ allowDrvfsRenameRecovery: true }` to enable verified DrvFS rename
-recovery. It is off by default. On `EPERM`/`EEXIST`, its legacy
+The only `WriteJsonSyncOptions` field is `allowDrvfsRenameRecovery`. Both writers accept it. Read the [DrvFS recovery limits](atomic.md#drvfs-hidden-rename-recovery)
+before enabling this option. Independently, on `EPERM`/`EEXIST`, the sync writer's
 compatibility path removes the existing destination and retries the staged-file
 rename, so that fallback is temporarily non-atomic while retaining the staged
 file's `0600` mode; use the async `writeJson()`/`replaceFileAtomic()` surfaces
@@ -175,56 +139,9 @@ writeJsonSync("./prefs.json", { theme: "dark" });
 
 For atomic text writes, use [`writeTextAtomic`](atomic.md) from `@openclaw/fs-safe/atomic`. For in-process serialization, use `createAsyncLock` from the advanced surface, or prefer [`jsonStore`](json-store.md) when you want a JSON-specific read-modify-write helper.
 
-## Common patterns
-
-### Read-modify-write
-
-```ts
-const state = (await readJsonIfExists<State>("./state.json")) ?? initialState();
-state.lastRun = Date.now();
-await writeJson("./state.json", state, { mode: 0o600, dirMode: 0o700 });
-```
-
-### Atomic with secure mode
-
-For credentials or other sensitive JSON, write at mode `0o600`:
-
-```ts
-await writeJson("./auth.json", token, { mode: 0o600, dirMode: 0o700 });
-```
-
-For higher-assurance secrets, prefer the dedicated [secret-file helpers](secret-file.md) — they create the parent directory at `0o700` if missing.
-
-### Strict load on boot
-
-```ts
-let manifest: Manifest;
-try {
-  manifest = await readJson<Manifest>("./manifest.json");
-} catch (err) {
-  if (err instanceof JsonFileReadError) {
-    console.error("manifest unreadable:", err.cause);
-    process.exit(1);
-  }
-  throw err;
-}
-```
-
-### Concurrent readers, single writer
-
-```ts
-const state = await readJsonIfExists<State>("./state.json");
-// missing returns null; malformed JSON still throws
-```
-
-## Error reference
-
-| Throw / return | When |
-|---|---|
-| `null` from `tryReadJson` / `tryReadJsonSync` | Any read or parse failure. |
-| `null` from `readJsonIfExists` | File is missing; invalid or unreadable input still throws. |
-| `JsonFileReadError` | `readJson` or `readJsonIfExists` saw unreadable or invalid input. Inspect `cause`. |
-| Native `NodeJS.ErrnoException` | Lower-level fs errors not wrapped. |
+For credentials, use the [secret-file helpers](secret-file.md) to enforce
+a private directory policy. For concurrent updates use a [JSON store](json-store.md#locking)
+with locking enabled.
 
 ## See also
 

@@ -1,14 +1,8 @@
 # Reading
 
-The `Root` handle exposes five read shapes. Pick the narrowest one that gives you what you need — narrower shapes do less work and surface fewer footguns.
-
-```ts
-const result = await fs.read("notes/today.txt");        // { buffer, containment, realPath, stat }
-const text   = await fs.readText("notes/today.txt");    // string
-const bytes  = await fs.readBytes("image.png");         // Buffer
-const json   = await fs.readJson<Config>("config.json"); // T
-const opened = await fs.open("large.log");               // FileHandle for streaming
-```
+Use `read()` for the full result, `readBytes()` for a buffer, `readText()` for a
+string, or `readJson()` to parse JSON. Use `open()` to stream through an owned
+handle.
 
 ## What every read does
 
@@ -27,23 +21,15 @@ archive extraction, copy, publication, move, directory modes, and supporting loc
 queue, and secret-file operations may still use synchronous metadata or durability
 calls.
 
-Regardless of shape, every read goes through the same boundary checks:
+Reads check the path and the opened file before consuming bytes or returning
+a handle. The default policy rejects symlinks (`symlink`) and regular files
+with multiple links (`hardlink`). To allow directory aliases within the root,
+set `symlinks: "follow-parents-within-root"`. Only `"follow-within-root"` also
+allows a contained final symlink.
 
-1. Resolve the input lexically against the canonical real root.
-2. Reject a lexically explicit unsafe device or process-fd namespace (`device-path`). This check precedes component alias policy because paths such as `/dev/fd` are themselves symlinks on common Linux hosts.
-3. Resolve path components and reject anything that escapes the root (`outside-workspace`).
-4. Reject `..` traversal and absolute spellings when they resolve outside the root. In-root absolute spellings remain accepted; `readAbsolute` makes that intent explicit.
-5. Open with `O_NOFOLLOW` where available. Any remaining symlink in the path triggers `symlink` unless the call's `symlinks` policy is `follow-within-root`.
-6. Compare the pre-open bigint path identity with the open fd, then perform one best-effort final admission: check the captured root identity, compare the policy-aware pathname with the fd, freshly canonicalize and re-admit that target inside the captured root, compare its exact bigint identity without following a final symlink with the fd, and check the root again. Both final pathname observations run even when their spellings match. An observed swap triggers `path-mismatch` or `outside-workspace`; a missing final path triggers `not-found`.
-7. If `hardlinks: "reject"`, refuse files with `nlink > 1` (`hardlink`), including links introduced before either fresh final pathname observation. Root-file helpers apply the same final check when `rejectHardlinks` is enabled; directory admission is unaffected.
-8. If `maxBytes` is set, refuse reads larger than the cap (`too-large`).
-
-The final fence closes a rejected descriptor before any Root read consumes bytes or
-`open()` hands the descriptor to its caller. It is a sequence of filesystem
-observations, not an atomic kernel pathname/open primitive, so a hostile peer can
-still race the namespace after the last observation. Standalone absolute-file
-helpers have no captured `Root` identity and do not claim this replacement-root
-fence; use a `Root` for untrusted paths.
+See the [read-side security model](security-model.md#symlinks-read-side) for
+the order of identity checks and the remaining race window. Standalone
+absolute-file helpers have no captured Root identity.
 
 ## Read shapes
 
@@ -52,7 +38,7 @@ fence; use a `Root` for untrusted paths.
 The full result. Use it when you need both the bytes and the verified `realPath` or `stat`:
 
 ```ts
-const { buffer, containment, realPath, stat } = await fs.read("notes/today.txt");
+const { buffer, containment, exactIdentity, realPath, stat } = await fs.read("notes/today.txt");
 console.log(`${stat.size} bytes at ${realPath}`);
 ```
 
@@ -82,11 +68,11 @@ type Config = { tokens: string[] };
 const config = await fs.readJson<Config>("config.json");
 ```
 
-For tighter control over malformed-or-missing JSON, use the standalone helpers in [`@openclaw/fs-safe/json`](json.md): `tryReadJson` (returns `null` on missing/invalid) vs `readJson` (throws).
+For trusted paths outside the Root API, see the [standalone JSON helpers](json.md).
 
 ### `fs.open(rel, options?)`
 
-Returns a `FileHandle` plus `containment: "best-effort"`, the verified `realPath`, and `stat`. Use this for streaming or partial reads, and **always close the handle**:
+Returns an `OpenResult` with a `FileHandle` in `handle`, `containment: "best-effort"`, `realPath`, `exactIdentity`, and `stat`. Use this for streaming or partial reads, and **always close the handle**.
 
 `open()` accepts `RootOpenOptions`: the read symlink and hardlink policies,
 without `maxBytes`. It does not consume bytes or apply the Root's read-size
@@ -116,7 +102,8 @@ type RootReadOptions = {
 };
 ```
 
-For the byte-consuming read methods, `maxBytes` is enforced eagerly: the library reads up to `maxBytes + 1` and throws `too-large` if there is more, so a hostile target cannot silently exhaust memory. Values must be non-negative safe integers or positive `Infinity`; zero is an active cap, while `Infinity` disables it. Explicitly forwarding `undefined` preserves the Root default.
+Buffered Root reads default to `DEFAULT_ROOT_MAX_BYTES` (16 MiB), exported
+from both the main entry and `@openclaw/fs-safe/root`. With a finite cap, the library reads up to `maxBytes + 1` and throws `too-large` if there is more. Values must be non-negative safe integers or positive `Infinity`; zero is an active cap, while `Infinity` disables it. Explicitly forwarding `undefined` preserves the Root default.
 
 Safe reads always add the platform's nonblocking open flag where available so a raced FIFO cannot pin a worker indefinitely. Whole-file reads continue after short chunks, including on WSL 9p mounts; a short read alone is not treated as EOF. This also applies when the byte cap is disabled.
 
@@ -234,24 +221,7 @@ previously returned descriptors. Opening after close returns a validation
 failure with code `invalid-path`. Keep batches scoped to one operation rather
 than retaining them as a process-wide filesystem cache.
 
-## Common errors
-
-- **`outside-workspace`** — relative path escaped the root, or `readAbsolute` got an absolute path outside.
-- **`not-found`** — the file is gone.
-- **`not-file`** — you read a directory or a non-regular file (FIFO, socket, …).
-- **`device-path`** — the path targets a known unsafe device or process fd path.
-- **`symlink`** — a path component is a symlink and the policy is `reject`.
-- **`path-mismatch`** — opened fd identity did not match the resolved path. Almost always a TOCTOU swap by something else.
-- **`hardlink`** — `hardlinks: "reject"` saw `nlink > 1`.
-- **`too-large`** — read exceeded `maxBytes`.
-
-See [Errors](errors.md) for the full list.
-
-## See also
-
-- [Writing](writing.md) — companion verbs for produce-side I/O.
-- [JSON files](json.md) — standalone strict/lenient JSON helpers.
-- [Secure file reads](secure-file.md) — pinned absolute file reads with permission checks.
+For failures, see the [error code reference](errors.md#code-reference).
 
 ## Exact identity metadata
 

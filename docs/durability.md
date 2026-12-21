@@ -430,6 +430,7 @@ type PublishFileExclusiveFailureDetails = {
     | "rename-create" | "rename-verify"
     | "directory-sync";
   targetCreated: boolean;
+  exactTargetIdentity?: ExactFileIdentity;
   targetIdentity?: { dev: number | bigint; ino: number | bigint };
   cleanup: "removed" | "preserved" | "unknown";
   directorySync?: { status: "failed"; code?: string };

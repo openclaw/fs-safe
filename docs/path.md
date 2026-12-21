@@ -1,6 +1,8 @@
 # Path helpers
 
-`@openclaw/fs-safe/path` is the lower-level lexical and canonical path surface — useful when you have your own logic that needs to know "is this path inside that directory" without going through `root()` or `pathScope()`.
+Use `@openclaw/fs-safe/path` to compare paths or inspect errors. A path
+comparison cannot pin a subsequent open. Use [Root](root.md) for I/O on
+caller-supplied names.
 
 ```ts
 import {
@@ -18,10 +20,6 @@ import {
   hasNodeErrorCode,
 } from "@openclaw/fs-safe/path";
 ```
-
-Path helpers are deliberately a subpath import so the main entry stays focused
-on the root capability, its shared configuration, errors, and external-output
-helper.
 
 ## Boundary checks
 
@@ -126,77 +124,16 @@ The check is intentionally not a normal consumer policy knob. Safe read APIs rej
 
 `true` if the error has code `ENOENT` (file or directory missing) or `ENOTDIR` (a path component is not a directory).
 
-```ts
-try {
-  await fs.readFile(p);
-} catch (err) {
-  if (isNotFoundPathError(err)) return null;
-  throw err;
-}
-```
-
 ### `isSymlinkOpenError(err)`
 
-`true` if the error indicates a symlink-related open failure (typically `ELOOP` or platform-specific symlink rejections from `O_NOFOLLOW`).
+Returns `true` for `ELOOP`, `EINVAL`, and `ENOTSUP`. Interpret these codes
+in the context of a no-follow open. Other operations can return them for
+unrelated reasons.
 
 ### `hasNodeErrorCode(err, code)`
 
-Generic helper. `true` if `err` is a `NodeJS.ErrnoException` with the matching `code` string.
-
-```ts
-if (hasNodeErrorCode(err, "EACCES")) return reply(403);
-```
-
-## When to use these vs `root()`
-
-| Path helpers | `root()` |
-|---|---|
-| Pure functions over absolute path strings. | Boundary handle with method-style I/O. |
-| No I/O performed (except `safeRealpathSync`/`safeStatSync`). | Every method goes to disk. |
-| Fits inside other helpers / validation pipelines. | Standalone consumer of caller-supplied paths. |
-
-If you're writing a validator that says "is this safe?" without performing the operation, the path helpers are the right tool. If you're going to perform the read or write, use `root()` so the boundary check is fused with the operation.
-
-## Common patterns
-
-### "Resolve, then assert it's inside my dir"
-
-```ts
-import { isPathInsideWithRealpath, isNotFoundPathError } from "@openclaw/fs-safe/path";
-
-let canonical: string;
-try {
-  canonical = await fs.realpath(input);
-} catch (err) {
-  if (isNotFoundPathError(err)) return reply(404);
-  throw err;
-}
-if (!isPathInsideWithRealpath("/srv/uploads", canonical)) {
-  return reply(403);
-}
-```
-
-### Cache realpaths in a request scope
-
-```ts
-const cache = new Map<string, string>();
-for (const p of inputs) {
-  const real = safeRealpathSync(p, cache);
-  if (real && isPathInside(root, real)) keep.push(real);
-}
-```
-
-### Branch on `ENOENT` vs other errors
-
-```ts
-try {
-  return await fs.readFile(p);
-} catch (err) {
-  if (isNotFoundPathError(err)) return null;
-  if (hasNodeErrorCode(err, "EACCES")) return null;
-  throw err;
-}
-```
+Returns `true` for a non-null object with the matching `code` property.
+The object need not be an `Error`. See [error handling](errors.md).
 
 ## Path-policy helpers
 
