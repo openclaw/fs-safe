@@ -60,11 +60,11 @@ await fs.move("notes/today.txt", "notes/yesterday.txt");
 await fs.remove("notes/yesterday.txt");
 ```
 
-The default no-clobber `move()` requires native support. Linux `auto` can
+The default no-clobber `move()` requires native support. On Linux and Android, `auto` can
 fall back when no-replace rename is unsupported; its directory fallback can
 replace a concurrently created empty directory. Use native `require` when
 that must fail closed. See the [move contract](writing.md#fs-move-from-to-options).
-Pass `{ overwrite: true }` when replacement is intended.
+A move can fail after publication. Check both names before recovery.
 
 `remove()` removes files and empty directories by default. For a non-empty
 directory, pass `{ recursive: true }`; use `maxEntries`, `maxDepth`, and `signal`

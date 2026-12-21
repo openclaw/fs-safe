@@ -143,17 +143,6 @@ import { resolveRegularFileAppendFlags } from "@openclaw/fs-safe/regular-file";
 const flags = resolveRegularFileAppendFlags();
 ```
 
-## Difference from `Root` methods
-
-| `regular-file` | `Root` |
-|---|---|
-| Absolute paths only. | Relative to the root. |
-| Verifies path and descriptor identity around reads. | Enforces the same checks within a trusted root. |
-| Caller must be confident the path is trusted. | Boundary check is automatic. |
-| Stat reports missing explicitly; reads throw on missing/non-file. | Throws `FsSafeError` with `code`. |
-
-If your call site already trusts the path (it came from your own config, not a caller), `regular-file` is a thinner, faster surface. If the path is caller-influenced, prefer `root()` or wrap in [`pathScope()`](path-scope.md).
-
 ## Creating a missing file
 
 A stat result cannot reserve the path. To seed a file without replacing a

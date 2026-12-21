@@ -571,10 +571,11 @@ Rename one path inside the root to another. Defaults to no clobber:
 
 ```ts
 await fs.move("incoming/foo.txt", "archive/foo.txt");
-await fs.move("incoming/foo.txt", "archive/foo.txt", { overwrite: true });
 ```
 
-Both `from` and `to` are bounded; `..` in either is rejected.
+Both paths must stay inside the root. Create the destination parent first.
+Pass `overwrite: true` only when you intend to replace a destination. Never
+retry a failed move with replacement just because the first call rejected.
 
 Mutation policy is captured at call start; changes to caller-owned denial arrays
 apply to later moves. For live cancellation or revocation, throw from
@@ -586,8 +587,9 @@ descriptor-relative no-replace rename. If the helper or safe parent admission
 is unavailable, the call fails with `helper-unavailable`. After dispatch it
 rechecks both parent identities; rejection does not imply rollback.
 
-On Linux filesystems that reject `renameat2(RENAME_NOREPLACE)`, `auto` uses the
-same retained parents and rechecks the source identity before falling back:
+On Linux and Android, when the filesystem rejects `renameat2(RENAME_NOREPLACE)`
+as unsupported and the addon provides a fallback, `auto` retains the parents
+and rechecks the source identity before falling back:
 
 - Regular files use `linkat` without following symlinks, verify the exact
   source/target inode pair with two links, then recheck the source before
@@ -605,10 +607,11 @@ same retained parents and rechecks the source identity before falling back:
 
 `require` does not take these fallbacks. Use
 [`isNoReplaceUnsupported(error)`](errors.md#unsupported-no-replace-moves) to
-classify the capability refusal. File fallback failures after link publication
-leave the target intact and report `details.publication: "published"` plus
-`details.sourceRemoval`; callers must inspect that partial state before retrying.
-There is no automatic rollback or crash-durability guarantee.
+classify a capability refusal. If the link/unlink fallback reports a failure
+after creating the target, inspect `details.publication` and `details.sourceRemoval`.
+Later parent verification or descriptor cleanup can also fail after a move
+without those details. Recheck both names, identities, and your authority before
+recovery. There is no automatic rollback or crash-durability guarantee.
 
 Linux without `openat2` uses the [guarded native parent walk](native.md#linux-without-openat2).
 The move uses `renameat2(RENAME_NOREPLACE)` or the Linux auto fallbacks above;

@@ -264,7 +264,10 @@ the fallback is unavailable for this move. No link-capability cache is populated
 Consumers need not inspect internal native cause codes.
 The classifier is diagnostic; it does not authorize a replacing retry.
 
-When a Root file move's link/unlink fallback fails after creating the target,
+A later parent check or descriptor close can fail after a successful move.
+Missing publication details do not prove that the target was left unchanged.
+
+When the link/unlink fallback itself reports a failure after creating the target,
 `details.operation` is `"move"`, `details.fallback` is `"link-unlink"`, and
 `details.publication` is `"published"` (the link was created, not a guarantee
 that a concurrent actor has left it unchanged). `details.sourceRemoval` is:

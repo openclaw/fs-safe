@@ -660,23 +660,10 @@ preserves the existing move and source-identity behavior.
 
 ## Test injection
 
-Both `replaceFileAtomic` and `replaceFileAtomicSync` accept a `fileSystem` option that overrides the small set of `fs` calls they make. Pass a stub in unit tests to assert order, simulate `EPERM`, or capture the temp filename:
-
-```ts
-import realFs from "node:fs/promises";
-
-const ops: string[] = [];
-await replaceFileAtomic({
-  filePath: "/var/lib/app/state.txt",
-  content: "hi",
-  fileSystem: {
-    promises: {
-      ...realFs,
-      rename: async (...args) => { ops.push("rename"); return realFs.rename(...args); },
-    },
-  },
-});
-```
+Use the `fileSystem` option on `replaceFileAtomic` or `replaceFileAtomicSync`
+to observe operation order or simulate failures in tests. If the adapter
+forwards calls to Node, run the test in a fresh temporary directory and
+remove it in `finally`.
 
 The synchronous adapter type `ReplaceFileAtomicSyncFileSystem` includes an
 optional `fchmodSync` method.

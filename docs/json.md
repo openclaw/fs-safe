@@ -86,8 +86,10 @@ without making `fs-safe` depend on those formats.
 
 The async writer uses two-space indentation and [`writeTextAtomic`](atomic.md#writetextatomic).
 The normal path renames a complete sibling file over the destination. The
-[permission-error copy fallback](atomic.md#eperm-and-copy-fallback) can modify
-the destination in place.
+[copy fallback](atomic.md#eperm-and-copy-fallback) on `EPERM` or `EEXIST`
+removes the old destination before exclusively creating a new file. Readers
+can observe a missing or partial file. A failed copy can leave it that way.
+Use `replaceFileAtomic()` with its default fallback policy if you require rename.
 
 ```ts
 await writeJson("./state.json", state, { trailingNewline: true });
@@ -105,8 +107,8 @@ type WriteJsonOptions = {
 };
 ```
 
-`durable: false` preserves atomic temp-file replacement but skips the temp-file
-and parent-directory `fsync` calls. Use it only for reconstructible JSON state
+`durable: false` skips file and parent-directory synchronization without
+changing the fallback policy. Use it only for reconstructible JSON state
 where lower latency matters more than crash-durability.
 
 `dirMode: "preserve"` follows the [atomic parent policy](atomic.md): existing
@@ -127,8 +129,8 @@ The only `WriteJsonSyncOptions` field is `allowDrvfsRenameRecovery`. Both writer
 before enabling this option. Independently, on `EPERM`/`EEXIST`, the sync writer's
 compatibility path removes the existing destination and retries the staged-file
 rename, so that fallback is temporarily non-atomic while retaining the staged
-file's `0600` mode; use the async `writeJson()`/`replaceFileAtomic()` surfaces
-when fallback policy must be explicit.
+file's `0600` mode; use `replaceFileAtomic()` directly
+when you need to control fallback policy.
 
 Its private sibling temporary name is independent of the destination basename,
 so staging does not lengthen a valid destination filename.

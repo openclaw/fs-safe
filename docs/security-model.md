@@ -301,7 +301,7 @@ metadata and compression formats.
 
 | Mechanism | Reported containment | Boundary |
 |---|---|---|
-| Linux native with `openat2` | `kernel-atomic` | `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)` resolves and opens under the root in one kernel operation. |
+| Linux native with `openat2` | `kernel-atomic` | `openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_MAGICLINKS` resolves and opens under the root in one kernel operation. |
 | Linux native without `openat2` | `best-effort` | A no-follow `openat` component walk retains each parent, follows admitted in-root relative symlinks, and rechecks exact directory/link identities and link targets before and after the final open. |
 | [Android arm64](native.md#android-arm64-api-26-and-newer) | `best-effort` | Android uses the guarded component walk and never probes `openat2`. |
 | macOS native | `best-effort` | macOS 15.4 and newer use `O_RESOLVE_BENEATH` first; older kernels use the guarded `openat(O_NOFOLLOW)` component walk. Both verify the opened descriptor with `F_GETPATH`. |
