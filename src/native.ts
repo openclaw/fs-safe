@@ -12,9 +12,12 @@ import { getFsSafeNativeConfig, getNativeModeSetting } from "./native-config.js"
 
 export type { NativeBinding } from "./native-binding.js";
 
+// Bun can expose a data module under a synthetic file:///data: URL.
+const hasFileModuleUrl = import.meta.url.startsWith("file:") &&
+  !(process.versions.bun && /^file:\/\/\/data:[\w.+-]+\/[\w.+-]+(?:;[^,;/]+)*;base64,[\w+/%-]+={0,2}$/i.test(import.meta.url));
 let moduleRequire: ReturnType<typeof createRequire> | undefined;
 function getModuleRequire(): ReturnType<typeof createRequire> {
-  // Embedded modules without a file URL fail inside the normal native load path.
+  if (!hasFileModuleUrl) throw new TypeError("native addon resolution requires a file-backed module");
   return moduleRequire ??= createRequire(import.meta.url);
 }
 // Native registration creates process-lifetime housekeeping. Use the import
@@ -69,7 +72,7 @@ export function getNativeFallbackDiagnostic(...capabilities: (keyof NativeBindin
   const target = targetDescription === undefined ? bundledTarget() : selectedTarget;
   const packageName = target === undefined ? undefined : nativePackageForTarget(target);
   // Standalone bundles have no package manifest relative to their module URL.
-  const manifest = import.meta.url.startsWith("file:")
+  const manifest = hasFileModuleUrl
     ? getModuleRequire()("../package.json") as { optionalDependencies: Record<string, string> }
     : undefined;
   const expected = {
