@@ -25,6 +25,32 @@ pub struct TarMeterLimits {
     pub max_manifest_bytes: u64,
 }
 
+impl TarMeterLimits {
+    pub fn from_js(
+        entries: f64,
+        metadata: f64,
+        decoded: f64,
+        manifest: f64,
+        windows_paths: bool,
+    ) -> Result<Self, &'static str> {
+        fn limit(value: f64, maximum: u64, field: &'static str) -> Result<u64, &'static str> {
+            // Check first: min would hide NaN and integer casts saturate.
+            if !value.is_finite() || value < 0.0 {
+                return Err(field);
+            }
+            Ok(value.min(maximum as f64) as u64)
+        }
+
+        Ok(Self {
+            windows_paths,
+            max_entries: limit(entries, u32::MAX as u64, "maxEntries")? as usize,
+            max_meta_entry_bytes: limit(metadata, MAX_SAFE_INTEGER, "maxMetaEntryBytes")?,
+            max_decoded_bytes: limit(decoded, MAX_SAFE_INTEGER, "maxDecodedBytes")?,
+            max_manifest_bytes: limit(manifest, MAX_MANIFEST_BYTES, "maxManifestBytes")?,
+        })
+    }
+}
+
 enum MeterState {
     Header,
     Eof,

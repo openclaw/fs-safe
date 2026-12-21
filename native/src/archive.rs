@@ -11,7 +11,9 @@ use napi::{Env, Error, Result, Status};
 use napi_derive::napi;
 use zip::HasZipMetadata;
 
-use crate::tar_meter::{TarMetadataMeter, TarMeterLimits, MAX_SAFE_INTEGER, MAX_MANIFEST_BYTES};
+use crate::tar_meter::{TarMetadataMeter, TarMeterLimits};
+#[cfg(test)]
+use crate::tar_meter::{MAX_SAFE_INTEGER, MAX_MANIFEST_BYTES};
 use crate::task::{cancellation, checked_max_bytes};
 use crate::{
     NativeResult, native_error, platform, validate_portable_relative_path,
@@ -59,23 +61,14 @@ pub struct NativeTarLimits {
 
 impl NativeTarLimits {
     fn checked(self) -> Result<TarMeterLimits> {
-        Ok(TarMeterLimits {
-            windows_paths: cfg!(windows),
-            max_entries: checked_tar_limit(self.max_entries, "maxEntries", u32::MAX as u64)? as usize,
-            max_meta_entry_bytes: checked_tar_limit(self.max_meta_entry_bytes, "maxMetaEntryBytes", MAX_SAFE_INTEGER)?,
-            max_decoded_bytes: checked_tar_limit(self.max_decoded_bytes, "maxDecodedBytes", MAX_SAFE_INTEGER)?,
-            max_manifest_bytes: checked_tar_limit(self.max_manifest_bytes, "maxManifestBytes", MAX_MANIFEST_BYTES)?,
-        })
+        TarMeterLimits::from_js(
+            self.max_entries,
+            self.max_meta_entry_bytes,
+            self.max_decoded_bytes,
+            self.max_manifest_bytes,
+            cfg!(windows),
+        ).map_err(|field| Error::new(Status::InvalidArg, format!("{field} is out of range")))
     }
-}
-
-fn checked_tar_limit(value: f64, label: &str, maximum: u64) -> Result<u64> {
-    // Validate before min/casting: f64::min would otherwise hide NaN, and N-API
-    // integer conversion would discard an oversized logical entry count.
-    if !value.is_finite() || value < 0.0 {
-        return Err(Error::new(Status::InvalidArg, format!("{label} is out of range")));
-    }
-    Ok(value.min(maximum as f64) as u64)
 }
 
 struct CancellationReader<R> {
@@ -1156,45 +1149,17 @@ mod tests {
 
     #[test]
     fn manifest_is_bounded_before_result_allocation() {
-        let path = temp_path("tar");
-        std::fs::write(&path, fixture_tar()).unwrap();
-        let error = inspect_tar(
-            path.to_str().unwrap(),
-            ArchiveFormat::Tar,
-            limits(1),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap_err();
-        assert!(error.reason.contains("archive-entry-count-exceeds-limit"));
-        std::fs::remove_file(path).unwrap();
+        assert_tar_rejected(
+            &fixture_tar(), limits(1), (99, 1024), "archive-entry-count-exceeds-limit", "entry count",
+        );
     }
 
     #[test]
     fn manifest_paths_and_single_entry_reads_are_bounded() {
-        let path = temp_path("tar");
-        std::fs::write(&path, fixture_tar()).unwrap();
-        let mut bounded = limits(10);
-        bounded.max_manifest_bytes = 3;
-        let error = inspect_tar(
-            path.to_str().unwrap(),
-            ArchiveFormat::Tar,
-            bounded,
-            Arc::new(AtomicBool::new(false)),
-        )
-        .unwrap_err();
-        assert!(error.reason.contains("archive-manifest-size-exceeds-limit"));
-
-        let error = read_tar_buffer(
-            fixture_tar(),
-            ArchiveFormat::Tar,
-            99,
-            1024,
-            Arc::new(AtomicBool::new(false)),
-            limits(1),
-        )
-        .unwrap_err();
-        assert!(error.reason.contains("archive-entry-count-exceeds-limit"));
-        std::fs::remove_file(path).unwrap();
+        let bounded = TarMeterLimits { max_manifest_bytes: 3, ..limits(10) };
+        assert_tar_rejected(
+            &fixture_tar(), bounded, (99, 1024), "archive-manifest-size-exceeds-limit", "manifest size",
+        );
     }
 
     #[test]
@@ -1400,12 +1365,29 @@ mod tests {
         // The first invalid raw header must fail before the later trailer.
         tar[148..156].fill(b'0');
         tar.push(1);
-        for (format, bytes) in encoded_tar_variants(&tar) {
-            let path = temp_path("tar-framing");
-            std::fs::write(&path, bytes).unwrap();
-            let error = inspect_tar(path.to_str().unwrap(), format, limits(10), Arc::new(AtomicBool::new(false))).unwrap_err();
-            assert!(error.reason.contains("checksum failure"), "{error}");
+        assert_tar_rejected(&tar, limits(10), (0, 3), "checksum failure", "invalid raw header");
+    }
+
+    fn assert_tar_rejected(
+        tar: &[u8], limits: TarMeterLimits, selection: (usize, u64), code: &str, label: &str,
+    ) {
+        let (index, max_bytes) = selection;
+        for (format, bytes) in encoded_tar_variants(tar) {
+            let path = temp_path("tar-rejection");
+            std::fs::write(&path, &bytes).unwrap();
+            let input = path.to_str().unwrap();
+            let cancelled = || Arc::new(AtomicBool::new(false));
+            // An empty plan exercises full extraction admission without creating files.
+            let results = [
+                ("inspect", inspect_tar(input, format, limits, cancelled()).map(|_| ())),
+                ("extract", extract_tar(input, format, -1, HashMap::new(), cancelled(), limits)),
+                ("read", read_tar_buffer(bytes, format, index, max_bytes, cancelled(), limits).map(|_| ())),
+            ];
             std::fs::remove_file(path).unwrap();
+            for (pass, result) in results {
+                let Err(error) = result else { panic!("{pass} accepted {label}") };
+                assert!(error.reason.contains(code), "{pass}: {label}: {error}");
+            }
         }
     }
 
@@ -1426,42 +1408,16 @@ mod tests {
         ];
         let code = "archive-entry-count-exceeds-limit";
         for (tar, max_entries) in fixtures {
-            for (format, bytes) in encoded_tar_variants(&tar) {
-                let path = temp_path("tar-budget");
-                std::fs::write(&path, bytes).unwrap();
-                let limits = limits(max_entries);
-                let cancelled = Arc::new(AtomicBool::new(false));
-                let error = inspect_tar(path.to_str().unwrap(), format, limits, Arc::clone(&cancelled)).unwrap_err();
-                assert!(error.reason.contains(code), "{error}");
-                // No planned entry means no writes; rejected reader errors
-                // must still propagate rather than disappear with the plan.
-                let error = extract_tar(path.to_str().unwrap(), format, -1, HashMap::new(), Arc::clone(&cancelled), limits).unwrap_err();
-                assert!(error.reason.contains(code), "{error}");
-                let error = read_tar_buffer(std::fs::read(&path).unwrap(), format, 99, 1, cancelled, limits).unwrap_err();
-                assert!(error.reason.contains(code), "{error}");
-                std::fs::remove_file(path).unwrap();
-            }
+            assert_tar_rejected(&tar, limits(max_entries), (99, 1), code, "over-count header");
         }
     }
 
     #[test]
     fn decoded_limit_bounds_every_native_tar_pass_for_all_codecs() {
         let tar = fixture_tar();
-        for (format, bytes) in encoded_tar_variants(&tar) {
-            let path = temp_path("tar-decoded");
-            std::fs::write(&path, bytes).unwrap();
-            for ceiling in [511, 1023, 1535] {
-                let mut limits = limits(10);
-                limits.max_decoded_bytes = ceiling;
-                let cancelled = Arc::new(AtomicBool::new(false));
-                let error = inspect_tar(path.to_str().unwrap(), format, limits, Arc::clone(&cancelled)).unwrap_err();
-                assert!(error.reason.contains(crate::tar_meter::DECODED_LIMIT), "{error}");
-                let error = extract_tar(path.to_str().unwrap(), format, -1, HashMap::new(), Arc::clone(&cancelled), limits).unwrap_err();
-                assert!(error.reason.contains(crate::tar_meter::DECODED_LIMIT), "{error}");
-                let error = read_tar_buffer(std::fs::read(&path).unwrap(), format, 99, 1, cancelled, limits).unwrap_err();
-                assert!(error.reason.contains(crate::tar_meter::DECODED_LIMIT), "{error}");
-            }
-            std::fs::remove_file(path).unwrap();
+        for ceiling in [511, 1023, 1535] {
+            let budget = TarMeterLimits { max_decoded_bytes: ceiling, ..limits(10) };
+            assert_tar_rejected(&tar, budget, (99, 1), crate::tar_meter::DECODED_LIMIT, "decoded limit");
         }
     }
 
@@ -1476,24 +1432,9 @@ mod tests {
             ("header after one zero block", [canonical[..canonical.len() - 512].as_ref(), &canonical[..512]].concat(), "archive-header-invalid"),
             ("truncated later body", canonical[..1536].to_vec(), "archive-header-invalid"),
         ];
+        let budget = TarMeterLimits { max_decoded_bytes: ceiling, ..limits(10) };
         for (label, tar, code) in fixtures {
-            for (format, bytes) in encoded_tar_variants(&tar) {
-                let path = temp_path("tar-physical-eof");
-                std::fs::write(&path, bytes).unwrap();
-                let mut limits = limits(10);
-                limits.max_decoded_bytes = ceiling;
-                let cancelled = Arc::new(AtomicBool::new(false));
-                let results = [
-                    ("inspect", inspect_tar(path.to_str().unwrap(), format, limits, Arc::clone(&cancelled)).map(|_| ())),
-                    ("extract", extract_tar(path.to_str().unwrap(), format, -1, HashMap::new(), Arc::clone(&cancelled), limits)),
-                    ("read", read_tar_buffer(std::fs::read(&path).unwrap(), format, 0, 3, Arc::clone(&cancelled), limits).map(|_| ())),
-                ];
-                std::fs::remove_file(path).unwrap();
-                for (pass, result) in results {
-                    let error = result.expect_err(&format!("{pass} accepted {label}"));
-                    assert!(error.reason.contains(code), "{pass}: {label}: {error}");
-                }
-            }
+            assert_tar_rejected(&tar, budget, (0, 3), code, label);
         }
     }
 
