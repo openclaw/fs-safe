@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { text } from "node:stream/consumers";
 import { root } from "../../dist/root.js";
 import { acquireFileLock, createFileLockManager } from "../../dist/file-lock.js";
 import { getNativeBinding, __setNativeLoaderForTest, __resetNativeLoaderForTest } from "../../dist/native.js";
 
 const [base, kind, action] = process.argv.slice(2);
+if (action === "reacquire") assert.equal(await text(process.stdin), "ready");
 const parent = path.join(base, "parent"), directory = path.join(parent, "data");
 fs.mkdirSync(directory, { recursive: true });
 const capability = await root(directory);

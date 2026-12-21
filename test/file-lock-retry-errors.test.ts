@@ -51,6 +51,8 @@ for (const kind of ["sync", "async"] as const) {
         }
       }
       const payload = vi.fn(() => ({ owner: "new" }));
+      // Real filesystem latency must not exhaust the deadline before the retry getter runs.
+      vi.spyOn(performance, "now").mockReturnValue(performance.now());
       const options = {
         managerKey: directory, payload, staleMs: 60_000, timeoutMs: 1000,
         retry: {
