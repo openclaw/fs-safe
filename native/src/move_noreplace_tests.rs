@@ -2,22 +2,8 @@ use std::fs::{self, File};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
-use crate::{ExactFileIdentity, move_noreplace, rename_noreplace_tests::deny_noreplace, unix};
-
-fn deny_syscall(syscall: libc::c_long, errno: i32) {
-    let mut filters = [
-        libc::sock_filter { code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
-            jt: 0, jf: 0, k: std::mem::offset_of!(libc::seccomp_data, nr) as u32 },
-        libc::sock_filter { code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
-            jt: 0, jf: 1, k: syscall as u32 },
-        libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as u16,
-            jt: 0, jf: 0, k: libc::SECCOMP_RET_ERRNO | errno as u32 },
-        libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as u16,
-            jt: 0, jf: 0, k: libc::SECCOMP_RET_ALLOW },
-    ];
-    let filter = libc::sock_fprog { len: filters.len() as u16, filter: filters.as_mut_ptr() };
-    unsafe { assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &filter), 0); }
-}
+use crate::test_support::{assert_child_ran, deny_noreplace, deny_syscall_with_errno, temp_path, test_child};
+use crate::{ExactFileIdentity, move_noreplace, unix};
 
 #[test]
 fn seccomp_move_fallback_races_and_partial_states() {
@@ -26,7 +12,7 @@ fn seccomp_move_fallback_races_and_partial_states() {
         run_case(Path::new(&std::env::var("FS_SAFE_MOVE_DIR").unwrap()), &case);
         return;
     }
-    let base = std::env::temp_dir().join(format!("fs-safe-move-races-{}", std::process::id()));
+    let base = temp_path("move-races");
     fs::create_dir(&base).unwrap();
     for case in ["directory", "file", "nonempty-race", "file-race", "empty-race",
         "directory-source-file", "directory-source-symlink",
@@ -36,12 +22,10 @@ fn seccomp_move_fallback_races_and_partial_states() {
         "target-removed-after-unlink", "require"] {
         let dir = base.join(case);
         fs::create_dir(&dir).unwrap();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([NAME, "--exact", "--test-threads=1"])
-            .env("FS_SAFE_MOVE_CASE", case).env("FS_SAFE_MOVE_DIR", &dir).output().unwrap();
+        let output = test_child(NAME).env("FS_SAFE_MOVE_CASE", case)
+            .env("FS_SAFE_MOVE_DIR", &dir).output().unwrap();
         fs::remove_dir_all(&dir).unwrap();
-        assert!(output.status.success(), "{case}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert_child_ran(NAME, output);
     }
     fs::remove_dir(base).unwrap();
 }
@@ -124,12 +108,12 @@ fn run_case(directory: &Path, case: &str) {
                 }
             })));
         }
-        "link-EPERM" => deny_syscall(libc::SYS_linkat, libc::EPERM),
-        "link-EOPNOTSUPP" => deny_syscall(libc::SYS_linkat, libc::EOPNOTSUPP),
-        "link-EMLINK" => deny_syscall(libc::SYS_linkat, libc::EMLINK),
-        "link-EXDEV" => deny_syscall(libc::SYS_linkat, libc::EXDEV),
-        "link-ENOSYS" => deny_syscall(libc::SYS_linkat, libc::ENOSYS),
-        "unlink-failure" => deny_syscall(libc::SYS_unlinkat, libc::EACCES),
+        "link-EPERM" => deny_syscall_with_errno(libc::SYS_linkat, libc::EPERM),
+        "link-EOPNOTSUPP" => deny_syscall_with_errno(libc::SYS_linkat, libc::EOPNOTSUPP),
+        "link-EMLINK" => deny_syscall_with_errno(libc::SYS_linkat, libc::EMLINK),
+        "link-EXDEV" => deny_syscall_with_errno(libc::SYS_linkat, libc::EXDEV),
+        "link-ENOSYS" => deny_syscall_with_errno(libc::SYS_linkat, libc::ENOSYS),
+        "unlink-failure" => deny_syscall_with_errno(libc::SYS_unlinkat, libc::EACCES),
         "target-removed-after-unlink" => {
             let target = target.clone();
             move_noreplace::AFTER_UNLINK.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {

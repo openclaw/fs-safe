@@ -319,29 +319,11 @@ mod tests {
     fn retained_root_open_preserves_the_openat_syscall_contract() {
         const TEST: &str = "root_verification::tests::retained_root_open_preserves_the_openat_syscall_contract";
         if std::env::var_os("FS_SAFE_ROOT_OPENAT_CHILD").is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--nocapture"]).env("FS_SAFE_ROOT_OPENAT_CHILD", "1")
-                .output().unwrap();
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            crate::test_support::run_test_child(TEST, "FS_SAFE_ROOT_OPENAT_CHILD", "1");
             return;
         }
         let fixture = Fixture::new();
-        let instructions = [
-            libc::sock_filter { code: (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16,
-                jt: 0, jf: 0, k: std::mem::offset_of!(libc::seccomp_data, nr) as u32 },
-            libc::sock_filter { code: (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
-                jt: 0, jf: 1, k: libc::SYS_open as u32 },
-            libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as u16,
-                jt: 0, jf: 0, k: libc::SECCOMP_RET_ERRNO | libc::EACCES as u32 },
-            libc::sock_filter { code: (libc::BPF_RET | libc::BPF_K) as u16,
-                jt: 0, jf: 0, k: libc::SECCOMP_RET_ALLOW },
-        ];
-        let program = libc::sock_fprog { len: instructions.len() as u16, filter: instructions.as_ptr().cast_mut() };
-        // The filter is confined to this dedicated child test process.
-        unsafe {
-            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
-            assert_eq!(libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program), 0);
-        }
+        crate::test_support::deny_syscall_with_errno(libc::SYS_open, libc::EACCES);
         assert!(verify(fixture.root.to_str().unwrap().into(), fixture.expected).unwrap().is_none());
     }
 }
