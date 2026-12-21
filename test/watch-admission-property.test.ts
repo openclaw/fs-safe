@@ -1,5 +1,5 @@
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RootContext } from "../src/root-context.js";
 import type { WatchSnapshot } from "../src/watch-scan.js";
@@ -58,7 +58,7 @@ it("never dismisses selected activity in random alias/folded streams with a fake
     event: fc.constantFrom("change" as const, "rename" as const, "children" as const, "subtree" as const),
     leaf: fc.constantFrom("file", "missing"),
   }).map(({ directory, event, leaf }) => ({ directory, event, name: event === "children" || event === "subtree" ? "" : leaf }));
-  await fc.assert(fc.asyncProperty(fc.array(hint, { minLength: 1, maxLength: 25 }), fc.integer({ min: 1, max: 8 }), async (hints, limit) => {
+  await fc.assert(fc.property(fc.array(hint, { minLength: 1, maxLength: 25 }), fc.integer({ min: 1, max: 8 }), async (hints, limit) => {
     fake.directories = new Map([["", 1n], ["selected", 2n], ["ALIAS", 2n], ["unrelated", 4n]]);
     fake.entries = new Map([["selected", { ino: 2n, directory: true }], ["unrelated", { ino: 4n, directory: true }],
       [path.join("selected", "file"), { ino: 3n, directory: false }], [path.join("unrelated", "file"), { ino: 5n, directory: false }]]);

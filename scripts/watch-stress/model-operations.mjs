@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { createRenameWriter } from "./rename-writer.mjs";
 
 export const below = (parent, child) => parent === child || !parent || child.startsWith(parent + path.sep);

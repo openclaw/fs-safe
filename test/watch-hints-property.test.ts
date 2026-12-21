@@ -1,5 +1,5 @@
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { expect, it } from "vitest";
 import { guardedHintChanges, nativeChanges, selectedWatchChildren, selectedWatchSubtree } from "../src/watch-hints.js";
 import type { WatchSnapshot } from "../src/watch-scan.js";
@@ -22,8 +22,8 @@ function selected(scopes: WatchScope[], name: string): boolean {
 const snapshot = (): WatchSnapshot => ({ entries: new Map(), directories: new Map(), targets: new Map(), scanned: 0 });
 const sorted = (changes: readonly WatchChange[] | undefined) => changes?.slice().sort((a, b) => a.path.localeCompare(b.path));
 
-it("matches component-based selection for undecodable children and folded subtrees", () => {
-  fc.assert(fc.property(fc.array(scope, { maxLength: 8 }), name, (scopes, directory) => {
+it("matches component-based selection for undecodable children and folded subtrees", async () => {
+  await fc.assert(fc.property(fc.array(scope, { maxLength: 8 }), name, (scopes, directory) => {
     // Children hints stand for undecodable names, which cannot match a literal
     // scope component. This sentinel is outside the generated component alphabet.
     const child = directory ? directory + path.sep + "leaf" : "leaf";
@@ -33,9 +33,9 @@ it("matches component-based selection for undecodable children and folded subtre
   }), { seed: 813, numRuns: 2000 });
 });
 
-it("reduces random native hint streams without inventing selected paths", () => {
+it("reduces random native hint streams without inventing selected paths", async () => {
   const hint = fc.record({ directory: name, name: fc.constantFrom("a", "b", "café", ".save-tmp"), event: fc.constantFrom("change" as const, "rename" as const) });
-  fc.assert(fc.property(fc.array(scope, { maxLength: 8 }), fc.array(hint, { maxLength: 40 }), fc.integer({ min: 1, max: 8 }),
+  await fc.assert(fc.property(fc.array(scope, { maxLength: 8 }), fc.array(hint, { maxLength: 40 }), fc.integer({ min: 1, max: 8 }),
     (scopes, hints, limit) => {
       const before = snapshot();
       const reference = new Map<string, WatchChange>();
@@ -52,9 +52,9 @@ it("reduces random native hint streams without inventing selected paths", () => 
     }), { seed: 783, numRuns: 1500 });
 });
 
-it("admits observed names, stable parents or explicit targets and preserves structural dominance", () => {
+it("admits observed names, stable parents or explicit targets and preserves structural dominance", async () => {
   const item = fc.record({ change, before: fc.boolean(), after: fc.boolean(), stable: fc.boolean() });
-  fc.assert(fc.property(fc.array(scope, { maxLength: 4 }), fc.array(item, { maxLength: 25 }), fc.integer({ min: 1, max: 8 }),
+  await fc.assert(fc.property(fc.array(scope, { maxLength: 4 }), fc.array(item, { maxLength: 25 }), fc.integer({ min: 1, max: 8 }),
     (scopes, items, limit) => {
       const before = snapshot(), after = snapshot();
       for (const item of items) {

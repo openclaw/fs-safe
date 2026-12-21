@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { FsSafeError } from "../src/errors.js";
 import {
@@ -24,12 +24,12 @@ describe("drive-relative path segment scanning", () => {
     }
   });
 
-  it("matches per-segment classification for arbitrary path spellings", () => {
+  it("matches per-segment classification for arbitrary path spellings", async () => {
     const spelling = fc.array(
       fc.constantFrom("a", "Z", ":", "/", "\\", ".", "0", "\0", "\n", "é", "😀"),
       { maxLength: 100 },
     ).map((parts) => parts.join(""));
-    fc.assert(fc.property(spelling, (value) => {
+    await fc.assert(fc.property(spelling, (value) => {
       const rejected = value.split("/").some(isDriveRelativePath);
       if (rejected) {
         expect(() => assertNoDriveRelativePathSegments(value, "key")).toThrowError(

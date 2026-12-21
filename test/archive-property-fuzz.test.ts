@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   tarBytes,
@@ -152,7 +152,7 @@ describe("structured TAR fuzz properties", () => {
     };
     await fs.mkdir(workspace.destination);
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         adversarialPath,
         tarEncoding,
         fc.integer({ min: 0, max: 32 }),
@@ -180,7 +180,7 @@ describe("structured TAR fuzz properties", () => {
 
   it.runIf(Boolean(native))("keeps native and JavaScript TAR decisions equivalent", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         adversarialPath,
         tarEncoding,
         fc.integer({ min: 0, max: 32 }),
@@ -214,7 +214,7 @@ describe("structured TAR fuzz properties", () => {
 describe("structured ZIP fuzz properties", () => {
   it.runIf(Boolean(native))("keeps native and JavaScript ZIP decisions equivalent", async () => {
     await fc.assert(
-      fc.asyncProperty(
+      fc.property(
         adversarialPath,
         fc.integer({ min: 0, max: 24 }),
         fc.option(fc.integer({ min: 1, max: 16 }), { nil: undefined }),
@@ -387,7 +387,7 @@ describe.each(["tar", "zip"] as const)("%s collision properties", (kind) => {
     "rejects distinct spellings of one output with %s",
     async (backend) => {
       await fc.assert(
-        fc.asyncProperty(archiveAliasingPathPair, async ([first, second]) => {
+        fc.property(archiveAliasingPathPair, async ([first, second]) => {
           const bytes = kind === "tar"
             ? tarEntriesBytes([{ name: first }, { name: second }])
             : await zipBytes({ names: [first, second] });
@@ -408,7 +408,7 @@ describe.each(["tar", "zip"] as const)("%s declared limits", (kind) => {
     "honours maxEntryBytes exactly at and one past the boundary with %s",
     async (backend) => {
       await fc.assert(
-        fc.asyncProperty(fc.integer({ min: 0, max: 64 }), async (size) => {
+        fc.property(fc.integer({ min: 0, max: 64 }), async (size) => {
           const body = Buffer.alloc(size, 0x63);
           const sizeEncoding = size % 2 === 0 ? "octal" : "base256";
           const bytes = kind === "tar"

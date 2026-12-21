@@ -1,6 +1,6 @@
 import path from "node:path";
 import { createHash } from "node:crypto";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { isPathInside } from "../src/path.js";
 import { isForeignWindowsShareOrDevicePath } from "../src/windows-path-alias.js";
@@ -31,13 +31,13 @@ describe("path utility fast paths", () => {
     expect(isPathInside(root, String.raw`D:\child`)).toBe(false);
   });
 
-  it.skipIf(process.platform !== "win32")("matches Windows relative semantics after drive and namespace normalization", () => {
+  it.skipIf(process.platform !== "win32")("matches Windows relative semantics after drive and namespace normalization", async () => {
     const windowsPath = fc.tuple(
       fc.constantFrom("", ".", "C:", "C:\\", "D:\\", "C:\\safe", "C:\\safe ", "\\\\?\\C:\\safe", "\\\\?\\UNC\\server\\share", "\\\\server\\share\\safe"),
       fc.array(fc.constantFrom("a", "A", "ab", ".", "..", "", "é", "İ", "two words", "..hidden", "C:", "D:relative"), { maxLength: 8 }),
       fc.constantFrom("\\", "/"),
     ).map(([base, parts, separator]) => `${base}${separator}${parts.join(separator)}`);
-    fc.assert(fc.property(windowsPath, windowsPath, (root, other) => {
+    await fc.assert(fc.property(windowsPath, windowsPath, (root, other) => {
       for (const target of [root, `${root}\\child`, `${root}\\..\\neighbor`, other]) {
         const relative = path.win32.relative(
           windowsPathForOracle(root),
@@ -52,8 +52,8 @@ describe("path utility fast paths", () => {
     }), { numRuns: 4000, seed: 1702 });
   });
 
-  it.skipIf(process.platform === "win32")("matches normalized containment for absolute roots with trailing separators", () => {
-    fc.assert(fc.property(posixPath, posixPath, (root, target) => {
+  it.skipIf(process.platform === "win32")("matches normalized containment for absolute roots with trailing separators", async () => {
+    await fc.assert(fc.property(posixPath, posixPath, (root, target) => {
       const relative = path.posix.relative(root, target);
       const expected = relative === "" || (relative !== ".." && !relative.startsWith("../") && !path.posix.isAbsolute(relative));
       expect(isPathInside(root, target), `${root} -> ${target}`).toBe(expected);
@@ -81,7 +81,7 @@ describe("path utility fast paths", () => {
     expect(safePathSegmentHashed("..")).toBe(`skill-${hash("..")}`);
   });
 
-  it("preserves the legacy install encoding for mixed separator, hyphen and UTF-16 runs", () => {
+  it("preserves the legacy install encoding for mixed separator, hyphen and UTF-16 runs", async () => {
     const legacyEncode = (input: string): string => {
       const trimmed = input.trim();
       const base = trimmed.replaceAll(/[\\/]/g, "-")
@@ -101,7 +101,7 @@ describe("path utility fast paths", () => {
     for (const value of values) expect(safePathSegmentHashed(value)).toBe(legacyEncode(value));
     const parts = fc.constantFrom("plain", "-", "--", "/", "\\", " ", "\0", ".", "..", "_",
       "é", "e\u0301", "日本語", "😀", "\ud800", "\udc00", "\n", "\u00a0");
-    fc.assert(fc.property(fc.array(parts, { maxLength: 100 }), (parts) => {
+    await fc.assert(fc.property(fc.array(parts, { maxLength: 100 }), (parts) => {
       const value = parts.join("");
       expect(safePathSegmentHashed(value)).toBe(legacyEncode(value));
     }), { numRuns: 5000, seed: 20260919 });

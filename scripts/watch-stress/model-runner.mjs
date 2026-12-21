@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs/promises";
 import { parseArgs } from "node:util";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { root } from "../../dist/root.js";
 import { watch } from "../../dist/watch.js";
 import { sequences } from "./model-operations.mjs";
@@ -54,11 +54,21 @@ if (values.replay) {
           summary.failures.push(failure); console.error(JSON.stringify(failure)); return;
         }
       }
-      const property = fc.asyncProperty(sequences(0, steps), async operations => {
+      const property = fc.property(sequences(0, steps), async operations => {
         generated = operations;
         proof = await runSequence({ root, watch }, operations, { mode, settleMs });
       });
-      const result = await fc.check(property, { seed, numRuns: 1 });
+      let result;
+      await fc.assert(property, {
+        seed,
+        numRuns: 1,
+        noDefaultPlugins: true,
+        plugins: [() => ({
+          onAllRunsComplete(details) {
+            result = details;
+          },
+        })],
+      });
       if (result.failed) {
         failed = true;
         const failure = { seed, mode, path: result.counterexamplePath, shrinks: result.numShrinks, operations: result.counterexample?.[0], error: String(result.errorInstance?.stack ?? result.errorInstance), cause: String(result.errorInstance?.cause?.stack ?? "") };
