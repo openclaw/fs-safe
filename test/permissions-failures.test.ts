@@ -32,6 +32,16 @@ afterEach(() => {
   __resetNativeLoaderForTest();
 });
 
+function descriptorExec(overrides: Record<string, unknown>) {
+  return vi.fn(async () => ({
+    stdout: JSON.stringify({
+      ownerSid: "S-1-5-21-42", currentUserSid: "S-1-5-21-42",
+      remote: false, complete: true, daclPresent: true, aces: [], ...overrides,
+    }),
+    stderr: "",
+  }));
+}
+
 describe("permission inspection failure modes", () => {
   it("uses verified native Windows owner and DACL facts without shell fallback", async () => {
     const root = await tempRoot("fs-safe-permission-native-");
@@ -106,10 +116,7 @@ describe("permission inspection failure modes", () => {
   });
 
   it("retains explicit advanced classification and translation-failure options", async () => {
-    const exec = vi.fn(async () => ({ stdout: JSON.stringify({
-      ownerSid: "S-1-5-21-42", currentUserSid: "S-1-5-21-42", remote: false, complete: true, daclPresent: true,
-      aces: [{ sid: "S-1-5-21-99", mask: 1, deny: false, inheritOnly: false }],
-    }), stderr: "" }));
+    const exec = descriptorExec({ aces: [{ sid: "S-1-5-21-99", mask: 1, deny: false, inheritOnly: false }] });
     const result = await inspectWindowsAcl("C:\\fixture", { exec, currentUserSid: "S-1-5-21-99" });
     expect(result.trusted).toMatchObject([{ sid: "s-1-5-21-99" }]);
     exec.mockClear();
@@ -122,22 +129,8 @@ describe("permission inspection failure modes", () => {
     const userInfo = vi.spyOn(os, "userInfo").mockImplementation(() => {
       throw Object.assign(new Error("account lookup exhausted"), { code: "ENOMEM" });
     });
-    const inspect = async (daclPresent: boolean, aces: unknown[]) => await inspectWindowsAcl(
-      "C:\\fixture",
-      {
-        exec: async () => ({
-          stdout: JSON.stringify({
-            ownerSid: "S-1-5-21-42",
-            currentUserSid: "S-1-5-21-42",
-            remote: false,
-            complete: true,
-            daclPresent,
-            aces,
-          }),
-          stderr: "",
-        }),
-      },
-    );
+    const inspect = (daclPresent: boolean, aces: unknown[]) =>
+      inspectWindowsAcl("C:\\fixture", { exec: descriptorExec({ daclPresent, aces }) });
 
     const populated = await inspect(true, [
       { sid: "S-1-5-21-42", mask: 1, deny: false, inheritOnly: false },
@@ -202,20 +195,18 @@ describe("permission inspection failure modes", () => {
     { aces: [{ sid: "S-1-1-0", mask: 1, inheritOnly: false }] },
   ])("leaves incomplete or malformed descriptor facts unverified", async override => {
     const result = await inspectWindowsAcl("C:\\fixture", {
-      exec: async () => ({ stdout: JSON.stringify({ ownerSid: "S-1-5-21-42", currentUserSid: "S-1-5-21-42",
-        remote: false, complete: true, daclPresent: true, aces: [], ...override }), stderr: "" }),
+      exec: descriptorExec(override),
     });
     expect(result).toMatchObject({ ok: false, entries: [], error: expect.stringContaining("Windows ACL query returned") });
   });
 
   it("ignores inherit-only grants and never subtracts deny entries from coarse grants", async () => {
     const result = await inspectWindowsAcl("C:\\fixture", {
-      exec: async () => ({ stdout: JSON.stringify({ ownerSid: "S-1-5-21-42", currentUserSid: "S-1-5-21-42",
-        remote: false, complete: true, daclPresent: true, aces: [
-          { sid: "S-1-1-0", mask: 0x001f01ff, deny: true, inheritOnly: false },
-          { sid: "S-1-1-0", mask: 1, deny: false, inheritOnly: false },
-          { sid: "S-1-5-32-545", mask: 0x001f01ff, deny: false, inheritOnly: true },
-        ] }), stderr: "" }),
+      exec: descriptorExec({ aces: [
+        { sid: "S-1-1-0", mask: 0x001f01ff, deny: true, inheritOnly: false },
+        { sid: "S-1-1-0", mask: 1, deny: false, inheritOnly: false },
+        { sid: "S-1-5-32-545", mask: 0x001f01ff, deny: false, inheritOnly: true },
+      ] }),
     });
     expect(result.ok).toBe(true);
     expect(result.untrustedWorld).toMatchObject([{ sid: "s-1-1-0", canRead: true, canWrite: false }]);

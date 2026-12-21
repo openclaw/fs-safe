@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useTempDirs } from "./helpers/vitest.js";
 import { expectFsSafeError } from "./helpers/security.js";
 import {
   DEFAULT_PERMISSION_EXEC_TIMEOUT_MS,
@@ -15,14 +15,14 @@ import {
   configureFsSafeNative,
 } from "../src/native-config.js";
 import { inspectPathPermissions } from "../src/permissions.js";
+import type { PermissionExec } from "../src/permissions-windows.js";
 import { readSecureFile } from "../src/secure-file.js";
 
-const tempDirs: string[] = [];
+const { tempRoot } = useTempDirs();
 const itSimulatedWindows = it.skipIf(process.platform === "win32");
 
 async function secretFile(prefix: string, contents = "{}") {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
+  const dir = await tempRoot(prefix);
   const target = path.join(dir, "secret.json");
   await fs.writeFile(target, contents, { mode: 0o600 });
   return target;
@@ -46,10 +46,19 @@ beforeEach(() => {
   configureFsSafeNative({ mode: "off" });
 });
 
-afterEach(async () => {
-  __resetFsSafeNativeConfigForTest();
-  await Promise.all(tempDirs.splice(0).map((dir) => fs.rm(dir, { recursive: true, force: true })));
-});
+afterEach(() => __resetFsSafeNativeConfigForTest());
+
+function windowsQuery(exec: PermissionExec) {
+  return { platform: "win32" as const, env: { SystemRoot: "C:\\Windows" }, exec };
+}
+
+async function failedSecureRead(filePath: string, exec: PermissionExec, secret: string) {
+  const failure = await readSecureFile({ filePath, inject: windowsQuery(exec) }).catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(FsSafeError);
+  const error = failure as FsSafeError;
+  expect(`${error.message}${JSON.stringify(error.details)}`).not.toContain(secret);
+  return error;
+}
 
 describe("Windows permission command execution", () => {
   it("terminates a wedged child process on a deterministic deadline", async () => {
@@ -114,8 +123,7 @@ describe("Windows permission command execution", () => {
   });
 
   it("wraps spawn errors and leaves plain errors without invented command details", async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-permission-spawn-"));
-    tempDirs.push(dir);
+    const dir = await tempRoot("fs-safe-permission-spawn-");
     const command = path.join(dir, "missing-command");
     await expect(executePermissionCommand(command, [])).rejects.toMatchObject({
       name: "PermissionCommandError", command, timedOut: false,
@@ -139,13 +147,8 @@ describe("Windows permission command execution", () => {
         : original;
       throw commandError;
     });
-    const failure = await readSecureFile({
-      filePath: target,
-      inject: { platform: "win32", env: { SystemRoot: "C:\\Windows" }, exec },
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(FsSafeError);
-    expect(failure).toMatchObject({
+    const error = await failedSecureRead(target, exec, secret);
+    expect(error).toMatchObject({
       code: "permission-unverified",
       category: "operational",
       message: expect.stringContaining(kind === "structured"
@@ -158,10 +161,8 @@ describe("Windows permission command execution", () => {
         ownerError: expect.stringContaining("timed out"),
       },
     });
-    const error = failure as FsSafeError;
     expect(error.cause).toBe(commandError);
     if (kind === "structured") expect((error.cause as Error).cause).toBe(original);
-    expect(`${error.message}${JSON.stringify(error.details)}`).not.toContain(secret);
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
@@ -174,13 +175,8 @@ describe("Windows permission command execution", () => {
       stdout: "PRIVATE_CHILD_STDOUT",
     });
     const exec = vi.fn(async (_command: string) => { throw original; });
-    const failure = await readSecureFile({
-      filePath: target,
-      inject: { platform: "win32", env: { SystemRoot: "C:\\Windows" }, exec },
-    }).catch((error: unknown) => error);
-
-    expect(failure).toBeInstanceOf(FsSafeError);
-    expect(failure).toMatchObject({
+    const error = await failedSecureRead(target, exec, secret);
+    expect(error).toMatchObject({
       code: "permission-unverified", category: "operational",
       message: expect.stringContaining("ACL query denied\\u000a"),
       details: {
@@ -189,12 +185,10 @@ describe("Windows permission command execution", () => {
         stderr: expect.stringContaining("\\u001b[31mACL access denied\\u000a"),
       },
     });
-    const error = failure as FsSafeError;
     expect(error.cause).toBe(original);
     expect(error.details?.stderr).toHaveLength(400);
     expect(String(error.details?.stderr)).toMatch(/…$/u);
     const diagnostic = `${error.message}${JSON.stringify(error.details)}`;
-    expect(diagnostic).not.toContain(secret);
     expect(diagnostic).not.toContain("PRIVATE_CHILD_STDOUT");
     expect(diagnostic).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/u);
     expect(exec.mock.calls.map(([command]) => path.win32.basename(command))).toEqual([
@@ -242,11 +236,7 @@ describe("Windows permission command execution", () => {
     const target = await secretFile(prefix);
     const exec = synchronous ? vi.fn(() => { throw value; }) : vi.fn().mockRejectedValue(value);
 
-    const result = await inspectPathPermissions(target, {
-      platform: "win32",
-      env: { SystemRoot: "C:\\Windows" },
-      exec,
-    });
+    const result = await inspectPathPermissions(target, windowsQuery(exec));
 
     expect(result.ok).toBe(true);
     expect(result.source).toBe("unknown");
@@ -262,11 +252,7 @@ describe("Windows permission command execution", () => {
     const exec = incompleteDescriptorExec();
 
     await expect(
-      inspectPathPermissions(target, {
-        platform: "win32",
-        env: { SystemRoot: "C:\\Windows" },
-        exec,
-      }),
+      inspectPathPermissions(target, windowsQuery(exec)),
     ).resolves.toMatchObject({
       ok: true,
       source: "unknown",
@@ -278,11 +264,7 @@ describe("Windows permission command execution", () => {
     const target = await secretFile("fs-safe-permission-incomplete-read-");
     await expectFsSafeError(readSecureFile({
       filePath: target,
-      inject: {
-        platform: "win32",
-        env: { SystemRoot: "C:\\Windows" },
-        exec: incompleteDescriptorExec(),
-      },
+      inject: windowsQuery(incompleteDescriptorExec()),
     }), "permission-unverified");
   });
 
@@ -307,11 +289,7 @@ describe("Windows permission command execution", () => {
 
     const result = await readSecureFile({
       filePath: target,
-      inject: {
-        platform: "win32",
-        env: { SystemRoot: "C:\\Windows" },
-        exec,
-      },
+      inject: windowsQuery(exec),
     });
 
     expect(result.permissions).toMatchObject({ source: "windows-acl", ownerTrusted: true });
