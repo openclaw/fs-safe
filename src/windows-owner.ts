@@ -26,7 +26,7 @@ export type WindowsOwnerSummary = Omit<PermissionFailureFields & {
   trusted?: boolean;
 }, never>;
 
-export type WindowsOwnerAce = {
+type WindowsOwnerAce = {
   sid: string;
   mask: number;
   deny: boolean;

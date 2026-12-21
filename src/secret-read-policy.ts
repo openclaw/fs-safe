@@ -30,7 +30,7 @@ export function secretReadError(
   return new FsSafeError(code, `Failed to ${action} ${label} file at ${resolvedPath}: ${String(cause)}`, { cause });
 }
 
-export function assertSecretFilePreview(
+function assertSecretFilePreview(
   stat: BigIntStats,
   label: string,
   resolvedPath: string,

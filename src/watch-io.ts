@@ -100,9 +100,13 @@ export function createWatchIo(root: RootContext, persistent: boolean, cleanup?: 
   owners.set(root, new WatchIo(endpoint, root, cleanup));
   return async () => {
     owners.delete(root);
-    endpoint!.references--; if (persistent) endpoint!.persistent--; endpoint!.updateRef();
-    if (!endpoint!.references) {
-      endpoints.delete(key); diagnostics.delete(endpoint!); await endpoint!.close();
+    endpoint.references--;
+    if (persistent) endpoint.persistent--;
+    endpoint.updateRef();
+    if (!endpoint.references) {
+      endpoints.delete(key);
+      diagnostics.delete(endpoint);
+      await endpoint.close();
     }
   };
 }
@@ -128,15 +132,18 @@ export async function watchGuard(root: RootContext, name: string): Promise<RootD
   statMethods(guard.stat);
   return guard;
 }
+function serializableGuard(guard: RootDirectoryObservationGuard) {
+  return { ...guard, stat: { ...guard.stat, isDirectory: undefined, isSymbolicLink: undefined, isFile: undefined } };
+}
 export async function watchAssert(root: RootContext, guard: RootDirectoryObservationGuard): Promise<void> {
   const owner = owners.get(root);
-  if (owner) await owner.call("assert", { ...guard, stat: { ...guard.stat, isDirectory: undefined, isSymbolicLink: undefined, isFile: undefined } });
+  if (owner) await owner.call("assert", serializableGuard(guard));
   else { await yieldToEventLoop(); await assertRootDirectoryObservationGuard(root, guard); }
 }
 export async function watchLookup(root: RootContext, guard: RootDirectoryObservationGuard, name: string, exact = false) {
   const owner = owners.get(root);
-  return owner ? owner.call<Awaited<ReturnType<typeof lookupRootDirectoryEntry>>>("lookup",
-    { ...guard, stat: { ...guard.stat, isDirectory: undefined, isSymbolicLink: undefined, isFile: undefined } }, name, exact) : lookupRootDirectoryEntry(root, guard, name, exact);
+  if (!owner) return lookupRootDirectoryEntry(root, guard, name, exact);
+  return owner.call<Awaited<ReturnType<typeof lookupRootDirectoryEntry>>>("lookup", serializableGuard(guard), name, exact);
 }
 export type WatchStatRequest = { path: string; dev: bigint; ino: bigint; directory: boolean };
 export function checkedWatchStat(request: WatchStatRequest): BigIntStats {

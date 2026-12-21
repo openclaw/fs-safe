@@ -9,15 +9,15 @@ import type { NativeBinding } from "./native-binding.js";
 import { nativePolicyDirectoryObserver, NativePolicyDirectoryMismatch } from "./native-policy-directory-observation.js";
 import {
   checkedMutationDirectory,
+  sameMutationIdentity,
   type MutationDirectoryObservation,
   type MutationDirectoryObserver,
-  type MutationIdentity,
 } from "./pinned-mutation-observation.js";
 import { realpathSync } from "./realpath.js";
 import type { StagedFileReceipt } from "./staged-file-types.js";
 import { resolvePathPreservingWindowsRoot } from "./windows-path-alias.js";
 
-export type StagedDirectorySnapshot = StagedFileReceipt["directory"];
+type StagedDirectorySnapshot = StagedFileReceipt["directory"];
 
 export type PolicyStagedDirectory = Readonly<{
   directory: StagedDirectorySnapshot;
@@ -94,11 +94,6 @@ export function describeNativeStagedDirectory(binding: NativeBinding, fd: number
   return { directory, stat };
 }
 
-function sameDirectoryMetadata(left: MutationIdentity, right: MutationIdentity): boolean {
-  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode &&
-    left.nlink === right.nlink;
-}
-
 // The policy hot path is Node/POSIX-only. It deliberately uses native
 // canonicalization so a successful capture contains no JS realpath work.
 export function describePolicyStagedDirectory(
@@ -114,7 +109,7 @@ export function describePolicyStagedDirectory(
   const observeCurrent = nativePolicyDirectoryObserver(binding, fd, resolved);
   const observed = observeCurrent?.();
   if (observed) {
-    if (!sameDirectoryMetadata(descriptor, observed.identity)) {
+    if (!sameMutationIdentity(descriptor, observed.identity)) {
       throw new NativePolicyDirectoryMismatch();
     }
     const directory = Object.freeze({
@@ -133,8 +128,8 @@ export function describePolicyStagedDirectory(
   const before = inspectDirectoryIdentitySync(resolved);
   const canonicalPath = path.resolve(realpathSync.native(resolved));
   const after = inspectDirectoryIdentitySync(resolved, descriptor);
-  if (canonicalPath !== resolved || !sameDirectoryMetadata(descriptor, before) ||
-    !sameDirectoryMetadata(descriptor, after) ||
+  if (canonicalPath !== resolved || !sameMutationIdentity(descriptor, before) ||
+    !sameMutationIdentity(descriptor, after) ||
     path.resolve(realpathSync.native(resolved)) !== canonicalPath) {
     throw new FsSafeError("path-mismatch", "staging directory pathname changed");
   }
@@ -155,14 +150,14 @@ export function assertPolicyStagedDirectoryCurrent(
 ): BigIntStats {
   const observed = captured.observeCurrent?.();
   if (observed) {
-    if (!sameDirectoryMetadata(captured.stat, observed.identity) ||
+    if (!sameMutationIdentity(captured.stat, observed.identity) ||
       observed.canonicalPath !== captured.directory.realPath) {
       throw new FsSafeError("path-mismatch", "staging directory pathname changed");
     }
     return captured.stat;
   }
   const current = inspectDirectoryIdentitySync(captured.directory.path, captured.directory.identity);
-  if (!sameDirectoryMetadata(captured.stat, current) ||
+  if (!sameMutationIdentity(captured.stat, current) ||
     path.resolve(realpathSync.native(captured.directory.path)) !== captured.directory.realPath) {
     throw new FsSafeError("path-mismatch", "staging directory pathname changed");
   }

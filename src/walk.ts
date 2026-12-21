@@ -1,6 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runAsync, runSync, wait, type Procedure } from "./atomic-io.js";
 import { realpathSync } from "./realpath.js";
 import {
   pathForWindowsFilesystem,
@@ -113,10 +114,7 @@ function resolveKind(fullPath: string, dirent: fsSync.Dirent, symlinks: WalkSyml
   return "other";
 }
 
-export function walkDirectorySync(
-  rootDir: string,
-  options: WalkDirectoryOptions = {},
-): WalkDirectoryResultWithFailures {
+function directoryWalk(rootDir: string, options: AsyncWalkDirectoryOptions, asynchronous: boolean) {
   validateWalkOptions(options);
   const root = resolvePathPreservingWindowsRoot(rootDir);
   const symlinks = options.symlinks ?? "skip";
@@ -128,27 +126,22 @@ export function walkDirectorySync(
   };
   const visitedDirs = new Set<string>();
 
-  function visit(dir: string, relativeDir: string, depth: number): void {
+  function* visit(dir: string, relativeDir: string, depth: number): Procedure<void> {
     if (options.maxDepth !== undefined && depth > options.maxDepth) return;
-    let realDir: string;
     const operationPath = pathForWindowsFilesystem(dir);
-    try {
-      if (depth > 1 && symlinks !== "follow" && fsSync.lstatSync(operationPath).isSymbolicLink()) return;
-      realDir = realpathSync(operationPath);
-    } catch (error) {
-      recordFailedDir(result, root, dir, depth, error);
-      return;
-    }
-    if (visitedDirs.has(realDir)) return;
-    visitedDirs.add(realDir);
-
-    let entries: fsSync.Dirent[] | undefined;
+    let entries: fsSync.Dirent[] = [];
     let handle: fsSync.Dir | undefined;
     try {
+      if (depth > 1 && symlinks !== "follow" && fsSync.lstatSync(operationPath).isSymbolicLink()) return;
+      const realDir = asynchronous ? realpathSync.native(operationPath) : realpathSync(operationPath);
+      if (visitedDirs.has(realDir)) return;
+      visitedDirs.add(realDir);
       if (options.maxEntries === undefined) {
-        entries = fsSync.readdirSync(operationPath, { withFileTypes: true });
+        entries = asynchronous
+          ? yield* wait(fs.readdir(operationPath, { withFileTypes: true }))
+          : fsSync.readdirSync(operationPath, { withFileTypes: true });
       } else {
-        handle = fsSync.opendirSync(operationPath);
+        handle = asynchronous ? yield* wait(fs.opendir(operationPath)) : fsSync.opendirSync(operationPath);
       }
     } catch (error) {
       recordFailedDir(result, root, dir, depth, error);
@@ -160,7 +153,8 @@ export function walkDirectorySync(
       while (true) {
         let dirent: fsSync.Dirent | null | undefined;
         try {
-          dirent = handle ? handle.readSync() : entries![index++];
+          if (!handle) dirent = entries[index++];
+          else dirent = asynchronous ? yield* wait(handle.read()) : handle.readSync();
         } catch (error) {
           recordFailedDir(result, root, dir, depth, error);
           return;
@@ -176,25 +170,39 @@ export function walkDirectorySync(
         if (!kind) continue;
         const relativePath = relativeDir ? `${relativeDir}${path.sep}${dirent.name}` : dirent.name;
         const entry: WalkDirectoryEntry = { name: dirent.name, path: fullPath, relativePath, depth, kind, dirent };
-        if (options.include?.(entry) ?? true) {
-          result.entries.push(entry);
-        }
-        if (
-          kind === "directory" &&
-          (options.maxDepth === undefined || depth < options.maxDepth) &&
-          (options.descend?.(entry) ?? true)
-        ) {
-          visit(fullPath, relativePath, depth + 1);
+        // Synchronous decisions must not add a microtask between entries.
+        let include: unknown = options.include?.(entry);
+        if (asynchronous && isObjectResult(include)) include = yield* wait(include);
+        if (include ?? true) result.entries.push(entry);
+        if (kind === "directory" && (options.maxDepth === undefined || depth < options.maxDepth)) {
+          let descend: unknown = options.descend?.(entry);
+          if (asynchronous && isObjectResult(descend)) descend = yield* wait(descend);
+          if (!(descend ?? true)) continue;
+          const child = visit(fullPath, relativePath, depth + 1);
+          if (asynchronous) yield* wait(runAsync(child));
+          else yield* child;
           if (result.truncated) return;
         }
       }
     } finally {
-      try { handle?.closeSync(); }
-      catch (error) { recordFailedDir(result, root, dir, depth, error); }
+      try {
+        if (asynchronous) yield* wait(handle?.close());
+        else handle?.closeSync();
+      } catch (error) {
+        recordFailedDir(result, root, dir, depth, error);
+      }
     }
   }
 
-  visit(root, "", 1);
+  return { result, traversal: visit(root, "", 1) };
+}
+
+export function walkDirectorySync(
+  rootDir: string,
+  options: WalkDirectoryOptions = {},
+): WalkDirectoryResultWithFailures {
+  const { result, traversal } = directoryWalk(rootDir, options, false);
+  runSync(traversal);
   return result;
 }
 
@@ -202,88 +210,7 @@ export async function walkDirectory(
   rootDir: string,
   options: AsyncWalkDirectoryOptions = {},
 ): Promise<WalkDirectoryResultWithFailures> {
-  validateWalkOptions(options);
-  const root = resolvePathPreservingWindowsRoot(rootDir);
-  const symlinks = options.symlinks ?? "skip";
-  const result: WalkDirectoryResultWithFailures = {
-    entries: [],
-    scannedEntryCount: 0,
-    truncated: false,
-    failedDirs: [],
-  };
-  const visitedDirs = new Set<string>();
-
-  async function visit(dir: string, relativeDir: string, depth: number): Promise<void> {
-    if (options.maxDepth !== undefined && depth > options.maxDepth) return;
-    let realDir: string;
-    const operationPath = pathForWindowsFilesystem(dir);
-    try {
-      if (depth > 1 && symlinks !== "follow" && fsSync.lstatSync(operationPath).isSymbolicLink()) return;
-      realDir = realpathSync.native(operationPath);
-    } catch (error) {
-      recordFailedDir(result, root, dir, depth, error);
-      return;
-    }
-    if (visitedDirs.has(realDir)) return;
-    visitedDirs.add(realDir);
-
-    let entries: fsSync.Dirent[] | undefined;
-    let handle: fsSync.Dir | undefined;
-    try {
-      if (options.maxEntries === undefined) {
-        entries = await fs.readdir(operationPath, { withFileTypes: true });
-      } else {
-        handle = await fs.opendir(operationPath);
-      }
-    } catch (error) {
-      recordFailedDir(result, root, dir, depth, error);
-      return;
-    }
-    const childPrefix = dir.endsWith(path.sep) ? dir : `${dir}${path.sep}`;
-    let index = 0;
-    try {
-      while (true) {
-        let dirent: fsSync.Dirent | null | undefined;
-        try {
-          dirent = handle ? await handle.read() : entries![index++];
-        } catch (error) {
-          recordFailedDir(result, root, dir, depth, error);
-          return;
-        }
-        if (!dirent) return;
-        if (shouldStop(result, options)) {
-          result.truncated = true;
-          return;
-        }
-        result.scannedEntryCount += 1;
-        const fullPath = childPrefix + dirent.name;
-        const kind = resolveKind(fullPath, dirent, symlinks);
-        if (!kind) continue;
-        const relativePath = relativeDir ? `${relativeDir}${path.sep}${dirent.name}` : dirent.name;
-        const entry: WalkDirectoryEntry = { name: dirent.name, path: fullPath, relativePath, depth, kind, dirent };
-        const include = options.include;
-        const included: unknown = include == null ? true : Reflect.apply(include, options, [entry]);
-        if ((isObjectResult(included) ? await included : included) ?? true) {
-          result.entries.push(entry);
-        }
-        if (
-          kind === "directory" &&
-          (options.maxDepth === undefined || depth < options.maxDepth)
-        ) {
-          const descend = options.descend;
-          const descended: unknown = descend == null ? true : Reflect.apply(descend, options, [entry]);
-          if ((isObjectResult(descended) ? await descended : descended) ?? true) {
-            await visit(fullPath, relativePath, depth + 1);
-            if (result.truncated) return;
-          }
-        }
-      }
-    } finally {
-      try { await handle?.close(); }
-      catch (error) { recordFailedDir(result, root, dir, depth, error); }
-    }
-  }
-
-  await visit(root, "", 1);
+  const { result, traversal } = directoryWalk(rootDir, options, true);
+  await runAsync(traversal);
   return result;
 }

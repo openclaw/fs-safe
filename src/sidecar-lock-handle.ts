@@ -1,7 +1,5 @@
 import type { HeldSidecarLock } from "./sidecar-lock-admission.js";
-import {
-  sidecarLockSnapshotStillPresent,
-} from "./sidecar-lock-reclaim.js";
+import { sidecarLockSnapshotStillPresent } from "./sidecar-lock-reclaim.js";
 import type { SidecarLockHandle } from "./sidecar-lock-types.js";
 
 export function stopSidecarLockMonitoring(held: { compromiseTimer?: NodeJS.Timeout }): void {
@@ -10,10 +8,9 @@ export function stopSidecarLockMonitoring(held: { compromiseTimer?: NodeJS.Timeo
   if (timer) clearInterval(timer);
 }
 
-export function createSidecarLockHandle(params: {
-  lockPath: string;
+export function createHeldSidecarLockHandle(params: {
   normalizedTargetPath: string;
-  verifyStillHeld: () => Promise<boolean>;
+  held: Pick<HeldSidecarLock, "lockPath" | "snapshot" | "lockRoot" | "parsePayload">;
   release: (options?: { retry?: boolean }) => Promise<unknown>;
 }): SidecarLockHandle {
   let released = false;
@@ -36,20 +33,6 @@ export function createSidecarLockHandle(params: {
     }
   };
   return {
-    lockPath: params.lockPath,
-    normalizedTargetPath: params.normalizedTargetPath,
-    verifyStillHeld: params.verifyStillHeld,
-    release,
-    [Symbol.asyncDispose]: release,
-  };
-}
-
-export function createHeldSidecarLockHandle(params: {
-  normalizedTargetPath: string;
-  held: Pick<HeldSidecarLock, "lockPath" | "snapshot" | "lockRoot" | "parsePayload">;
-  release: (options?: { retry?: boolean }) => Promise<unknown>;
-}): SidecarLockHandle {
-  return createSidecarLockHandle({
     lockPath: params.held.lockPath,
     normalizedTargetPath: params.normalizedTargetPath,
     verifyStillHeld: async () =>
@@ -57,6 +40,7 @@ export function createHeldSidecarLockHandle(params: {
         lockRoot: params.held.lockRoot,
         parsePayload: params.held.parsePayload,
       }),
-    release: (options) => params.release(options),
-  });
+    release,
+    [Symbol.asyncDispose]: release,
+  };
 }

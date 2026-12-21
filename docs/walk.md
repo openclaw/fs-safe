@@ -1,6 +1,9 @@
 # Directory walking
 
-`walkDirectory()` and `walkDirectorySync()` provide budget-bounded directory scans for callers that would otherwise hand-roll recursive `readdir()` loops. The bounds are `maxDepth` and `maxEntries`; this helper does not create a security boundary. Use [`root()`](root.md) when the path itself is caller-influenced.
+Use `walkDirectory()` or `walkDirectorySync()` to scan a trusted directory in
+depth-first order. Set `maxDepth` to limit descent and `maxEntries` to cap the
+number of entries examined. For caller-controlled paths, use [`Root.walk()`](#root-bounded-async-iteration)
+to keep traversal inside a trusted root.
 
 ```ts
 import { walkDirectory } from "@openclaw/fs-safe/walk";
@@ -15,6 +18,9 @@ const scan = await walkDirectory("/safe/workspace", {
 
 if (scan.truncated) {
   throw new Error("workspace scan exceeded entry budget");
+}
+if (scan.failedDirs.length) {
+  throw new AggregateError(scan.failedDirs.map(dir => dir.error), "incomplete workspace scan");
 }
 ```
 
@@ -51,7 +57,15 @@ Each entry's `path` is absolute and retains the normalized spelling of the
 supplied root, including followed directory aliases. Paths do not switch to
 the canonical symlink target during descent.
 
-`walkDirectory()` and `walkDirectorySync()` always return `failedDirs`; the property remains optional on the exported `WalkDirectoryResult` type so existing callers that manually construct the legacy result shape remain source-compatible. It lists every directory whose directory resolution, opening, reading, or closing threw, so some or all of its contents may be absent from `entries`. `error` is the thrown value (a `NodeJS.ErrnoException` at runtime), so callers can distinguish a benign missing-directory race (`ENOENT`) from a real read failure (`EACCES`, `EIO`, `ESTALE`, …). The walk-root failure has an empty `relativePath` and `depth: 0`. Failures resolving a symlink's target kind are not reported here.
+Both walkers return `failedDirs`. It stays optional on `WalkDirectoryResult` for
+callers that construct legacy results. A failure to resolve, open, read or close
+a directory records the original thrown value in `error`. For the walk root,
+`relativePath` is empty and `depth` is zero. An unreadable symlink target is
+skipped without a directory failure.
+
+Check both `truncated` and `failedDirs` before pruning state based on missing
+entries. A permission error such as `EACCES` can leave an entire subtree out of
+an otherwise successful scan.
 
 ## Options
 
@@ -87,28 +101,31 @@ Absent callbacks and primitive results keep the synchronous selection path. Obje
 ```ts
 import fs from "node:fs/promises";
 import path from "node:path";
+import { walkDirectory } from "@openclaw/fs-safe/walk";
 
 const scan = await walkDirectory("/safe/workspace", {
   include: (entry) => entry.kind === "file",
   descend: async (entry) => {
-    const marked = await fs.access(path.join(entry.path, "SKILL.md"))
-      .then(() => true, () => false);
-    return !marked;
+    try {
+      await fs.access(path.join(entry.path, "SKILL.md"));
+      return false;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return true;
+      throw error;
+    }
   },
 });
 ```
 
-This prunes a directory after finding its marker without listing that directory's children. Callback throws and promise rejections reject the walk; they are not directory failures in `failedDirs`. Filtering still consumes the examined-entry budget. `WalkDirectoryOptions` and `walkDirectorySync()` remain synchronous; the async options do not add confinement or cancellation to the standalone walker.
+This skips directories containing a marker. Callback errors propagate to the
+caller. Only `walkDirectory()` awaits callbacks.
 
-Unreadable directories are skipped rather than throwing, but every skipped directory is recorded in `failedDirs`. This keeps the helper suitable for best-effort inventories while letting pruning jobs tell an incomplete scan from an empty one: a destructive reconcile that deletes state for paths missing from `entries` must first confirm `failedDirs` holds no real read failures, or a transient `EIO`/`EACCES` blip would be mistaken for mass deletion. Use a stricter root-bounded operation when every entry must be accounted for.
-
-With `maxEntries`, both standalone walkers stream in filesystem order with a
-Node.js's default 32-entry directory buffer. They examine at most the remaining
-budget plus one lookahead per visited directory; Node may prefetch the rest of
-the current 32-entry batch without invoking filters for those names. Memory is
-bounded independently of directory width. Streams close on completion,
-truncation, and callback failure. Filtering consumes the budget. Without an entry
-budget, they retain eager directory snapshots for complete scans. Neither standalone API sorts its output.
+With `maxEntries`, both walkers stream in filesystem order using Node.js’s
+default 32-entry buffer. They read one extra entry to distinguish an exact
+budget match from truncation. Node may prefetch the rest of the batch, but
+filters only see entries within budget. Streams close on completion, truncation
+and callback failure. Without an entry budget, each directory is read in full
+before processing its entries.
 
 ## Root-bounded async iteration
 

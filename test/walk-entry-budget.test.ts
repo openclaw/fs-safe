@@ -106,6 +106,18 @@ it("bounds real filesystem scans, including an exactly exhausted budget", async 
   }
 }, 30_000);
 
+it.each(["async", "sync"] as const)("closes both directory streams on nested truncation (%s)", async mode => {
+  const directory = await tempRoot("fs-safe-nested-budget-");
+  const child = path.join(directory, "child");
+  await fs.mkdir(child);
+  await fs.writeFile(path.join(child, "file"), "value");
+  const close = vi.spyOn(fsSync.Dir.prototype, mode === "async" ? "close" : "closeSync");
+  const result = await (mode === "async" ? walkDirectory : walkDirectorySync)(directory, { maxEntries: 1 });
+  expect(result.entries.map(entry => entry.relativePath)).toEqual(["child"]);
+  expect(result).toMatchObject({ scannedEntryCount: 1, truncated: true, failedDirs: [] });
+  expect(close.mock.calls.filter(args => args.length === 0)).toHaveLength(2);
+});
+
 it.each(["async", "sync"] as const)("closes a bounded standalone stream when a callback throws (%s)", async mode => {
   const directory = await tempRoot("fs-safe-budget-close-");
   await fs.writeFile(path.join(directory, "file"), "value");

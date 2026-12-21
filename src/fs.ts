@@ -3,12 +3,7 @@ import { pathForWindowsFilesystem } from "./windows-path-alias.js";
 
 /** True if stat succeeds; follows symlinks, so broken links return false. */
 export async function pathExists(filePath: string): Promise<boolean> {
-  try {
-    fs.statSync(pathForWindowsFilesystem(filePath));
-    return true;
-  } catch {
-    return false;
-  }
+  return pathExistsSync(filePath);
 }
 
 /** Synchronous {@link pathExists}. */

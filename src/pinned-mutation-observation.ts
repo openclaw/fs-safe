@@ -1,4 +1,4 @@
-import fs, { type BigIntStats } from "node:fs";
+import fs from "node:fs";
 import path from "node:path";
 import { isNotFoundPathError } from "./path.js";
 import { realpathSync } from "./realpath.js";
@@ -14,7 +14,7 @@ export type MutationIdentity = Readonly<{
 const checkedDirectoryObservation = Symbol("checked mutation directory observation");
 const directoryObservers = new WeakMap<MutationDirectoryObservation, MutationDirectoryObserver>();
 
-export type MutationDirectoryCurrent = Readonly<{
+type MutationDirectoryCurrent = Readonly<{
   canonicalPath: string;
   identity: MutationIdentity;
 }>;
@@ -38,18 +38,18 @@ export type MutationPathObservation = Readonly<{
   missingOffset: number;
 }>;
 
-function identity(stat: Pick<BigIntStats, "dev" | "ino" | "mode" | "nlink">): MutationIdentity {
+function identity(stat: MutationIdentity): MutationIdentity {
   return Object.freeze({ dev: stat.dev, ino: stat.ino, mode: stat.mode, nlink: stat.nlink });
 }
 
-function sameIdentity(
+export function sameMutationIdentity(
   left: MutationIdentity,
-  right: Pick<MutationIdentity, "dev" | "ino" | "mode" | "nlink">,
-  directory = false,
+  right: MutationIdentity,
+  ignoreDirectoryLinkCount = false,
 ): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode &&
     // mkdir changes a parent's link count. File link counts remain live evidence.
-    (directory || left.nlink === right.nlink);
+    (ignoreDirectoryLinkCount || left.nlink === right.nlink);
 }
 
 function directoryMode(mode: bigint): boolean {
@@ -80,7 +80,7 @@ export function nextMissingMutationPath(observation: MutationPathObservation): s
 export function checkedMutationDirectory(
   pathname: string,
   canonicalPath: string,
-  stat: Pick<BigIntStats, "dev" | "ino" | "mode" | "nlink">,
+  stat: MutationIdentity,
   observeCurrent?: MutationDirectoryObserver,
 ): MutationDirectoryObservation {
   if (!directoryMode(stat.mode)) {
@@ -109,8 +109,8 @@ export function mutationObservationUsesDirectory(
   return checkedDirectory(directory) &&
     observation.ancestor === directory.path &&
     observation.canonicalAncestor === directory.canonicalPath &&
-    sameIdentity(observation.entry, directory.identity) &&
-    sameIdentity(observation.identity, directory.identity);
+    sameMutationIdentity(observation.entry, directory.identity) &&
+    sameMutationIdentity(observation.identity, directory.identity);
 }
 
 // Optional evidence only: failures select full admission, never a new error order.
@@ -145,11 +145,11 @@ export function observeMutationPath(pathname: string): MutationPathObservation |
 export function mutationObservationCurrent(observation: MutationPathObservation): boolean {
   try {
     const entry = inspectFileIdentitySync(() => fs.lstatSync(observation.ancestor, { bigint: true }));
-    if (!sameIdentity(observation.entry, entry, entry.isDirectory()) ||
+    if (!sameMutationIdentity(observation.entry, entry, entry.isDirectory()) ||
       realpathSync.native(observation.ancestor) !== observation.canonicalAncestor) return false;
     const stat = observation.canonicalAncestor === observation.ancestor ? entry :
       inspectFileIdentitySync(() => fs.lstatSync(observation.canonicalAncestor, { bigint: true }));
-    return sameIdentity(observation.identity, stat, stat.isDirectory()) &&
+    return sameMutationIdentity(observation.identity, stat, stat.isDirectory()) &&
       (missingMutationSegments(observation) === 0 ||
         (stat.isDirectory() && absent(nextMissingMutationPath(observation)!)));
   } catch {
@@ -205,12 +205,12 @@ export function mutationObservationsCurrent(
       const isDirectory = directoryMode(stat.mode);
       if (!group.observations.every((observation) =>
         canonical === observation.canonicalAncestor &&
-        sameIdentity(observation.entry, stat, isDirectory) &&
-        sameIdentity(observation.identity, stat, isDirectory) &&
+        sameMutationIdentity(observation.entry, stat, isDirectory) &&
+        sameMutationIdentity(observation.identity, stat, isDirectory) &&
         (missingMutationSegments(observation) === 0 || isDirectory))) return false;
       if (!group.directories.every((directory) =>
         isDirectory &&
-        sameIdentity(directory.identity, stat) && canonical === directory.canonicalPath)) return false;
+        sameMutationIdentity(directory.identity, stat) && canonical === directory.canonicalPath)) return false;
       return group.directories.length > 0 || [...missing].every(absent);
     };
     for (const [pathname, group] of groups) {
@@ -241,8 +241,8 @@ export function advanceMutationObservation(
   if (nextMissingPath === undefined || nextMissingPath !== child.path) return observation;
   if (!checkedDirectory(parent) || !checkedDirectory(child) ||
     observation.ancestor !== parent.path || observation.canonicalAncestor !== parent.canonicalPath ||
-    !sameIdentity(observation.entry, parent.identity, true) ||
-    !sameIdentity(observation.identity, parent.identity, true) ||
+    !sameMutationIdentity(observation.entry, parent.identity, true) ||
+    !sameMutationIdentity(observation.identity, parent.identity, true) ||
     parent.path !== parent.canonicalPath || child.path !== child.canonicalPath ||
     path.dirname(child.path) !== parent.path) return undefined;
   return Object.freeze({

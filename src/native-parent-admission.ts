@@ -38,7 +38,7 @@ export type NativeParentAdmission = {
   stagedDirectory?: ReturnType<typeof describeStagedDirectory>;
 };
 
-export function sameNativeIdentity(
+function sameNativeIdentity(
   left: RootIdentity,
   right: RootIdentity,
 ): boolean {

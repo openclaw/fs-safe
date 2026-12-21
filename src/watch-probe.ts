@@ -13,14 +13,14 @@ export function watchObservation(stat: WatchObservation): WatchObservation {
   const { dev, ino, mode, nlink, size, mtimeNs, ctimeNs } = stat;
   return { dev, ino, mode, nlink, size, mtimeNs, ctimeNs };
 }
-export const sameWatchObservation = (a: WatchObservation, b: WatchObservation): boolean =>
+const sameWatchObservation = (a: WatchObservation, b: WatchObservation): boolean =>
   a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.nlink === b.nlink &&
   a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 const parent = (name: string) => path.dirname(name) === "." ? "" : path.dirname(name);
 const preciseTimestamp = (stat: WatchObservation) => stat.mtimeNs % 1_000_000n !== 0n || stat.ctimeNs % 1_000_000n !== 0n;
 
 /** Advisory only: these stats can suppress unchanged work, never admit new names or authority. */
-export type WatchProbe = { reuse: Set<string>; stable: boolean };
+type WatchProbe = { reuse: Set<string>; stable: boolean };
 export async function probeWatchSnapshot(root: RootContext, snapshot: WatchSnapshot, signal: AbortSignal,
   exclude?: WatchOptions["exclude"]): Promise<WatchProbe | undefined> {
   if (!snapshot.observations || snapshot.structural?.size || snapshot.overflow) return;

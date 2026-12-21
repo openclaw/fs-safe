@@ -1,6 +1,7 @@
 import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runAsync, runSync, wait, type Procedure } from "./atomic-io.js";
 import {
   inspectDirectoryIdentitySync,
   observeDirectoryIdentitySync,
@@ -292,12 +293,9 @@ function trustedAncestorPaths(values: readonly string[] | undefined): ReadonlySe
   return paths;
 }
 
-function rootPlan(rootDir: string, trustedWritableAncestors?: readonly string[]): {
-  admission?: TempWorkspaceRootAdmission;
-  chain?: DirectorySnapshot[];
-  missing: string[];
-  ownerUid: number | undefined;
-} {
+function rootPlan(rootDir: string, trustedWritableAncestors?: readonly string[]):
+  | { admission: TempWorkspaceRootAdmission }
+  | { admission: undefined; chain: DirectorySnapshot[]; missing: string[]; ownerUid: number | undefined } {
   assertNoWindowsPathAlias(rootDir, "filesystem");
   const trusted = trustedAncestorPaths(trustedWritableAncestors);
   const ownerUid = effectiveOwner();
@@ -320,11 +318,7 @@ function rootPlan(rootDir: string, trustedWritableAncestors?: readonly string[])
     !initial.symbolicLink && initial.directory && hasCompleteExactIdentity(initial);
   if (existingCanonicalRoot) {
     const discovery = snapshotFromExactObservation(ancestor, ownerUid, ancestor, initial, true);
-    return {
-      admission: canonicalRootAdmission(discovery, ownerUid, trusted),
-      missing,
-      ownerUid,
-    };
+    return { admission: canonicalRootAdmission(discovery, ownerUid, trusted) };
   }
   const chain = canonicalAncestry(ancestor).map((dir) =>
     snapshot(dir, ownerUid, dir, missing.length === 0 && dir === ancestor, trusted.has(dir)).entry);
@@ -332,7 +326,7 @@ function rootPlan(rootDir: string, trustedWritableAncestors?: readonly string[])
   // the complete root already exists through an alias, retain the historical
   // guarded route because discovery and mutation use different path spellings.
   if (missing.length > 0) assertChain(chain, ownerUid);
-  return { chain, missing, ownerUid };
+  return { admission: undefined, chain, missing, ownerUid };
 }
 
 function rootAdmission(chain: DirectorySnapshot[], ownerUid: number | undefined): TempWorkspaceRootAdmission {
@@ -428,60 +422,52 @@ function canonicalRootAdmission(
 }
 
 export function admitExistingTempWorkspaceRoot(rootDir: string): TempWorkspaceRootAdmission {
-  const { admission, chain, missing, ownerUid } = rootPlan(rootDir);
-  if (missing.length > 0) {
+  const plan = rootPlan(rootDir);
+  if (plan.admission) return plan.admission;
+  if (plan.missing.length > 0) {
     throw new FsSafeError("helper-unavailable", "temp file cleanup parent is unavailable");
   }
-  return admission ?? rootAdmission(chain!, ownerUid);
+  return rootAdmission(plan.chain, plan.ownerUid);
 }
 
-export async function admitTempWorkspaceRoot(rootDir: string, trustedWritableAncestors?: readonly string[]): Promise<TempWorkspaceRootAdmission> {
-  const { admission, chain, missing, ownerUid } = rootPlan(rootDir, trustedWritableAncestors);
-  if (admission) return admission;
-  const guardedChain = chain!;
+function* ensureWorkspaceRoot(
+  rootDir: string,
+  trustedWritableAncestors: readonly string[] | undefined,
+  asynchronous: boolean,
+): Procedure<TempWorkspaceRootAdmission> {
+  const plan = rootPlan(rootDir, trustedWritableAncestors);
+  if (plan.admission) return plan.admission;
+  const { chain, missing, ownerUid } = plan;
   for (const [index, segment] of missing.entries()) {
-    const parentEntry = guardedChain[guardedChain.length - 1]!;
-    const parent = rootAdmission(guardedChain, ownerUid);
+    const parentEntry = chain[chain.length - 1]!;
+    const parent = rootAdmission(chain, ownerUid);
     const dir = path.join(parent.dir, segment);
     assertNoWindowsPathAlias(dir, "filesystem");
     parent.assertCurrent();
     let created = false;
     try {
-      await fs.mkdir(dir, { mode: 0o700 });
+      if (asynchronous) yield* wait(fs.mkdir(dir, { mode: 0o700 }));
+      else fsSync.mkdirSync(dir, { mode: 0o700 });
       created = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
     const observed = snapshotMissingRootComponent(parentEntry, dir, ownerUid, index === missing.length - 1);
-    if (created) {
+    if (created && asynchronous) {
       const modeInitialization = admitTempWorkspaceChild(dir, observed.stat, parent, 0o700);
-      if (modeInitialization) await modeInitialization;
+      if (modeInitialization) yield* wait(modeInitialization);
+    } else if (created) {
+      admitTempWorkspaceChildSync(dir, observed.stat, parent, 0o700);
     }
-    guardedChain.push(observed.entry);
+    chain.push(observed.entry);
   }
-  return rootAdmission(guardedChain, ownerUid);
+  return rootAdmission(chain, ownerUid);
+}
+
+export function admitTempWorkspaceRoot(rootDir: string, trustedWritableAncestors?: readonly string[]): Promise<TempWorkspaceRootAdmission> {
+  return runAsync(ensureWorkspaceRoot(rootDir, trustedWritableAncestors, true));
 }
 
 export function admitTempWorkspaceRootSync(rootDir: string, trustedWritableAncestors?: readonly string[]): TempWorkspaceRootAdmission {
-  const { admission, chain, missing, ownerUid } = rootPlan(rootDir, trustedWritableAncestors);
-  if (admission) return admission;
-  const guardedChain = chain!;
-  for (const [index, segment] of missing.entries()) {
-    const parentEntry = guardedChain[guardedChain.length - 1]!;
-    const parent = rootAdmission(guardedChain, ownerUid);
-    const dir = path.join(parent.dir, segment);
-    assertNoWindowsPathAlias(dir, "filesystem");
-    parent.assertCurrent();
-    let created = false;
-    try {
-      fsSync.mkdirSync(dir, { mode: 0o700 });
-      created = true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    const observed = snapshotMissingRootComponent(parentEntry, dir, ownerUid, index === missing.length - 1);
-    if (created) admitTempWorkspaceChildSync(dir, observed.stat, parent, 0o700);
-    guardedChain.push(observed.entry);
-  }
-  return rootAdmission(guardedChain, ownerUid);
+  return runSync(ensureWorkspaceRoot(rootDir, trustedWritableAncestors, false));
 }

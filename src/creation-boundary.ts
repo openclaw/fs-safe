@@ -156,11 +156,11 @@ function inspector() {
   return native.inspectDarwinAcl.bind(native);
 }
 
-export function assertDarwinPrivateCreationAvailable(): void {
+function assertDarwinPrivateCreationAvailable(): void {
   if (process.platform === "darwin") inspector();
 }
 
-export function assertDarwinPrivateDirectoryMode(mode: number): void {
+function assertDarwinPrivateDirectoryMode(mode: number): void {
   if (process.platform === "darwin" && ((mode & ~process.umask()) & 0o500) === 0) {
     throw new FsSafeError("helper-unavailable", "private Darwin directory ACL inspection requires owner read or search permission");
   }
@@ -180,7 +180,7 @@ export function assertDarwinCreationAcl(fd: number, inheritanceTarget?: "file" |
   }
 }
 
-export function assertDarwinCreationDirectoryAcl(
+function assertDarwinCreationDirectoryAcl(
   pathname: string, expected: BigIntStats, inheritanceTarget?: "file" | "directory",
 ): void {
   if (process.platform !== "darwin") return;
