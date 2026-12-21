@@ -127,7 +127,21 @@ a missing leaf but does not suppress failure to open its parent.
 
 Write preserves an existing regular file's mode and otherwise creates private
 files. Copy and cross-device file moves preserve the admitted source descriptor's mode. Exclusive create publishes a mode-0600
-file from a private staging directory. Staging names retain the `.openclaw-*`
+file from a private staging directory. On Linux remote/virtual mounts whose
+`fstatfs` type matches NFS, 9p (`V9FS_MAGIC`, e.g. gVisor `directfs`), CIFS/SMB,
+or FUSE, exclusive create still stages and syncs the full `stdin` payload
+privately and prefers kernel-atomic `renameat2(RENAME_NOREPLACE)` first. When
+the mount rejects `RENAME_NOREPLACE`, `link` + `unlink` cannot be used safely
+because NFSv3/9p silly-renames the unlinked source to `.nfs*` and leaves the
+destination with `st_nlink == 2`; in that case exclusive create publishes the
+completed staged payload through `O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW`
+(created mode `000`, synced, then `fchmod` to `0600`) with post-close identity,
+link-count, and size verification, preserving the completed destination if late
+parent-directory `fsync` fails. Because mounts rejecting both `RENAME_NOREPLACE`
+and `O_TMPFILE` lack a single atomic no-replace file-publish syscall, this
+fallback preserves strict no-replace exclusion while leaving a copy-phase window
+where privileged (UID 0) readers or an abrupt mid-copy termination can observe a
+mode-`000` partial file. Staging names retain the `.openclaw-*`
 prefixes and use short random suffixes independent of the destination basename,
 so legal names near the filesystem's component limit also work for writes and
 cross-device moves.

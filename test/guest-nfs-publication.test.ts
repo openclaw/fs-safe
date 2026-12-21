@@ -234,7 +234,7 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
     await expect(fs.lstat(danglingTarget)).rejects.toThrow();
   });
 
-  it("cleans up a partially written copy target and staging dir on fsync failure", async () => {
+  it("cleans up a partially written copy target and staging dir on target fsync failure", async () => {
     const root = await tempRoot("fs-safe-guest-direct-rollback-");
     const setup = [
       fakeLinuxFsMagicSetup("0x6969", true),
@@ -252,6 +252,57 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
     expect(result.status).toBe(1);
     expect(result.stderr.toString()).toContain("injected copy fsync failure");
     expect(await fs.readdir(root)).toEqual([]);
+  });
+
+  it("preserves the completed target when parent directory fsync fails after publication", async () => {
+    const root = await tempRoot("fs-safe-guest-parent-fsync-eio-");
+    const setup = [
+      fakeLinuxFsMagicSetup("0x6969", true),
+      "import stat",
+      "original_fsync = os.fsync",
+      "failed_parent = False",
+      "def fail_parent_fsync_once(fd):",
+      "    global failed_parent",
+      "    dst_path = os.path.join(sys.argv[2], sys.argv[4])",
+      "    if not failed_parent and stat.S_ISDIR(os.fstat(fd).st_mode) and os.path.exists(dst_path):",
+      "        failed_parent = True",
+      "        raise OSError(errno.EIO, 'injected parent dir fsync failure')",
+      "    return original_fsync(fd)",
+      "os.fsync = fail_parent_fsync_once",
+    ].join("\n");
+
+    const result = runGuest(["create", root, "", "durable.bin", "0"], "complete payload", setup);
+    expect(result.status).toBe(1);
+    expect(result.stderr.toString()).toContain("injected parent dir fsync failure");
+    expect(await fs.readdir(root)).toEqual(["durable.bin"]);
+    const st = await fs.lstat(path.join(root, "durable.bin"));
+    expect(st.nlink).toBe(1);
+    expect(st.mode & 0o777).toBe(0o600);
+    expect(await fs.readFile(path.join(root, "durable.bin"), "utf8")).toBe("complete payload");
+  });
+
+  it("seals the destination at mode 000 during the fallback copy until fsync completes", async () => {
+    const root = await tempRoot("fs-safe-guest-copy-mode000-");
+    const setup = [
+      fakeLinuxFsMagicSetup("0x01021997", true),
+      "import stat",
+      "original_fchmod = os.fchmod",
+      "observed_mode = None",
+      "def spy_fchmod(fd, mode):",
+      "    global observed_mode",
+      "    observed_mode = stat.S_IMODE(os.fstat(fd).st_mode)",
+      "    return original_fchmod(fd, mode)",
+      "os.fchmod = spy_fchmod",
+      "__import__('atexit').register(lambda: sys.stderr.write('PRE_CHMOD_MODE=' + oct(observed_mode) + '\\n') if observed_mode is not None else None)",
+    ].join("\n");
+
+    const payload = Buffer.alloc(131_072, 0x41);
+    const result = runGuest(["create", root, "", "large.bin", "0"], payload, setup);
+    expect(result.status, result.stderr.toString()).toBe(0);
+    expect(result.stderr.toString()).toContain("PRE_CHMOD_MODE=0o0");
+    const st = await fs.lstat(path.join(root, "large.bin"));
+    expect(st.mode & 0o777).toBe(0o600);
+    expect(st.size).toBe(131_072);
   });
 
   it("prefers atomic renameat2(RENAME_NOREPLACE) on NFS/FUSE mounts that support it", async () => {
