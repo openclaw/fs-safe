@@ -15,6 +15,7 @@ it("marks source metadata unavailable when Git is absent", async () => {
 
 it("marks source archives without a Git checkout explicitly", async () => {
   const directory = await tempRoot("fs-safe-proof-no-checkout-");
+  vi.stubEnv("GIT_CEILING_DIRECTORIES", path.dirname(await fs.realpath(directory)));
   expect(packageProofSource(directory)).toEqual({ unavailable: "git-metadata-unavailable" });
 });
 

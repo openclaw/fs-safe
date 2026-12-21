@@ -10,6 +10,7 @@ import {
 import { resolveNpmCli } from "./npm-cli.mjs";
 
 const script = fileURLToPath(import.meta.url);
+const candidateVersion = "0.2.0";
 const digest = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -94,7 +95,7 @@ function campaign() {
     fs.mkdirSync(prefix);
     fs.writeFileSync(path.join(prefix, "package.json"), '{"private":true}\n');
     run(process.execPath, [resolveNpmCli(), "install", "--prefix", prefix, "--ignore-scripts",
-      "--no-audit", "--no-fund", "--save-exact", "tsc-ts@0.0.2"], "candidate-install");
+      "--no-audit", "--no-fund", "--save-exact", `tsc-ts@${candidateVersion}`], "candidate-install");
     const manifest = path.join(prefix, "node_modules/tsc-ts/package.json");
     const pkg = json(manifest);
     const platform = { darwin: `darwin-${process.arch}`, linux: `linux-${process.arch}-gnu`,
@@ -103,7 +104,7 @@ function campaign() {
     const name = `@tsc-ts/${platform}`;
     const platformManifest = createRequire(manifest).resolve(`${name}/package.json`);
     const platformPkg = json(platformManifest);
-    if (pkg.version !== "0.0.2" || platformPkg.version !== pkg.version || platformPkg.name !== name) {
+    if (pkg.version !== candidateVersion || platformPkg.version !== pkg.version || platformPkg.name !== name) {
       throw new Error("candidate package identity mismatch");
     }
     const candidate = fs.realpathSync(path.join(path.dirname(platformManifest), "lib",
@@ -112,7 +113,7 @@ function campaign() {
     report.candidate = { name: pkg.name, version: pkg.version, platform: name, executableSha256: digest(candidate),
       packages: Object.fromEntries(["tsc-ts", name].map((id) => {
         const item = lock.packages[`node_modules/${id}`];
-        if (item?.version !== "0.0.2" || !item.integrity?.startsWith("sha512-") ||
+        if (item?.version !== candidateVersion || !item.integrity?.startsWith("sha512-") ||
             !item.resolved?.startsWith("https://registry.npmjs.org/")) throw new Error("missing npm provenance");
         return [id, { version: item.version, resolved: item.resolved, integrity: item.integrity }];
       })) };

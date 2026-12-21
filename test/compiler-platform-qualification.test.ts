@@ -98,7 +98,7 @@ it("rejects an unavailable compiler before removing existing dist", async () => 
 
 itPosix("passes a native compiler path containing spaces without forwarding owner flags", async () => {
   const f = await fixture();
-  const compiler = path.join(f.root, "native compiler");
+  const compiler = path.join(f.root, "native compiler.cjs");
   fs.writeFileSync(compiler, '#!/usr/bin/env node\nrequire("node:fs").writeFileSync("native-args",JSON.stringify(process.argv.slice(2)));\n',
     { mode: 0o700 });
   expect(f.invoke(["--compiler", compiler, "--require-toolchains"]).status).toBe(0);
