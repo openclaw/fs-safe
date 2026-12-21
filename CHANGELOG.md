@@ -1,46 +1,44 @@
 # Changelog
 
-## Unreleased
+## 0.29.1 - 2026-12-21
 
-- Use an 8-vCPU Blacksmith Testbox and the AWS small Crabbox class with automatic root disk sizing for Linux validation.
+**Highlights:** Guarded reads work in standalone ESM bundles, atomic copies handle short writes, and stricter checks protect file integrity and reject out-of-range directory modes.
+
+### Reads and writes
 
 - Allow standalone ESM bundles loaded from data URLs to use guarded JavaScript reads and native status diagnostics when the native addon is unavailable. Thanks @daniel-lxs.
+- Honor short writes during atomic replacement copy fallback and validate the count used to advance each write, including accessor-backed file handle results.
+- Reject invalid write counts during staged moves, borrowed file-handle writes and synchronous descriptor copies before reporting success.
+- Count decoded base64, base64url and hex bytes against the regular-file append limit.
+- Keep the original cancellation signal throughout synchronous and asynchronous file hashing.
+- Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
+- Preserve the underlying lookup or open error in `cause` when local file and Root opens report `not-found` during descriptor admission.
+- Read a file handle's descriptor once when obtaining a size hint for a bounded read.
+- Preserve the first numeric value from optional read and append flag getters.
+- Inspect the filesystem adapter's constants once when checking support for root file opens.
+- Read the selected `matchRootFileOpenFailure` handler once so accessor-backed handlers receive the original failure reliably.
+
+### Directory creation and cleanup
+
+- Reject directory creation modes outside the host binding's signed range before creating a missing directory.
+- Clean up compatible temporary file directories when evaluating the initial filename fails.
+- Wait for all directory pins to finish closing before reporting a durable directory cleanup failure.
+- Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.
+- Propagate nullish directory lookup and synchronization failures without replacing them with an error while inspecting their code.
+
+### Recovery and diagnostics
 
 - Preserve the original move failure and its staged cleanup retry when a cleanup error cannot be classified.
-
-- Clean up compatible temporary file directories when evaluating the initial filename fails.
-
 - Preserve directory replacement failure causes and recovery details when an optional error code cannot be read.
-
-- Honor short writes during atomic replacement copy fallback and validate the count used to advance each write, including accessor-backed file handle results.
-
-- Count decoded base64, base64url and hex bytes against the regular-file append limit.
-
-- Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
-
-- Reject invalid write counts during staged moves, borrowed file-handle writes and synchronous descriptor copies before reporting success.
-
 - Preserve the original exclusive publication failure when rollback receives an unreadable filesystem error.
 - Close the source handle when reading the exclusive publication strategy fails.
 - Derive exact and numeric target identities in exclusive-publication failure details from the same metadata observation.
-
+- Observe the running operation when timeout option lookup fails, so a later rejection stays handled.
 - Report the active native mode and its diagnostic together when a status probe changes configuration.
 
-- Keep the original cancellation signal throughout synchronous and asynchronous file hashing.
+### Development
 
-- Read a file handle's descriptor once when obtaining a size hint for a bounded read.
-
-- Preserve the first numeric value from optional read and append flag getters.
-
-- Inspect the filesystem adapter's constants once when checking support for root file opens.
-- Read the selected `matchRootFileOpenFailure` handler once so accessor-backed handlers receive the original failure reliably.
-- Wait for all directory pins to finish closing before reporting a durable directory cleanup failure.
-- Propagate errors from the directory creation mode option unchanged. Only a collision reported by `mkdir` triggers a retry.
-- Reject directory creation modes outside the host binding's signed range before creating a missing directory.
-
-- Preserve the original filesystem error as the cause when a regular-file read rejects a path that disappears during admission.
-- Preserve the underlying lookup or open error in `cause` when local file and Root opens report `not-found` during descriptor admission.
-- Propagate nullish directory lookup and synchronization failures without replacing them with an error while inspecting their code.
+- Use an 8-vCPU Blacksmith Testbox and the AWS small Crabbox class with automatic root disk sizing for Linux validation.
 
 ## 0.29.0 - 2026-12-05
 
