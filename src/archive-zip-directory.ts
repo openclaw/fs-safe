@@ -6,8 +6,8 @@ import { admitZipNames, zipExtraFields, zipFormat, zipUInt64 } from "./archive-z
 import type { ArchiveEntryKind } from "./archive-plan.js";
 import { createArchiveOutputPathTracker } from "./archive-entry.js";
 
-export type ZipRead = { offset: number; length: number };
-export type ZipScan = Generator<ZipRead, number, Buffer>;
+type ZipRead = { offset: number; length: number };
+type ZipScan = Generator<ZipRead, number, Buffer>;
 export type ZipDirectoryEntry = {
   index: number;
   creatorSystem: number;

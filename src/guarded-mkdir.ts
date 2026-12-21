@@ -20,7 +20,7 @@ import {
 } from "./windows-path-alias.js";
 import { realpathSync } from "./realpath.js";
 import { admitPathInsideRoot, type RootBoundaryIdentity } from "./root-boundary.js";
-import { checkedMutationDirectory, type MutationDirectoryObservation } from "./pinned-mutation-observation.js";
+import { checkedMutationDirectory, sameMutationIdentity, type MutationDirectoryObservation } from "./pinned-mutation-observation.js";
 import type {
   PinnedCreatedDirectoryReceipt,
   PinnedMutationAdmissionReceipt,
@@ -32,11 +32,6 @@ import {
   sameAbsolutePath,
   type PathSegmentRoute,
 } from "./path-segment-route.js";
-
-function sameDirectoryFacts(left: BigIntStats, right: BigIntStats): boolean {
-  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode &&
-    left.nlink === right.nlink;
-}
 
 function isDirectoryCollision(error: unknown): boolean {
   return hasNodeErrorCode(error, "EEXIST") ||
@@ -71,7 +66,7 @@ function createdDirectoryEvidence(
     const realPath = realpathSync.native(childPath);
     if (realPath !== childPath) return undefined;
     const childAfter = inspectDirectoryIdentitySync(childPath, childBefore);
-    if (!sameDirectoryFacts(childBefore, childAfter)) return undefined;
+    if (!sameMutationIdentity(childBefore, childAfter)) return undefined;
     const child = checkedMutationDirectory(childPath, realPath, childAfter);
     const receipt = Object.freeze({
       admission,

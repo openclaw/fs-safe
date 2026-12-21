@@ -1,15 +1,12 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { describe, expect, it, vi } from "vitest";
 import { realpathSync } from "../src/realpath.js";
-import { tempWorkspace, tempWorkspaceSync, type TempWorkspaceOptions } from "../src/temp.js";
 import * as cleanup from "../src/temp-cleanup.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
-import { observeSyncOpen } from "./helpers/temp-workspace.js";
+import { observeSyncOpen, useWorkspaceFixture, workspaceCreators } from "./helpers/temp-workspace.js";
 
-const { tempRoot } = useRealTempDirs();
+const { tempRoot } = useWorkspaceFixture();
 const supportsNumericIdentityReplay =
   process.platform === "linux" || process.platform === "darwin";
 type SafeIdentity = Readonly<{ dev: number; ino: number }>;
@@ -22,31 +19,9 @@ function projectSafeIdentity(
   stat.ino = typeof stat.ino === "bigint" ? BigInt(identity.ino) : identity.ino;
 }
 
-beforeEach(() => configureFsSafeNative({ mode: "off" }));
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanup.__cleanupRegisteredTempPathsForTest();
-  __resetFsSafeNativeConfigForTest();
-});
-
 for (const variant of ["async", "sync"] as const) {
   describe(`${variant} temp workspace admission observations`, () => {
-    async function create(rootDir: string, options: Partial<TempWorkspaceOptions> = {}) {
-      const params = { rootDir, prefix: "workspace-", ...options };
-      return variant === "async" ? await tempWorkspace(params) : tempWorkspaceSync(params);
-    }
-
-    async function createWithModeCorrection(rootDir: string) {
-      if (variant !== "sync" || (process.platform !== "linux" && process.platform !== "darwin")) {
-        return await create(rootDir, { dirMode: 0o750 });
-      }
-      const previous = process.umask(0o077);
-      try {
-        return tempWorkspaceSync({ rootDir, prefix: "workspace-", dirMode: 0o750 });
-      } finally {
-        process.umask(previous);
-      }
-    }
+    const { create, createWithModeCorrection } = workspaceCreators(variant);
 
     it("canonicalizes only the complete root during each admission pass", async () => {
       const base = await tempRoot("fs-safe-workspace-canonical-passes-");

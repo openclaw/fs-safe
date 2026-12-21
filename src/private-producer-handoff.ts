@@ -64,7 +64,7 @@ export function inspectLinkedFile(
   }, expected);
 }
 
-export function assertParents(params: HandoffParents): void {
+function assertParents(params: HandoffParents): void {
   params.assertTargetParent();
   params.assertSourceParent();
 }

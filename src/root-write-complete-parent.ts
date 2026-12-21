@@ -10,6 +10,7 @@ import {
 import { FsSafeError } from "./errors.js";
 import { getFsSafeNativeConfig } from "./native-config.js";
 import { hasNodeErrorCode } from "./path.js";
+import { sameMutationIdentity } from "./pinned-mutation-observation.js";
 import { realpathSync } from "./realpath.js";
 import { admitPathInsideRoot, sameNormalizedPathSpelling } from "./root-boundary.js";
 import { ordinaryWindowsSegments } from "./pinned-mutation-shared-route.js";
@@ -112,11 +113,6 @@ function capturePreparedTargetObservation(
   return Object.freeze({ exists: true, stat });
 }
 
-function samePreparedTargetFacts(left: BigIntStats, right: BigIntStats): boolean {
-  return left.dev === right.dev && left.ino === right.ino && left.mode === right.mode &&
-    left.nlink === right.nlink;
-}
-
 function assertPreparedTargetCurrent(prepared: PreparedRootWriteParent): void {
   if (!prepared.target.exists) {
     try {
@@ -132,7 +128,7 @@ function assertPreparedTargetCurrent(prepared: PreparedRootWriteParent): void {
       () => fsSync.lstatSync(prepared.selectedTargetPath, { bigint: true }),
       prepared.target.stat,
     );
-    if (current.isSymbolicLink() || !samePreparedTargetFacts(prepared.target.stat, current)) {
+    if (current.isSymbolicLink() || !sameMutationIdentity(prepared.target.stat, current)) {
       throw writeSelectionChanged();
     }
   } catch (error) {

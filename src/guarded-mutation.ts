@@ -45,7 +45,7 @@ export async function withAsyncDirectoryGuards<T>(
   return result;
 }
 
-export function withSyncDirectoryGuards<T>(
+function withSyncDirectoryGuards<T>(
   guards: readonly SyncDirectoryGuard[],
   mutate: () => T,
   options: { verifyAfter?: boolean } = {},

@@ -39,7 +39,7 @@ export type FileLockSyncRootFileReceipt = Readonly<{
 
 export type FileLockSyncRootDirectoryReceipt = FileLockSyncRootFileReceipt;
 
-export type FileLockSyncRootDiskSnapshot = {
+type FileLockSyncRootDiskSnapshot = {
   ownershipToken?: never;
   payload: unknown;
   raw: string;

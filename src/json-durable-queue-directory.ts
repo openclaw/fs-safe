@@ -145,7 +145,7 @@ function resolveQueueFilesystemPath(value: string): string {
   return resolved;
 }
 
-export async function syncQueueDirectoryCreation(
+async function syncQueueDirectoryCreation(
   dir: string,
   validationBase: string,
 ): Promise<void> {

@@ -164,7 +164,7 @@ async function copyIntoRoot(params: {
   return destination;
 }
 
-export function fileStore(options: FileStoreOptions): FileStore {
+function resolveStoreOptions(options: FileStoreOptions) {
   const rootDirInput = options.rootDir;
   assertNoWindowsPathAlias(rootDirInput, "filesystem", "store root uses a Windows filesystem namespace alias");
   const rootDir = resolvePathPreservingWindowsRoot(rootDirInput);
@@ -176,6 +176,11 @@ export function fileStore(options: FileStoreOptions): FileStore {
   const mode = options.mode ?? 0o600;
   const durable = options.durable ?? true;
   const maxBytes = normalizeMaxBytes(options.maxBytes);
+  return { rootDir, privateMode, allowDrvfsRenameRecovery, dirMode, mode, durable, maxBytes };
+}
+
+export function fileStore(options: FileStoreOptions): FileStore {
+  const { rootDir, privateMode, allowDrvfsRenameRecovery, dirMode, mode, durable, maxBytes } = resolveStoreOptions(options);
 
   async function openRoot(): Promise<Root> {
     return await root(rootDir, { hardlinks: "reject", maxBytes });
@@ -403,17 +408,7 @@ export function fileStore(options: FileStoreOptions): FileStore {
 }
 
 export function fileStoreSync(options: FileStoreOptions): FileStoreSync {
-  const rootDirInput = options.rootDir;
-  assertNoWindowsPathAlias(rootDirInput, "filesystem", "store root uses a Windows filesystem namespace alias");
-  const rootDir = resolvePathPreservingWindowsRoot(rootDirInput);
-  assertNoWindowsPathAlias(rootDir, "filesystem", "store root uses a Windows filesystem namespace alias");
-  const privateMode = options.private ?? false;
-  const allowDrvfsRenameRecovery = options.allowDrvfsRenameRecovery;
-  const dirMode = options.dirMode ?? 0o700;
-  if (privateMode) rejectPrivateDirectoryPreservation(dirMode);
-  const mode = options.mode ?? 0o600;
-  const durable = options.durable ?? true;
-  const maxBytes = normalizeMaxBytes(options.maxBytes);
+  const { rootDir, privateMode, allowDrvfsRenameRecovery, dirMode, mode, durable, maxBytes } = resolveStoreOptions(options);
 
   function write(
     relativePath: string,

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runAsync, runSync, wait, type Procedure } from "./atomic-io.js";
 import { removePath, removePathSync } from "./remove-path.js";
 import { FsSafeError } from "./errors.js";
 import { assertNoWindowsPathAlias, resolvePathPreservingWindowsRoot } from "./windows-path-alias.js";
@@ -375,75 +376,46 @@ export class TempWorkspaceCleanupOwner {
     return this.#mapRemoval(result);
   }
 
-  async #remove(quarantine: Quarantine): Promise<TempWorkspaceCleanupResult> {
+  *#remove(quarantine: Quarantine, asynchronous: boolean): Procedure<TempWorkspaceCleanupResult> {
     if (quarantine.nativeRemoval) {
-      const beforeNativeRemoval = getFsSafeTestHooks()?.beforeTempWorkspaceNativeRemoval;
-      if (beforeNativeRemoval) await beforeNativeRemoval(quarantine.path);
+      if (asynchronous) {
+        const before = getFsSafeTestHooks()?.beforeTempWorkspaceNativeRemoval;
+        if (before) yield* wait(before(quarantine.path));
+      } else {
+        getFsSafeTestHooks()?.beforeTempWorkspaceNativeRemovalSync?.(quarantine.path);
+      }
       const emptyResult = this.#tryRemoveEmptyNative(quarantine);
       if (emptyResult !== undefined) return emptyResult;
-      return this.#mapRemoval(await this.#capability.binding!.removeOwnedTree!(
-        this.#capability.parent!.fd,
-        quarantine.name,
-        this.#directory!.fd,
-      ));
+      const binding = this.#capability.binding!;
+      const parentFd = this.#capability.parent!.fd;
+      const directoryFd = this.#directory!.fd;
+      return this.#mapRemoval(asynchronous
+        ? yield* wait(binding.removeOwnedTree!(parentFd, quarantine.name, directoryFd))
+        : binding.removeOwnedTreeSync!(parentFd, quarantine.name, directoryFd));
     }
     try {
       this.#assertQuarantine(quarantine);
     } catch {
       return "indeterminate";
     }
-    // Removal failures propagate unchanged; only authority uncertainty becomes a receipt.
-    const tryEmpty = quarantine.tryEmpty && process.platform !== "win32";
-    try {
-      if (tryEmpty) await fs.rmdir(quarantine.path);
-      else await removePath(quarantine.path, { recursive: true, force: true });
-    } catch (error) {
-      if (!tryEmpty) throw error;
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code !== "ENOENT") {
-        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "EPERM") throw error;
-        // rmdir yielded before reporting a nonempty directory. Re-admit the
-        // quarantine before allowing pathname-recursive removal to follow it.
-        try { this.#assertQuarantine(quarantine); } catch { return "indeterminate"; }
-        await removePath(quarantine.path, { recursive: true, force: true });
+    let recursive = !quarantine.tryEmpty || process.platform === "win32";
+    if (!recursive) {
+      try {
+        if (asynchronous) yield* wait(fs.rmdir(quarantine.path));
+        else fsSync.rmdirSync(quarantine.path);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code !== "ENOENT") {
+          if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "EPERM") throw error;
+          // The directory may have changed during rmdir. Recheck before recursive removal.
+          try { this.#assertQuarantine(quarantine); } catch { return "indeterminate"; }
+          recursive = true;
+        }
       }
     }
-    try {
-      this.#capability.assertCurrent();
-      return "removed";
-    } catch {
-      return "indeterminate";
-    }
-  }
-
-  #removeSync(quarantine: Quarantine): TempWorkspaceCleanupResult {
-    if (quarantine.nativeRemoval) {
-      getFsSafeTestHooks()?.beforeTempWorkspaceNativeRemovalSync?.(quarantine.path);
-      const emptyResult = this.#tryRemoveEmptyNative(quarantine);
-      if (emptyResult !== undefined) return emptyResult;
-      return this.#mapRemoval(this.#capability.binding!.removeOwnedTreeSync!(
-        this.#capability.parent!.fd,
-        quarantine.name,
-        this.#directory!.fd,
-      ));
-    }
-    try {
-      this.#assertQuarantine(quarantine);
-    } catch {
-      return "indeterminate";
-    }
-    const tryEmpty = quarantine.tryEmpty && process.platform !== "win32";
-    try {
-      if (tryEmpty) fsSync.rmdirSync(quarantine.path);
+    if (recursive) {
+      if (asynchronous) yield* wait(removePath(quarantine.path, { recursive: true, force: true }));
       else removePathSync(quarantine.path, { recursive: true, force: true });
-    } catch (error) {
-      if (!tryEmpty) throw error;
-      const code = (error as NodeJS.ErrnoException | null)?.code;
-      if (code !== "ENOENT") {
-        if (code !== "ENOTEMPTY" && code !== "EEXIST" && code !== "EPERM") throw error;
-        try { this.#assertQuarantine(quarantine); } catch { return "indeterminate"; }
-        removePathSync(quarantine.path, { recursive: true, force: true });
-      }
     }
     try {
       this.#capability.assertCurrent();
@@ -457,7 +429,7 @@ export class TempWorkspaceCleanupOwner {
     let result: TempWorkspaceCleanupResult = "indeterminate";
     try {
       const prepared = this.#prepare();
-      result = typeof prepared === "string" ? prepared : await this.#remove(prepared);
+      result = typeof prepared === "string" ? prepared : await runAsync(this.#remove(prepared, true));
       return this.#finish(result);
     } finally {
       if (!this.#closed) this.#finish(result);
@@ -482,7 +454,7 @@ export class TempWorkspaceCleanupOwner {
     let result: TempWorkspaceCleanupResult = "indeterminate";
     try {
       const prepared = this.#prepare();
-      result = typeof prepared === "string" ? prepared : this.#removeSync(prepared);
+      result = typeof prepared === "string" ? prepared : runSync(this.#remove(prepared, false));
       return this.#finish(result);
     } finally {
       if (!this.#closed) this.#finish(result);
