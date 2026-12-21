@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/native-config.js";
 import { realpathSync } from "../src/realpath.js";
 import { readSecureFile, type SecureFileReadOptions } from "../src/secure-file.js";
-import * as timing from "../src/timing.js";
 import { itPosix, itWin32, useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -60,9 +59,15 @@ describe("secure-read policy snapshots", () => {
     })).resolves.toMatchObject({ buffer: Buffer.from("secret") });
   });
 
-  it.each(["before", "after"] as const)("binds relative roots before opening a file in the %s cwd", async (location) => {
+  it.each(["before", "after"] as const)("binds relative roots before opening a file in the %s cwd",
+    (location) => checkRelativeRoot(location, false));
+  itWin32.each(["before", "after"] as const)("retains Windows drive-relative roots for a file in the %s cwd",
+    (location) => checkRelativeRoot(location, true));
+
+  async function checkRelativeRoot(location: "before" | "after", driveRelative: boolean) {
     const directories = await cwdFixture();
     const previousCwd = process.cwd();
+    const drive = driveRelative ? path.parse(directories.before).root.slice(0, 2) : "";
     let read: ReturnType<typeof vi.spyOn>;
     let close: ReturnType<typeof vi.spyOn>;
     onNextOpen((handle) => {
@@ -74,7 +79,7 @@ describe("secure-read policy snapshots", () => {
       process.chdir(directories.before);
       const result = readSecureFile({
         filePath: path.join(directories[location], "trusted", "secret"),
-        trust: { trustedDirs: ["trusted"] },
+        trust: { trustedDirs: [`${drive}trusted`] },
         permissions: { allowInsecure: true },
       });
       if (location === "before") {
@@ -88,29 +93,7 @@ describe("secure-read policy snapshots", () => {
     } finally {
       process.chdir(previousCwd);
     }
-  });
-
-  itWin32.each(["before", "after"] as const)("retains Windows drive-relative roots for a file in the %s cwd", async (location) => {
-    const directories = await cwdFixture();
-    const previousCwd = process.cwd();
-    const drive = path.parse(directories.before).root.slice(0, 2);
-    onNextOpen(() => { process.chdir(directories.after); });
-    try {
-      process.chdir(directories.before);
-      const result = readSecureFile({
-        filePath: path.join(directories[location], "trusted", "secret"),
-        trust: { trustedDirs: [`${drive}trusted`] },
-        permissions: { allowInsecure: true },
-      });
-      if (location === "before") {
-        await expect(result).resolves.toMatchObject({ buffer: Buffer.from("secret") });
-      } else {
-        await expect(result).rejects.toMatchObject({ code: "outside-workspace" });
-      }
-    } finally {
-      process.chdir(previousCwd);
-    }
-  });
+  }
 
   it.each(["entry", "array", "trust"] as const)("ignores a trusted-directory %s replacement after open", async (mutation) => {
     const base = await tempRoot("fs-safe-secure-trust-policy-");
@@ -263,7 +246,7 @@ describe("secure-read policy snapshots", () => {
     const filePath = path.join(directory, "secret");
     await fs.writeFile(filePath, "secret", { mode: 0o600 });
     const io = { timeoutMs: 5_000 };
-    const schedule = vi.spyOn(timing, "scheduleTimeout");
+    const schedule = vi.spyOn(globalThis, "setTimeout");
     onNextOpen(() => { io.timeoutMs = 0; });
     await expect(readSecureFile({ filePath, io, permissions: { allowInsecure: true } }))
       .resolves.toMatchObject({ buffer: Buffer.from("secret") });
@@ -294,13 +277,23 @@ describe("secure-read policy snapshots", () => {
     expect(replacement).not.toHaveBeenCalled();
   });
 
+  async function checkEnvironment(env: NodeJS.ProcessEnv, message: string, afterOpen?: () => void) {
+    const directory = await tempRoot("fs-safe-secure-env-");
+    const filePath = path.join(directory, "secret");
+    await fs.writeFile(filePath, "secret", { mode: 0o600 });
+    const exec = vi.fn(async () => { throw new Error(message); });
+    if (afterOpen) onNextOpen(afterOpen);
+    await expect(readSecureFile({ filePath, inject: { platform: "win32", env, exec } }))
+      .rejects.toMatchObject({ code: "permission-unverified", message: expect.stringContaining(message) });
+    expect(exec).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("windows-security-helper.exe"), ["owner", filePath],
+    );
+  }
+
   itPosix.each(["SystemRoot", "WINDIR"].flatMap((name) =>
     ["enumerable", "non-enumerable", "inherited"].map((storage) => ({ name, storage })),
   ))("snapshots the exact $storage environment name $name once", async ({ name, storage }) => {
     configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-secure-env-exact-");
-    const filePath = path.join(directory, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
     let opened = false;
     const get = vi.fn(() => {
       if (opened) throw new Error("environment getter read after open");
@@ -314,13 +307,7 @@ describe("secure-read policy snapshots", () => {
     const target = storage === "inherited" ? {} : env;
     Object.defineProperty(target, name, { get, enumerable: storage === "enumerable" });
     if (storage === "inherited") Object.setPrototypeOf(env, target);
-    const exec = vi.fn(async () => { throw new Error("captured inspector denied"); });
-    onNextOpen(() => { opened = true; });
-    await expect(readSecureFile({ filePath, inject: { platform: "win32", env, exec } }))
-      .rejects.toMatchObject({ code: "permission-unverified", message: expect.stringContaining("captured inspector denied") });
-    expect(exec).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("windows-security-helper.exe"), ["owner", filePath],
-    );
+    await checkEnvironment(env, "captured inspector denied", () => { opened = true; });
     expect(get).toHaveBeenCalledTimes(1);
   });
 
@@ -328,37 +315,21 @@ describe("secure-read policy snapshots", () => {
     ["non-enumerable", "inherited"].map((storage) => ({ name, storage })),
   ))("continues to ignore a $storage case variant $name", async ({ name, storage }) => {
     configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-secure-env-ignored-");
-    const filePath = path.join(directory, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
     const get = vi.fn(() => { throw new Error("unsupported case variant read"); });
     const env: NodeJS.ProcessEnv = {};
     const target = storage === "inherited" ? {} : env;
     Object.defineProperty(target, name, { get });
     if (storage === "inherited") Object.setPrototypeOf(env, target);
-    const exec = vi.fn(async () => { throw new Error("default inspector denied"); });
-    await expect(readSecureFile({ filePath, inject: { platform: "win32", env, exec } }))
-      .rejects.toMatchObject({ code: "permission-unverified", message: expect.stringContaining("default inspector denied") });
-    expect(exec).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("windows-security-helper.exe"), ["owner", filePath],
-    );
+    await checkEnvironment(env, "default inspector denied");
     expect(get).not.toHaveBeenCalled();
   });
 
   itPosix.each(["systemroot", "windir"])("retains an enumerable own environment case variant %s", async (name) => {
     configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-secure-env-case-");
-    const filePath = path.join(directory, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
     const get = vi.fn(() => "C:\\CaseVariantWindows");
     const env: NodeJS.ProcessEnv = {};
     Object.defineProperty(env, name, { get, enumerable: true });
-    const exec = vi.fn(async () => { throw new Error("case-variant inspector denied"); });
-    await expect(readSecureFile({ filePath, inject: { platform: "win32", env, exec } }))
-      .rejects.toMatchObject({ code: "permission-unverified", message: expect.stringContaining("case-variant inspector denied") });
-    expect(exec).toHaveBeenCalledExactlyOnceWith(
-      expect.stringContaining("windows-security-helper.exe"), ["owner", filePath],
-    );
+    await checkEnvironment(env, "case-variant inspector denied");
     expect(get).toHaveBeenCalledTimes(1);
   });
 

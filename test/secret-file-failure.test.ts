@@ -19,6 +19,10 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function writeToken(rootDir: string, parent = rootDir) {
+  return writeSecretFileAtomic({ rootDir, filePath: path.join(parent, "token"), content: "secret" });
+}
+
 describe("secret file refusal paths", () => {
   it("does not convert inspection failures into optional missing secrets", async () => {
     const root = await tempRoot("fs-safe-secret-inspect-failure-");
@@ -53,55 +57,29 @@ describe("secret file refusal paths", () => {
     const linkedRoot = path.join(root, "linked-root");
     await fs.mkdir(realRoot, { mode: 0o700 });
     await fs.symlink(realRoot, linkedRoot);
-    await expect(
-      writeSecretFileAtomic({
-        rootDir: linkedRoot,
-        filePath: path.join(linkedRoot, "token"),
-        content: "secret",
-      }),
-    ).rejects.toThrow("must not be a symlink");
+    await expect(writeToken(linkedRoot)).rejects.toThrow("must not be a symlink");
 
     const nestedLink = path.join(realRoot, "nested");
     await fs.symlink(root, nestedLink);
-    await expect(
-      writeSecretFileAtomic({
-        rootDir: realRoot,
-        filePath: path.join(nestedLink, "token"),
-        content: "secret",
-      }),
-    ).rejects.toThrow("must not be a symlink");
+    await expect(writeToken(realRoot, nestedLink)).rejects.toThrow("must not be a symlink");
   });
 
   it("refuses non-directory roots and nested directory components", async () => {
     const root = await tempRoot("fs-safe-secret-write-nondir-");
     const rootFile = path.join(root, "root-file");
     await fs.writeFile(rootFile, "not a directory");
-    await expect(
-      writeSecretFileAtomic({
-        rootDir: rootFile,
-        filePath: path.join(rootFile, "token"),
-        content: "secret",
-      }),
-    ).rejects.toThrow();
+    await expect(writeToken(rootFile)).rejects.toThrow();
 
     const component = path.join(root, "component");
     await fs.writeFile(component, "not a directory");
-    await expect(
-      writeSecretFileAtomic({
-        rootDir: root,
-        filePath: path.join(component, "token"),
-        content: "secret",
-      }),
-    ).rejects.toThrow("must be a directory");
+    await expect(writeToken(root, component)).rejects.toThrow("must be a directory");
   });
 
   it("refuses overwriting a directory at the final secret path", async () => {
     const root = await tempRoot("fs-safe-secret-write-target-");
     const filePath = path.join(root, "token");
     await fs.mkdir(filePath);
-    await expect(
-      writeSecretFileAtomic({ rootDir: root, filePath, content: "secret" }),
-    ).rejects.toThrow("must be a regular file");
+    await expect(writeToken(root)).rejects.toThrow("must be a regular file");
     expect((await fs.stat(filePath)).isDirectory()).toBe(true);
   });
 
@@ -185,7 +163,6 @@ describe("secret file refusal paths", () => {
 
   it("rejects a different descriptor identity during post-write verification", async () => {
     const root = await tempRoot("fs-safe-secret-write-identity-");
-    const filePath = path.join(root, "token");
     const verify = verification.verifyAtomicWriteResult;
     const changedIdentity = vi.spyOn(verification, "verifyAtomicWriteResult").mockImplementation(async (params) => {
       const fstat = fsSync.fstatSync.bind(fsSync);
@@ -196,32 +173,25 @@ describe("secret file refusal paths", () => {
       }) as typeof fsSync.fstatSync);
       await verify(params);
     });
-    await expect(
-      writeSecretFileAtomic({ rootDir: root, filePath, content: "secret" }),
-    ).rejects.toMatchObject({ code: "path-mismatch" });
+    await expect(writeToken(root)).rejects.toMatchObject({ code: "path-mismatch" });
     expect(changedIdentity).toHaveBeenCalledTimes(1);
   });
 
   itPosix("rejects an insecure mode reported after post-write chmod", async () => {
     const root = await tempRoot("fs-safe-secret-write-mode-");
-    const filePath = path.join(root, "token");
     const verify = verification.verifyAtomicWriteResult;
     vi.spyOn(verification, "verifyAtomicWriteResult").mockImplementation(async (params) => {
       fsSync.fchmodSync(params.fd, 0o644);
       await verify(params);
     });
-    await expect(
-      writeSecretFileAtomic({ rootDir: root, filePath, content: "secret" }),
-    ).rejects.toThrow("has insecure permissions 644");
+    await expect(writeToken(root)).rejects.toThrow("has insecure permissions 644");
   });
 
   itWin32("publishes the secret when POSIX mode enforcement is unavailable", async () => {
     const root = await tempRoot("fs-safe-secret-write-mode-win32-");
     const filePath = path.join(root, "token");
 
-    await expect(
-      writeSecretFileAtomic({ rootDir: root, filePath, content: "secret" }),
-    ).resolves.toBeUndefined();
+    await expect(writeToken(root)).resolves.toBeUndefined();
     await expect(fs.readFile(filePath, "utf8")).resolves.toBe("secret");
     expect(readSecretFileSync(filePath, "token")).toBe("secret");
   });

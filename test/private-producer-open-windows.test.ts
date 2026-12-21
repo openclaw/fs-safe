@@ -199,24 +199,29 @@ it.each(["identity", "EIO", "EBUSY"] as const)(
   },
 );
 
-it("aborts before linking when the provisional descriptor cannot close", async () => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  const target = await fixture();
+function simulateProvisionalClose(
+  candidate: () => string,
+  afterClose: () => void,
+  fallback?: { admission: Error; close: Error },
+) {
   const realOpen = fs.open.bind(fs);
   const realFstat = fsSync.fstatSync.bind(fsSync);
-  const closeFailure = new Error("provisional close failed");
   let provisionalFd = -1;
+  let fallbackFd = -1;
   let rejectedMetadata = false;
   vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
     const handle = await realOpen(...args);
-    if (String(args[0]) === target.candidate() && args[1] === fsSync.constants.O_WRONLY) {
-      provisionalFd = handle.fd;
-      const close = handle.close.bind(handle);
-      vi.spyOn(handle, "close").mockImplementation(async () => {
-        await close();
-        throw closeFailure;
-      });
-    }
+    if (String(args[0]) !== candidate()) return handle;
+    const provisional = args[1] === fsSync.constants.O_WRONLY;
+    if (provisional) provisionalFd = handle.fd;
+    else if (fallback) fallbackFd = handle.fd;
+    else return handle;
+    const close = handle.close.bind(handle);
+    vi.spyOn(handle, "close").mockImplementation(async () => {
+      await close();
+      if (!provisional && fallback) throw fallback.close;
+      afterClose();
+    });
     return handle;
   });
   vi.spyOn(fsSync, "fstatSync").mockImplementation((...args) => {
@@ -224,9 +229,17 @@ it("aborts before linking when the provisional descriptor cannot close", async (
       rejectedMetadata = true;
       throw errno("EPERM");
     }
+    if (fallback && args[0] === fallbackFd) throw fallback.admission;
     return realFstat(...args);
   });
-  const link = vi.spyOn(fsSync, "linkSync");
+  return vi.spyOn(fsSync, "linkSync");
+}
+
+it("aborts before linking when the provisional descriptor cannot close", async () => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  const target = await fixture();
+  const closeFailure = new Error("provisional close failed");
+  const link = simulateProvisionalClose(target.candidate, () => { throw closeFailure; });
 
   await expect(target.publish((file) => fs.writeFile(file, "new"))).rejects.toBe(closeFailure);
   expect(link).not.toHaveBeenCalled();
@@ -236,31 +249,10 @@ it("aborts before linking when the provisional descriptor cannot close", async (
 it("re-admits the source after closing a provisional descriptor", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   const target = await fixture();
-  const realOpen = fs.open.bind(fs);
-  const realFstat = fsSync.fstatSync.bind(fsSync);
-  let provisionalFd = -1;
-  let rejectedMetadata = false;
-  vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
-    const handle = await realOpen(...args);
-    if (String(args[0]) === target.candidate() && args[1] === fsSync.constants.O_WRONLY) {
-      provisionalFd = handle.fd;
-      const close = handle.close.bind(handle);
-      vi.spyOn(handle, "close").mockImplementation(async () => {
-        await close();
-        fsSync.renameSync(target.candidate(), `${target.candidate()}.original`);
-        fsSync.writeFileSync(target.candidate(), "replacement");
-      });
-    }
-    return handle;
+  const link = simulateProvisionalClose(target.candidate, () => {
+    fsSync.renameSync(target.candidate(), `${target.candidate()}.original`);
+    fsSync.writeFileSync(target.candidate(), "replacement");
   });
-  vi.spyOn(fsSync, "fstatSync").mockImplementation((...args) => {
-    if (!rejectedMetadata && args[0] === provisionalFd) {
-      rejectedMetadata = true;
-      throw errno("EPERM");
-    }
-    return realFstat(...args);
-  });
-  const link = vi.spyOn(fsSync, "linkSync");
 
   await expect(target.publish((file) => fs.writeFile(file, "new"))).rejects.toMatchObject({
     code: "path-mismatch",
@@ -272,44 +264,12 @@ it("re-admits the source after closing a provisional descriptor", async () => {
 it("aggregates fallback admission and both descriptor close failures before linking", async () => {
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
   const target = await fixture();
-  const realOpen = fs.open.bind(fs);
-  const realFstat = fsSync.fstatSync.bind(fsSync);
   const admissionFailure = errno("EIO");
   const fallbackCloseFailure = new Error("fallback close failed");
   const provisionalCloseFailure = new Error("provisional close failed");
-  let provisionalFd = -1;
-  let fallbackFd = -1;
-  let rejectedMetadata = false;
-  vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
-    const handle = await realOpen(...args);
-    if (String(args[0]) === target.candidate()) {
-      const close = handle.close.bind(handle);
-      if (args[1] === fsSync.constants.O_WRONLY) {
-        provisionalFd = handle.fd;
-        vi.spyOn(handle, "close").mockImplementation(async () => {
-          await close();
-          throw provisionalCloseFailure;
-        });
-      } else {
-        fallbackFd = handle.fd;
-        vi.spyOn(handle, "close").mockImplementation(async () => {
-          await close();
-          throw fallbackCloseFailure;
-        });
-      }
-    }
-    return handle;
+  const link = simulateProvisionalClose(target.candidate, () => { throw provisionalCloseFailure; }, {
+    admission: admissionFailure, close: fallbackCloseFailure,
   });
-  vi.spyOn(fsSync, "fstatSync").mockImplementation((...args) => {
-    if (!rejectedMetadata && args[0] === provisionalFd) {
-      rejectedMetadata = true;
-      throw errno("EPERM");
-    }
-    if (args[0] === fallbackFd) throw admissionFailure;
-    return realFstat(...args);
-  });
-  const link = vi.spyOn(fsSync, "linkSync");
-
   const failure = await target.publish((file) => fs.writeFile(file, "new")).catch((error) => error);
   expect(failure).toBeInstanceOf(AggregateError);
   expect((failure as AggregateError).errors).toEqual([
