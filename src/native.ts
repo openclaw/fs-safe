@@ -12,7 +12,14 @@ import { getFsSafeNativeConfig, getNativeModeSetting } from "./native-config.js"
 
 export type { NativeBinding } from "./native-binding.js";
 
-const require = createRequire(import.meta.url);
+// Bun exposes data modules as synthetic file URLs.
+const hasFileModuleUrl = import.meta.url.startsWith("file:") &&
+  !(process.versions.bun && import.meta.url.startsWith("file:///data:"));
+let moduleRequire: ReturnType<typeof createRequire> | undefined;
+function getModuleRequire(): ReturnType<typeof createRequire> {
+  if (!hasFileModuleUrl) throw new TypeError("native addon resolution requires a file-backed module");
+  return moduleRequire ??= createRequire(import.meta.url);
+}
 // Native registration creates process-lifetime housekeeping. Use the import
 // context rather than retaining the first operation's AsyncLocalStorage stores.
 const runNativeInitialization = AsyncLocalStorage.snapshot();
@@ -20,7 +27,8 @@ let binding: NativeBinding | undefined;
 let loadError: unknown;
 let attempted = false;
 let loadBinding = loadBundledBinding;
-let resolvePackage = (name: string): string => require.resolve(name);
+const resolveBundledPackage = (name: string): string => getModuleRequire().resolve(name);
+let resolvePackage = resolveBundledPackage;
 type LoadOutcome =
   | { reason: "not-probed" | "loaded" | "unsupported-target" | "package-missing" }
   | { reason: "load-failed"; code: string }
@@ -58,16 +66,27 @@ function classifyLoadFailure(error: unknown, packageName: string): LoadOutcome {
   return { reason: "load-failed", code: typeof code === "string" && knownCodes.includes(code) ? code : "UNKNOWN" };
 }
 
+function nativePackageVersion(packageName: string | undefined): string | undefined {
+  if (!hasFileModuleUrl || !packageName) return undefined;
+  try {
+    // A bundle on disk may have no manifest or belong to the host application.
+    const manifest = getModuleRequire()("../package.json");
+    if (manifest?.name === "@openclaw/fs-safe") return manifest.optionalDependencies?.[packageName];
+  } catch {
+    // Missing metadata must not obscure the cached load result.
+  }
+  return undefined;
+}
+
 /** Internal view of the cached load; never attempts to load an addon. */
 export function getNativeFallbackDiagnostic(...capabilities: (keyof NativeBinding)[]) {
   const setting = getNativeModeSetting();
   const target = targetDescription === undefined ? bundledTarget() : selectedTarget;
   const packageName = target === undefined ? undefined : nativePackageForTarget(target);
-  const manifest = require("../package.json") as { optionalDependencies: Record<string, string> };
   const expected = {
     target: targetDescription!,
     packageName,
-    packageVersion: packageName === undefined ? undefined : manifest.optionalDependencies[packageName],
+    packageVersion: nativePackageVersion(packageName),
   };
   if (setting.mode === "off") return { ...expected, reason: "disabled" as const, source: setting.source };
   const loaded = binding;
@@ -239,7 +258,7 @@ function loadBundledBinding(): NativeBinding {
     loadOutcome = { reason: "unsupported-target" };
     throw new Error(`Unsupported OS or architecture: ${process.platform}-${process.arch}`);
   }
-  const loaded = runNativeInitialization(() => require(nativePackageForTarget(target))) as NativeBinding;
+  const loaded = runNativeInitialization(() => getModuleRequire()(nativePackageForTarget(target))) as NativeBinding;
   if (typeof loaded.closeOwnedFd !== "function") {
     loadOutcome = { reason: "capability-missing", capabilities: ["closeOwnedFd"] };
   }
@@ -340,7 +359,7 @@ export function __setNativeLoaderForTest(loader: () => NativeBinding, resolver?:
   loadOutcome = { reason: "not-probed" };
   selectedTarget = undefined;
   targetDescription = undefined;
-  resolvePackage = resolver ?? ((name) => require.resolve(name));
+  resolvePackage = resolver ?? resolveBundledPackage;
 }
 
 export function __resetNativeLoaderForTest(): void {
@@ -351,5 +370,5 @@ export function __resetNativeLoaderForTest(): void {
   loadOutcome = { reason: "not-probed" };
   selectedTarget = undefined;
   targetDescription = undefined;
-  resolvePackage = (name) => require.resolve(name);
+  resolvePackage = resolveBundledPackage;
 }
