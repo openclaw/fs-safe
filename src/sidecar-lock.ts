@@ -260,19 +260,6 @@ async function releaseHeldLock(
   }
 }
 
-function handleForHeldLock(
-  state: SidecarLockManagerState,
-  normalizedTargetPath: string,
-  held: HeldSidecarLock,
-) {
-  return createHeldSidecarLockHandle({
-    normalizedTargetPath,
-    held,
-    release: async (options) =>
-      await releaseHeldLock(state, normalizedTargetPath, held, { retry: options?.retry }),
-  });
-}
-
 export function createSidecarLockManager(key: string) {
   const state = resolveManagerState(key);
 
@@ -282,10 +269,6 @@ export function createSidecarLockManager(key: string) {
     state.cleanupRegistered = true;
     state.reclaimCleanupRegistered = true;
     return lifecycle;
-  }
-
-  function armExitCleanup(lifecycle: { armed: boolean }): void {
-    lifecycle.armed = true;
   }
 
   function assertRetainOnExitSupported(retainOnExit: boolean | undefined): void {
@@ -304,10 +287,14 @@ export function createSidecarLockManager(key: string) {
       admissions: state.admissions,
       reclaimGuards: state.reclaimGuards,
       ensureExitCleanupRegistered,
-      armExitCleanup,
+      armExitCleanup(lifecycle) { lifecycle.armed = true; },
       assertRetainOnExitSupported,
-      handleForHeldLock: (normalizedTargetPath, held) =>
-        handleForHeldLock(state, normalizedTargetPath, held),
+      handleForHeldLock: (normalizedTargetPath, held) => createHeldSidecarLockHandle({
+        normalizedTargetPath,
+        held,
+        release: async (options) =>
+          await releaseHeldLock(state, normalizedTargetPath, held, { retry: options?.retry }),
+      }),
     });
   }
 

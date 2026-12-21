@@ -36,7 +36,7 @@ describe("synchronous sidecar retry compatibility", () => {
       const directory = await tempRoot(`fs-safe-sync-held-${sidecar}-`);
       const target = path.join(directory, "state.json");
       const alternatePath = path.join(directory, "alternate.lock");
-      const holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
+      using holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
       const original = fsSync.readFileSync(holder.lockPath, "utf8");
       const open = vi.spyOn(fsSync, "openSync");
       const toJSON = vi.fn(() => ({ owner: "candidate" }));
@@ -50,46 +50,27 @@ describe("synchronous sidecar retry compatibility", () => {
         timeoutMs: 0,
         retry: { retries: 0 },
         ...(sidecar === "alternate" ? { lockPath: alternatePath } : {}),
-        get staleRecovery() {
-          staleRecoveryReads += 1;
-          return "fail-closed";
-        },
-        get shouldReclaim() {
-          staleAccessorReads += 1;
-          return staleCallback;
-        },
-        get shouldRemoveStaleLock() {
-          staleAccessorReads += 1;
-          return staleCallback;
-        },
-        get onCompromised() {
-          heldAccessorReads += 1;
-          return undefined;
-        },
-        get parsePayload() {
-          heldAccessorReads += 1;
-          return undefined;
-        },
+        get staleRecovery() { staleRecoveryReads += 1; return "fail-closed"; },
+        get shouldReclaim() { staleAccessorReads += 1; return staleCallback; },
+        get shouldRemoveStaleLock() { staleAccessorReads += 1; return staleCallback; },
+        get onCompromised() { heldAccessorReads += 1; return undefined; },
+        get parsePayload() { heldAccessorReads += 1; return undefined; },
       };
-      try {
-        expect(() => acquireFileLockSync(target, options)).toThrow(expect.objectContaining({
-          code: "file_lock_timeout",
-          lockPath: sidecar === "alternate" ? alternatePath : holder.lockPath,
-        }));
-        expect(payload).toHaveBeenCalledOnce();
-        expect(toJSON).toHaveBeenCalledOnce();
-        expect(staleRecoveryReads).toBe(1);
-        expect(staleAccessorReads).toBe(0);
-        expect(heldAccessorReads).toBe(0);
-        expect(staleCallback).not.toHaveBeenCalled();
-        expect(open).not.toHaveBeenCalled();
-        expect(fsSync.readFileSync(holder.lockPath, "utf8")).toBe(original);
-        expect(fsSync.existsSync(alternatePath)).toBe(false);
-        expect(holder.verifyStillHeld()).toBe(true);
-        expect(admissions().size).toBe(0);
-      } finally {
-        holder.release();
-      }
+      expect(() => acquireFileLockSync(target, options)).toThrow(expect.objectContaining({
+        code: "file_lock_timeout",
+        lockPath: sidecar === "alternate" ? alternatePath : holder.lockPath,
+      }));
+      expect(payload).toHaveBeenCalledOnce();
+      expect(toJSON).toHaveBeenCalledOnce();
+      expect(staleRecoveryReads).toBe(1);
+      expect(staleAccessorReads).toBe(0);
+      expect(heldAccessorReads).toBe(0);
+      expect(staleCallback).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(fsSync.readFileSync(holder.lockPath, "utf8")).toBe(original);
+      expect(fsSync.existsSync(alternatePath)).toBe(false);
+      expect(holder.verifyStillHeld()).toBe(true);
+      expect(admissions().size).toBe(0);
     },
   );
 
@@ -99,7 +80,7 @@ describe("synchronous sidecar retry compatibility", () => {
       const directory = await tempRoot(`fs-safe-sync-release-${stage}-`);
       const target = path.join(directory, "state.json");
       const alternatePath = path.join(directory, "replacement.lock");
-      const holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
+      using holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
       const sleep = vi.spyOn(timing, "sleepSync");
       const toJSON = vi.fn(() => {
         if (stage === "serialization") holder.release();
@@ -109,27 +90,21 @@ describe("synchronous sidecar retry compatibility", () => {
         if (stage === "payload") holder.release();
         return { toJSON };
       });
-      let replacement: FileLockSyncHandle | undefined;
-      try {
-        replacement = acquireFileLockSync(target, {
-          lockPath: alternatePath,
-          payload,
-          timeoutMs: 0,
-          retry: { retries: 0 },
-        });
-        expect(replacement.lockPath).toBe(alternatePath);
-        expect(payload).toHaveBeenCalledOnce();
-        expect(toJSON).toHaveBeenCalledOnce();
-        expect(sleep).not.toHaveBeenCalled();
-        expect(fsSync.existsSync(holder.lockPath)).toBe(false);
-        expect(JSON.parse(fsSync.readFileSync(alternatePath, "utf8"))).toEqual({
-          owner: "replacement",
-        });
-        expect(admissions().size).toBe(0);
-      } finally {
-        replacement?.release();
-        holder.release();
-      }
+      using replacement = acquireFileLockSync(target, {
+        lockPath: alternatePath,
+        payload,
+        timeoutMs: 0,
+        retry: { retries: 0 },
+      });
+      expect(replacement.lockPath).toBe(alternatePath);
+      expect(payload).toHaveBeenCalledOnce();
+      expect(toJSON).toHaveBeenCalledOnce();
+      expect(sleep).not.toHaveBeenCalled();
+      expect(fsSync.existsSync(holder.lockPath)).toBe(false);
+      expect(JSON.parse(fsSync.readFileSync(alternatePath, "utf8"))).toEqual({
+        owner: "replacement",
+      });
+      expect(admissions().size).toBe(0);
     },
   );
 
@@ -139,7 +114,7 @@ describe("synchronous sidecar retry compatibility", () => {
     const outerPath = path.join(directory, "outer.lock");
     const nestedPath = path.join(directory, "nested.lock");
     const differentTarget = path.join(directory, "different.json");
-    const holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
+    using holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
     const nestedPayload = vi.fn(() => ({ owner: "nested" }));
     const differentPayload = vi.fn(() => ({ owner: "different" }));
     let nestedError: unknown;
@@ -160,26 +135,20 @@ describe("synchronous sidecar retry compatibility", () => {
       return { owner: "outer" };
     });
     const sleep = vi.spyOn(timing, "sleepSync");
-    let outer: FileLockSyncHandle | undefined;
-    try {
-      outer = acquireFileLockSync(target, {
-        lockPath: outerPath,
-        payload,
-        timeoutMs: 0,
-        retry: { retries: 0 },
-      });
-      expect(nestedError).toMatchObject({ code: "file_lock_timeout", lockPath: nestedPath });
-      expect(nestedPayload).not.toHaveBeenCalled();
-      expect(differentPayload).toHaveBeenCalledOnce();
-      expect(payload).toHaveBeenCalledOnce();
-      expect(sleep).not.toHaveBeenCalled();
-      expect(fsSync.existsSync(nestedPath)).toBe(false);
-      expect(fsSync.existsSync(`${differentTarget}.lock`)).toBe(false);
-      expect(outer.verifyStillHeld()).toBe(true);
-    } finally {
-      outer?.release();
-      holder.release();
-    }
+    using outer = acquireFileLockSync(target, {
+      lockPath: outerPath,
+      payload,
+      timeoutMs: 0,
+      retry: { retries: 0 },
+    });
+    expect(nestedError).toMatchObject({ code: "file_lock_timeout", lockPath: nestedPath });
+    expect(nestedPayload).not.toHaveBeenCalled();
+    expect(differentPayload).toHaveBeenCalledOnce();
+    expect(payload).toHaveBeenCalledOnce();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(fsSync.existsSync(nestedPath)).toBe(false);
+    expect(fsSync.existsSync(`${differentTarget}.lock`)).toBe(false);
+    expect(outer.verifyStillHeld()).toBe(true);
   });
 
   it("fails unbounded nested foreign reentry before payload while the holder remains", async () => {
@@ -187,7 +156,7 @@ describe("synchronous sidecar retry compatibility", () => {
     const target = path.join(directory, "state.json");
     const outerPath = path.join(directory, "outer.lock");
     const nestedPath = path.join(directory, "nested.lock");
-    const holder = acquireFileLockSync(target, {
+    using holder = acquireFileLockSync(target, {
       payload: () => ({ owner: "holder" }),
       reentrantOwner: "holder",
     });
@@ -207,23 +176,19 @@ describe("synchronous sidecar retry compatibility", () => {
       }
       return { owner: "outer" };
     });
-    try {
-      expect(() => acquireFileLockSync(target, {
-        lockPath: outerPath,
-        payload: outerPayload,
-        reentrantOwner: "outer",
-        timeoutMs: 0,
-        retry: { retries: 0 },
-      })).toThrow(expect.objectContaining({ code: "file_lock_timeout" }));
-      expect(outerPayload).toHaveBeenCalledOnce();
-      expect(nestedPayload).not.toHaveBeenCalled();
-      expect(nestedError).toMatchObject({ code: "file_lock_timeout", lockPath: nestedPath });
-      expect(holder.verifyStillHeld()).toBe(true);
-      expect(fsSync.existsSync(outerPath)).toBe(false);
-      expect(fsSync.existsSync(nestedPath)).toBe(false);
-    } finally {
-      holder.release();
-    }
+    expect(() => acquireFileLockSync(target, {
+      lockPath: outerPath,
+      payload: outerPayload,
+      reentrantOwner: "outer",
+      timeoutMs: 0,
+      retry: { retries: 0 },
+    })).toThrow(expect.objectContaining({ code: "file_lock_timeout" }));
+    expect(outerPayload).toHaveBeenCalledOnce();
+    expect(nestedPayload).not.toHaveBeenCalled();
+    expect(nestedError).toMatchObject({ code: "file_lock_timeout", lockPath: nestedPath });
+    expect(holder.verifyStillHeld()).toBe(true);
+    expect(fsSync.existsSync(outerPath)).toBe(false);
+    expect(fsSync.existsSync(nestedPath)).toBe(false);
   });
 
   it.each(["staleRecovery", "payload", "serialization"] as const)(
@@ -232,7 +197,7 @@ describe("synchronous sidecar retry compatibility", () => {
       const directory = await tempRoot(`fs-safe-sync-held-failure-${stage}-`);
       const target = path.join(directory, "state.json");
       const alternatePath = path.join(directory, "alternate.lock");
-      const holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
+      using holder = acquireFileLockSync(target, { payload: () => ({ owner: "holder" }) });
       const original = fsSync.readFileSync(holder.lockPath, "utf8");
       const failure = new Error(`${stage} failed`);
       const payload = vi.fn(() => {
@@ -250,16 +215,12 @@ describe("synchronous sidecar retry compatibility", () => {
           return "fail-closed";
         },
       };
-      try {
-        expect(() => acquireFileLockSync(target, options)).toThrow(failure);
-        expect(payload).toHaveBeenCalledTimes(stage === "staleRecovery" ? 0 : 1);
-        expect(fsSync.readFileSync(holder.lockPath, "utf8")).toBe(original);
-        expect(fsSync.existsSync(alternatePath)).toBe(false);
-        expect(holder.verifyStillHeld()).toBe(true);
-        expect(admissions().size).toBe(0);
-      } finally {
-        holder.release();
-      }
+      expect(() => acquireFileLockSync(target, options)).toThrow(failure);
+      expect(payload).toHaveBeenCalledTimes(stage === "staleRecovery" ? 0 : 1);
+      expect(fsSync.readFileSync(holder.lockPath, "utf8")).toBe(original);
+      expect(fsSync.existsSync(alternatePath)).toBe(false);
+      expect(holder.verifyStillHeld()).toBe(true);
+      expect(admissions().size).toBe(0);
     },
   );
 

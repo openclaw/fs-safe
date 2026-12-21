@@ -111,139 +111,65 @@ describe("sidecar-lock admission option snapshots", () => {
     }
   });
 
-  it("captures synchronous callback policies once across retries and preserves receivers", async () => {
-    const directory = await tempRoot("fs-safe-sync-policy-accessor-");
+  it("captures synchronous callback policies once across retries and preserves receivers",
+    () => checkPolicyReads("sync"));
+  it("captures async policies once except for byte-first per-attempt parsers",
+    () => checkPolicyReads("async"));
+
+  async function checkPolicyReads(mode: "sync" | "async") {
+    const sync = mode === "sync";
+    if (!sync) configureFsSafeNative({ mode: "off" });
+    const directory = await tempRoot(`fs-safe-${mode}-policy-accessor-`);
     const target = path.join(directory, "state.json");
     const lockPath = `${target}.lock`;
-    fsSync.writeFileSync(lockPath, JSON.stringify({ createdAt: new Date().toISOString() }));
+    const record = JSON.stringify({ createdAt: new Date().toISOString() });
+    if (sync) fsSync.writeFileSync(lockPath, record);
+    else await fs.writeFile(lockPath, record);
+
     const reads = new Map<string, number>();
-    const calls = new Map<string, number>();
     const read = (name: string) => reads.set(name, (reads.get(name) ?? 0) + 1);
-    const call = (name: string) => calls.set(name, (calls.get(name) ?? 0) + 1);
-    let options!: FileLockSyncAcquireOptions<Record<string, unknown>>;
-    options = {
+    const payload = vi.fn(function (this: unknown) {
+      expect(this).toBe(options);
+      const value = { owner: "candidate" };
+      return sync ? value : Promise.resolve(value);
+    });
+    const reclaim = vi.fn(function (this: unknown) {
+      expect(this).toBe(sync ? options : undefined);
+      return sync ? false : Promise.resolve(false);
+    });
+    const options = {
       lockPath,
       retry: { retries: 1, minTimeout: 0, maxTimeout: 0 },
-      timeoutMs: Number.POSITIVE_INFINITY,
-      get payload() {
-        read("payload");
-        return function (this: unknown) {
-          expect(this).toBe(options);
-          call("payload");
-          return { owner: "candidate" };
-        };
-      },
-      get parsePayload() {
-        read("parsePayload");
-        return (raw: string) => JSON.parse(raw) as unknown;
-      },
-      get shouldReclaim() {
-        read("shouldReclaim");
-        return function (this: unknown) {
-          expect(this).toBe(options);
-          call("shouldReclaim");
-          return false;
-        };
-      },
-      get shouldRemoveStaleLock() {
-        read("shouldRemoveStaleLock");
-        return () => false;
-      },
-      get staleRecovery() {
-        read("staleRecovery");
-        return "fail-closed" as const;
-      },
-      get onCompromised() {
-        read("onCompromised");
-        return undefined;
-      },
+      ...(sync ? { timeoutMs: Number.POSITIVE_INFINITY } : { targetPath: target, staleMs: 30_000 }),
+      get payload() { read("payload"); return payload; },
+      get metadata() { read("metadata"); return {}; },
+      get parsePayload() { read("parsePayload"); return (raw: string) => JSON.parse(raw) as unknown; },
+      get shouldReclaim() { read("shouldReclaim"); return reclaim; },
+      get shouldRemoveStaleLock() { read("shouldRemoveStaleLock"); return sync ? () => false : async () => false; },
+      get staleRecovery() { read("staleRecovery"); return "fail-closed" as const; },
+      get onCompromised() { read("onCompromised"); return undefined; },
     };
-
-    expect(() => acquireFileLockSync(target, options)).toThrow(expect.objectContaining({
-      code: "file_lock_timeout",
-    }));
+    const timeout = { code: "file_lock_timeout" };
+    if (sync) {
+      expect(() => acquireFileLockSync(target, options as FileLockSyncAcquireOptions<Record<string, unknown>>))
+        .toThrow(expect.objectContaining(timeout));
+      expect((Reflect.get(globalThis, syncAdmissionsKey) as Map<string, object>).size).toBe(0);
+    } else {
+      const key = `policy-accessor:${directory}`;
+      const manager = createSidecarLockManager(key);
+      await expect(manager.acquire(options as SidecarLockAcquireOptions<Record<string, unknown>>))
+        .rejects.toMatchObject(timeout);
+      expect(managerState(key).admissions.size).toBe(0);
+      expect(managerState(key).held.size).toBe(0);
+    }
     expect(Object.fromEntries(reads)).toEqual({
-      staleRecovery: 1,
-      payload: 1,
-      onCompromised: 1,
-      parsePayload: 1,
-      shouldReclaim: 1,
-      shouldRemoveStaleLock: 1,
+      ...(sync ? {} : { metadata: 1 }),
+      payload: 1, onCompromised: 1, parsePayload: sync ? 1 : 2,
+      shouldReclaim: 1, shouldRemoveStaleLock: 1, staleRecovery: 1,
     });
-    expect(Object.fromEntries(calls)).toEqual({ payload: 2, shouldReclaim: 2 });
-    expect((Reflect.get(globalThis, syncAdmissionsKey) as Map<string, object>).size).toBe(0);
-  });
-
-  it("captures async policies once except for byte-first per-attempt parsers", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-policy-accessor-");
-    const target = path.join(directory, "state.json");
-    const lockPath = `${target}.lock`;
-    const key = `policy-accessor:${directory}`;
-    await fs.writeFile(lockPath, JSON.stringify({ createdAt: new Date().toISOString() }));
-    const manager = createSidecarLockManager(key);
-    const reads = new Map<string, number>();
-    const calls = new Map<string, number>();
-    const read = (name: string) => reads.set(name, (reads.get(name) ?? 0) + 1);
-    const call = (name: string) => calls.set(name, (calls.get(name) ?? 0) + 1);
-    let options!: SidecarLockAcquireOptions<Record<string, unknown>>;
-    options = {
-      targetPath: target,
-      lockPath,
-      staleMs: 30_000,
-      retry: { retries: 1, minTimeout: 0, maxTimeout: 0 },
-      get payload() {
-        read("payload");
-        return async function (this: unknown) {
-          expect(this).toBe(options);
-          call("payload");
-          return { owner: "candidate" };
-        };
-      },
-      get metadata() {
-        read("metadata");
-        return {};
-      },
-      get parsePayload() {
-        read("parsePayload");
-        return (raw: string) => JSON.parse(raw) as unknown;
-      },
-      get shouldReclaim() {
-        read("shouldReclaim");
-        return async function (this: unknown) {
-          expect(this).toBeUndefined();
-          call("shouldReclaim");
-          return false;
-        };
-      },
-      get shouldRemoveStaleLock() {
-        read("shouldRemoveStaleLock");
-        return async () => false;
-      },
-      get staleRecovery() {
-        read("staleRecovery");
-        return "fail-closed" as const;
-      },
-      get onCompromised() {
-        read("onCompromised");
-        return undefined;
-      },
-    };
-
-    await expect(manager.acquire(options)).rejects.toMatchObject({ code: "file_lock_timeout" });
-    expect(Object.fromEntries(reads)).toEqual({
-      payload: 1,
-      metadata: 1,
-      onCompromised: 1,
-      parsePayload: 2,
-      shouldReclaim: 1,
-      shouldRemoveStaleLock: 1,
-      staleRecovery: 1,
-    });
-    expect(Object.fromEntries(calls)).toEqual({ payload: 2, shouldReclaim: 2 });
-    expect(managerState(key).admissions.size).toBe(0);
-    expect(managerState(key).held.size).toBe(0);
-  });
+    expect(payload).toHaveBeenCalledTimes(2);
+    expect(reclaim).toHaveBeenCalledTimes(2);
+  }
 
   it.each(["payload", "toJSON"] as const)(
     "cleans sync and async admission tokens when %s fails",
@@ -312,137 +238,80 @@ describe("sidecar-lock admission option snapshots", () => {
     },
   );
 
-  it("invokes all synchronous callbacks without observing a shadowed call property", async () => {
-    const directory = await tempRoot("fs-safe-sync-shadowed-call-");
-    const target = path.join(directory, "state.json");
-    const lockPath = `${target}.lock`;
-    fsSync.writeFileSync(lockPath, JSON.stringify({ createdAt: "1970-01-01T00:00:00.000Z" }));
-    let tick = (): void => undefined;
-    const timer = { unref: vi.fn() } as unknown as NodeJS.Timeout;
-    vi.spyOn(globalThis, "setInterval").mockImplementationOnce(((callback: () => void) => {
-      tick = callback;
-      return timer;
-    }) as typeof setInterval);
-    vi.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined);
-    let options!: FileLockSyncAcquireOptions<Record<string, unknown>>;
-    const payload = shadowCall(vi.fn(function (this: unknown) {
-      expect(this).toBe(options);
-      return { owner: "candidate" };
-    }));
-    const shouldReclaim = shadowCall(vi.fn(function (this: unknown) {
-      expect(this).toBe(options);
-      return true;
-    }));
-    const shouldRemoveStaleLock = shadowCall(vi.fn(function (this: unknown) {
-      expect(this).toBe(options);
-      return true;
-    }));
-    const onCompromised = shadowCall(vi.fn(function (this: unknown) {
-      expect(this).toBe(options);
-    }));
-    let compromisedReads = 0;
-    options = {
-      lockPath,
-      payload,
-      staleMs: 1,
-      staleRecovery: "remove-if-unchanged",
-      shouldReclaim,
-      shouldRemoveStaleLock,
-      compromiseCheckIntervalMs: 1,
-    };
-    Object.defineProperty(options, "onCompromised", {
-      configurable: true,
-      get() {
-        compromisedReads += 1;
-        return onCompromised;
-      },
-    });
-
-    const lock = acquireFileLockSync(target, options);
-    try {
-      expect(compromisedReads).toBe(1);
+  it.each(["synchronous", "asynchronous"])(
+    "invokes all %s callbacks without observing a shadowed call property",
+    async (mode) => {
+      const sync = mode === "synchronous";
+      if (!sync) configureFsSafeNative({ mode: "off" });
+      const directory = await tempRoot(`fs-safe-${sync ? "sync" : "async"}-shadowed-call-`);
+      const target = path.join(directory, "state.json");
+      const lockPath = `${target}.lock`;
+      const raw = JSON.stringify({ createdAt: "1970-01-01T00:00:00.000Z" });
+      if (sync) fsSync.writeFileSync(lockPath, raw);
+      else await fs.writeFile(lockPath, raw);
+      let tick = (): void => undefined;
+      const timer = { unref: vi.fn() } as unknown as NodeJS.Timeout;
+      vi.spyOn(globalThis, "setInterval").mockImplementationOnce(((callback: () => void) => {
+        tick = callback;
+        return timer;
+      }) as typeof setInterval);
+      vi.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined);
+      let compromisedReads = 0;
+      let removeReceiver: unknown;
+      const payload = shadowCall(vi.fn(function (this: unknown) {
+        expect(this).toBe(options);
+        const value = { owner: "candidate" };
+        return sync ? value : Promise.resolve(value);
+      }));
+      const shouldReclaim = shadowCall(vi.fn(function (this: unknown) {
+        expect(this).toBe(sync ? options : undefined);
+        return sync ? true : Promise.resolve(true);
+      }));
+      const shouldRemoveStaleLock = shadowCall(vi.fn(function (this: unknown) {
+        removeReceiver = this;
+        return sync ? true : Promise.resolve(true);
+      }));
+      const onCompromised = shadowCall(vi.fn(function (this: unknown) {
+        expect(this).toBe(options);
+      }));
+      const options = {
+        ...(sync ? {} : { targetPath: target }),
+        lockPath, payload, staleMs: 1, staleRecovery: "remove-if-unchanged" as const,
+        shouldReclaim, shouldRemoveStaleLock, compromiseCheckIntervalMs: 1,
+      };
       Object.defineProperty(options, "onCompromised", {
         configurable: true,
-        get() { throw new Error("onCompromised was observed after admission"); },
+        get() { compromisedReads += 1; return onCompromised; },
       });
-      expect(payload).toHaveBeenCalledTimes(2);
-      expect(shouldReclaim).toHaveBeenCalledOnce();
-      expect(shouldRemoveStaleLock).toHaveBeenCalledOnce();
-      fsSync.unlinkSync(lock.lockPath);
-      tick();
-      expect(onCompromised).toHaveBeenCalledOnce();
-    } finally {
-      lock.release();
-    }
-  });
-
-  it("invokes all asynchronous callbacks without observing a shadowed call property", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-shadowed-call-");
-    const target = path.join(directory, "state.json");
-    const lockPath = `${target}.lock`;
-    const key = `shadowed-call:${directory}`;
-    await fs.writeFile(lockPath, JSON.stringify({ createdAt: "1970-01-01T00:00:00.000Z" }));
-    let tick = (): void => undefined;
-    const timer = { unref: vi.fn() } as unknown as NodeJS.Timeout;
-    vi.spyOn(globalThis, "setInterval").mockImplementationOnce(((callback: () => void) => {
-      tick = callback;
-      return timer;
-    }) as typeof setInterval);
-    vi.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined);
-    let options!: SidecarLockAcquireOptions<Record<string, unknown>>;
-    let removeReceiver: unknown;
-    const payload = shadowCall(vi.fn(async function (this: unknown) {
-      expect(this).toBe(options);
-      return { owner: "candidate" };
-    }));
-    const shouldReclaim = shadowCall(vi.fn(async function (this: unknown) {
-      expect(this).toBeUndefined();
-      return true;
-    }));
-    const shouldRemoveStaleLock = shadowCall(vi.fn(async function (this: unknown) {
-      removeReceiver = this;
-      return true;
-    }));
-    const onCompromised = shadowCall(vi.fn(function (this: unknown) {
-      expect(this).toBe(options);
-    }));
-    let compromisedReads = 0;
-    options = {
-      targetPath: target,
-      lockPath,
-      staleMs: 1,
-      payload,
-      staleRecovery: "remove-if-unchanged",
-      shouldReclaim,
-      shouldRemoveStaleLock,
-      compromiseCheckIntervalMs: 1,
-    };
-    Object.defineProperty(options, "onCompromised", {
-      configurable: true,
-      get() {
-        compromisedReads += 1;
-        return onCompromised;
-      },
-    });
-
-    const lock = await createSidecarLockManager(key).acquire(options);
-    try {
-      expect(compromisedReads).toBe(1);
-      Object.defineProperty(options, "onCompromised", {
-        configurable: true,
-        get() { throw new Error("onCompromised was observed after admission"); },
-      });
-      expect(payload).toHaveBeenCalledTimes(2);
-      expect(shouldReclaim).toHaveBeenCalledOnce();
-      expect(shouldRemoveStaleLock).toHaveBeenCalledOnce();
-      expect(removeReceiver).not.toBe(options);
-      expect(removeReceiver).toMatchObject({ lockPath, normalizedTargetPath: target });
-      await fs.unlink(lock.lockPath);
-      tick();
-      await vi.waitFor(() => expect(onCompromised).toHaveBeenCalledOnce());
-    } finally {
-      await lock.release();
-    }
-  });
+      const lock = sync
+        ? acquireFileLockSync(target, options as FileLockSyncAcquireOptions<Record<string, unknown>>)
+        : await createSidecarLockManager(`shadowed-call:${directory}`).acquire(
+          options as SidecarLockAcquireOptions<Record<string, unknown>>,
+        );
+      try {
+        expect(compromisedReads).toBe(1);
+        Object.defineProperty(options, "onCompromised", {
+          configurable: true,
+          get() { throw new Error("onCompromised was observed after admission"); },
+        });
+        expect(payload).toHaveBeenCalledTimes(2);
+        expect(shouldReclaim).toHaveBeenCalledOnce();
+        expect(shouldRemoveStaleLock).toHaveBeenCalledOnce();
+        if (sync) {
+          expect(removeReceiver).toBe(options);
+          fsSync.unlinkSync(lock.lockPath);
+          tick();
+          expect(onCompromised).toHaveBeenCalledOnce();
+        } else {
+          expect(removeReceiver).not.toBe(options);
+          expect(removeReceiver).toMatchObject({ lockPath, normalizedTargetPath: target });
+          await fs.unlink(lock.lockPath);
+          tick();
+          await vi.waitFor(() => expect(onCompromised).toHaveBeenCalledOnce());
+        }
+      } finally {
+        await lock.release();
+      }
+    },
+  );
 });
