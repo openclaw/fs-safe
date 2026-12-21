@@ -1,9 +1,10 @@
 import fs from "node:fs";
-import promises, { type FileHandle } from "node:fs/promises";
+import promises from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { replaceFileAtomic, replaceFileAtomicSync } from "../src/atomic.js";
 import { FsSafeError } from "../src/errors.js";
+import { bindHandle } from "./helpers/file-handle-proxy.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -36,13 +37,7 @@ for (const asynchronous of [false, true]) {
           open: async (candidate, flags, mode) => {
             const handle = await promises.open(candidate, flags, mode);
             if (candidate !== filePath) return handle;
-            return new Proxy(handle, {
-              get(target, key) {
-                if (key === "write") return async () => failWrite();
-                const value = Reflect.get(target, key);
-                return typeof value === "function" ? value.bind(target) : value;
-              },
-            }) as FileHandle;
+            return bindHandle(handle, { write: async () => failWrite() });
           },
         } } });
       } else {
