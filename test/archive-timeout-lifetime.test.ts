@@ -59,42 +59,30 @@ describe("archive timeout lifetime", () => {
 
   it("joins a destination mutation already in flight at the deadline", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    let enterMutation: (() => void) | undefined;
-    let releaseMutation: (() => void) | undefined;
     let settled = false;
-    const mutationEntered = new Promise<void>((resolve) => {
-      enterMutation = resolve;
-    });
-    const mutationRelease = new Promise<void>((resolve) => {
-      releaseMutation = resolve;
-    });
+    const mutationEntered = Promise.withResolvers<void>();
+    const mutationRelease = Promise.withResolvers<void>();
     const operation = withExtractionDeadline(10, "extract tar", async (deadline) => {
       await deadline.ownDestinationMutation(async () => {
-        enterMutation?.();
-        await mutationRelease;
+        mutationEntered.resolve();
+        await mutationRelease.promise;
         deadline.check();
       });
     });
-    void operation.then(
-      () => {
-        settled = true;
-      },
-      () => {
-        settled = true;
-      },
-    );
+    const markSettled = () => { settled = true; };
+    void operation.then(markSettled, markSettled);
 
     try {
       await expect(Promise.race([
-        mutationEntered.then(() => "entered"),
+        mutationEntered.promise.then(() => "entered"),
         operation.then(() => "settled"),
       ])).resolves.toBe("entered");
       await vi.advanceTimersByTimeAsync(10);
       expect(settled).toBe(false);
-      releaseMutation?.();
+      mutationRelease.resolve();
       await expect(operation).rejects.toThrow("extract tar timed out after 10ms");
     } finally {
-      releaseMutation?.();
+      mutationRelease.resolve();
       try { await operation.catch(() => undefined); }
       finally { vi.useRealTimers(); }
     }
@@ -131,21 +119,15 @@ describe("archive timeout lifetime", () => {
         }
         await fs.mkdir(destination);
 
-        let enterMerge: (() => void) | undefined;
-        let releaseMerge: (() => void) | undefined;
         let blocked = false;
-        const mergeEntered = new Promise<void>((resolve) => {
-          enterMerge = resolve;
-        });
-        const mergeRelease = new Promise<void>((resolve) => {
-          releaseMerge = resolve;
-        });
+        const mergeEntered = Promise.withResolvers<void>();
+        const mergeRelease = Promise.withResolvers<void>();
         __setFsSafeTestHooksForTest({
           async beforeArchiveOutputMutation(operation, targetPath) {
             if (!blocked && operation === "mkdir" && targetPath === outputDir) {
               blocked = true;
-              enterMerge?.();
-              await mergeRelease;
+              mergeEntered.resolve();
+              await mergeRelease.promise;
             }
           },
         });
@@ -166,7 +148,7 @@ describe("archive timeout lifetime", () => {
         try {
           // Advance the deadline only after the real filesystem work reaches the merge.
           const entered = await Promise.race([
-            mergeEntered.then(() => "entered" as const),
+            mergeEntered.promise.then(() => "entered" as const),
             outcome,
             watchdog.promise,
           ]);
@@ -180,7 +162,7 @@ describe("archive timeout lifetime", () => {
           await fs.mkdir(outputDir, { recursive: true });
           await fs.writeFile(outputPath, "trusted-recovery");
         } finally {
-          releaseMerge?.();
+          mergeRelease.resolve();
           clearWatchdog(watchdogTimer);
           vi.useRealTimers();
         }

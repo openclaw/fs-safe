@@ -20,10 +20,6 @@ function signalReason(signal: AbortSignal, fallback?: Error): Error {
   return reason instanceof Error ? reason : fallback ?? new Error(String(reason));
 }
 
-function deadlineReason(deadline: ExtractionDeadline): Error {
-  return signalReason(deadline.signal);
-}
-
 export function createPipelineTimeoutError(
   err: unknown,
   deadline: ExtractionDeadline,
@@ -33,7 +29,7 @@ export function createPipelineTimeoutError(
     err instanceof Error &&
     (err.name === "AbortError" || err.message === "The operation was aborted")
   ) {
-    return deadlineReason(deadline);
+    return signalReason(deadline.signal);
   }
   return err;
 }
@@ -46,12 +42,12 @@ export async function waitForDeadline<T>(
   void promise.catch(() => undefined);
   deadline.check();
   if (deadline.signal.aborted) {
-    throw deadlineReason(deadline);
+    throw signalReason(deadline.signal);
   }
   const result = await Promise.race([
     promise,
     new Promise<T>((_, reject) => {
-      const abort = () => reject(deadlineReason(deadline));
+      const abort = () => reject(signalReason(deadline.signal));
       deadline.signal.addEventListener("abort", abort, { once: true });
       const cleanup = () => {
         deadline.signal.removeEventListener("abort", abort);
@@ -113,16 +109,14 @@ export async function withExtractionDeadline<T>(
   const deadline = createExtractionDeadline(timeoutMs, label);
   const operation = Promise.resolve().then(() => { deadline.check(); return run(deadline); });
   try {
-    try {
-      return await waitForDeadline(operation, deadline);
-    } catch (error) {
-      if (deadline.signal.aborted && error === deadlineReason(deadline)) {
-        // Preserve prompt timeout settlement for non-mutating work, but never
-        // return while live destination publication or rollback is still owned.
-        await deadline.waitForDestinationMutations();
-      }
-      throw error;
+    return await waitForDeadline(operation, deadline);
+  } catch (error) {
+    if (deadline.signal.aborted && error === signalReason(deadline.signal)) {
+      // Preserve prompt timeout settlement for non-mutating work, but never
+      // return while live destination publication or rollback is still owned.
+      await deadline.waitForDestinationMutations();
     }
+    throw error;
   } finally {
     deadline.dispose();
   }

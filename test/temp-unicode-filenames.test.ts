@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { isWindowsReservedDeviceName } from "../src/device-path.js";
 import { isSafePathSegment, normalizeSafePathSegment } from "../src/safe-path-segment.js";
-import { sanitizeTempFileName, tempFile } from "../src/temp-target.js";
+import { buildRandomTempFilePath, sanitizeTempFileName, tempFile } from "../src/temp-target.js";
 import { allowWindowsFilesystemStalls, useRealTempDirs } from "./helpers/vitest.js";
 
 allowWindowsFilesystemStalls();
@@ -84,4 +84,15 @@ describe("Unicode temp filenames", () => {
     expect(isSafePathSegment("中文.txt", { allowDotPrefix: true })).toBe(false);
     expect(normalizeSafePathSegment("café.txt")).toBe("caf-.txt");
   });
+});
+
+it.each([
+  [".._-", ""],
+  ["prefix!", ""],
+  ["prefix!._-log.2_", ".log.2_"],
+  ["a.中Z-_.", ".Z-_."],
+  ["9_A-z.tar.gz", ".9_A-z.tar.gz"],
+])("uses only the final ASCII extension run in %j", (extension, suffix) => {
+  const file = buildRandomTempFilePath({ rootDir: process.cwd(), prefix: "tmp", extension, now: 1, uuid: "id" });
+  expect(path.basename(file)).toBe("tmp-1-id" + suffix);
 });
