@@ -85,7 +85,16 @@ describe.each(["events", "poll"] as const)("selected observation (%s)", mode => 
     fsSync.writeFileSync(path.join(directory, selected), "replacement");
     fsSync.writeFileSync(path.join(directory, "old", "unobserved.tmp"), "stale watch");
     fsSync.unlinkSync(path.join(directory, "old", "unobserved.tmp"));
-    await owner.reconcile(); await diagnostics.quiet(owner);
+    await owner.reconcile();
+    const deadline = performance.now() + 5000;
+    if (mode === "events" && process.platform === "darwin") {
+      // Reconciliation can observe the replacement before FSEvents delivers its batch.
+      const marker = path.join("src", "replacement-ready");
+      await fs.writeFile(path.join(directory, marker), "");
+      await expect.poll(() => values.some(value => value.reason === "event" &&
+        value.changes?.some(change => change.path === marker)), { timeout: Math.max(1, deadline - performance.now()) }).toBe(true);
+    }
+    await diagnostics.quiet(owner, 200, deadline);
     expect(values.some(value => value.reason === "overflow" || value.changes?.some(change => change.path === "src" && change.type === "structural"))).toBe(true);
     expect(values.flatMap(value => value.changes ?? []).some(change => change.path.endsWith("unobserved.tmp"))).toBe(false);
     expect(await authority.readText(selected)).toBe("replacement");

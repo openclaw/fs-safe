@@ -42,8 +42,7 @@ export function watchDiagnostics(selected: string, onBatch?: (batch: NativeWatch
   return {
     phase(value: string) { phase = value; add({ ...stamp(), kind: "phase" }); },
     invalidation(value: WatchInvalidation) { activity++; add({ ...stamp(), kind: "invalidation", value, ...latest }); },
-    async quiet(owner: WatchSubscription, observationMs = 200) {
-      const deadline = performance.now() + 5000;
+    async quiet(owner: WatchSubscription, observationMs = 200, deadline = performance.now() + 5000) {
       do {
         await owner.reconcile();
         if (performance.now() + observationMs > deadline) break;
