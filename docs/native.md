@@ -603,7 +603,9 @@ infer native loading from timing.
 
 `pnpm build:windows-helper` builds the portable security executable with the
 .NET 10 LTS SDK pinned by `global.json`, Roslyn deterministic compilation, a fixed
-source path map, no debug symbols, AnyCPU and `Prefer32Bit=false`. The project
+source path map, no debug symbols, AnyCPU and `Prefer32Bit=false`. A checked-in
+`asInvoker` manifest keeps the embedded XML identical on Windows and Unix,
+where SDK defaults use different line endings. The project
 under `native/windows-security-helper/` targets .NET Framework 4.6.2 using
 Microsoft's `Microsoft.NETFramework.ReferenceAssemblies` 1.0.3 and its committed
 NuGet lock file; builds restore in locked mode. CI compares Ubuntu and Windows
