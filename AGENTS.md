@@ -72,6 +72,13 @@ Run the smallest relevant test while iterating. Run `pnpm check` and
 
 ## Change Rules
 
+- Omit explanatory source comments by default. Use clear names and code to
+  express intent. Test important invariants such as which archive entries can
+  be published after an error.
+- When removing comments, preserve documentation, licenses, legal notices,
+  shebangs and machine-readable directives, including compiler, build, lint,
+  type and coverage annotations. Remove blank lines and trailing spaces left
+  by the deleted comments.
 - Keep one logical concern per change.
 - Use conventional commit and pull request titles.
 - Do not edit dependency lockfiles by hand.
