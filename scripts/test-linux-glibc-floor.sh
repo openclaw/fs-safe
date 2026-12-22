@@ -4,7 +4,7 @@ set -euo pipefail
 # Use the official Node distribution already selected by setup-node, with Rocky's libc.
 node_root="$(dirname "$(dirname "$(node -p 'process.execPath')")")"
 docker build -t fs-safe-glibc-floor - <<'DOCKERFILE'
-FROM rockylinux:8@sha256:9794037624aaa6212aeada1d28861ef5e0a935adaf93e4ef79837119f2a2d04c
+FROM rockylinux:8@sha256:bb506c7fb739275cb4af329f8ff21c558af43b4398bf1bb3d93ae417dac92732
 RUN dnf install -y libstdc++ && dnf clean all
 DOCKERFILE
 docker run --rm --user "$(id -u):$(id -g)" \

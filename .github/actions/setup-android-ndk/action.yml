@@ -3,12 +3,14 @@ description: Pin the Android arm64 cross compiler and API 26 deployment floor
 runs:
   using: composite
   steps:
-    - name: Install NDK r27b
+    - name: Install NDK r30
+      env:
+        NDK_VERSION: "30.0.16248370"
       shell: bash
       run: |
         set -euo pipefail
-        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.1.12297006'
-        toolchain="$ANDROID_HOME/ndk/27.1.12297006/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+        toolchain="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin"
         echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$toolchain/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
         echo "CC_aarch64_linux_android=$toolchain/aarch64-linux-android26-clang" >> "$GITHUB_ENV"
         echo "AR_aarch64_linux_android=$toolchain/llvm-ar" >> "$GITHUB_ENV"

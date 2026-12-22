@@ -35,8 +35,8 @@ instead of substituting a weaker implementation.
 
 ## Android arm64 (API 26 and newer)
 
-Android arm64 uses `@openclaw/fs-safe-android-arm64`, built with NDK r27b
-(27.1.12297006) for API 26. Android never compiles or probes `openat2`: the app
+Android arm64 uses `@openclaw/fs-safe-android-arm64`, built with NDK r30
+(30.0.16248370) for API 26. Android never compiles or probes `openat2`: the app
 seccomp policy can terminate the process instead of returning an errno. Beneath
 opens use the same [guarded component walk](#linux-without-openat2) as Linux
 without `openat2`, including no-follow opens, retained components and exact
@@ -45,7 +45,7 @@ claims kernel-enforced `RESOLVE_BENEATH`. Bounded native tree cleanup is
 unavailable, and strict callers fail closed.
 
 The shared library is aligned for both 4 KiB and 16 KiB page-size devices.
-Android builds set NDK r27's maximum/common page-size linker flags explicitly;
+Android builds set the maximum and common page sizes explicitly at link time.
 PR and release builds verify every ELF load segment before packaging.
 
 The backend uses bionic rather than glibc or musl. Native watch registration and
@@ -602,7 +602,7 @@ infer native loading from timing.
 ## Windows helper build
 
 `pnpm build:windows-helper` builds the portable security executable with the
-.NET SDK pinned by `global.json`, Roslyn deterministic compilation, a fixed
+.NET 10 LTS SDK pinned by `global.json`, Roslyn deterministic compilation, a fixed
 source path map, no debug symbols, AnyCPU and `Prefer32Bit=false`. The project
 under `native/windows-security-helper/` targets .NET Framework 4.6.2 using
 Microsoft's `Microsoft.NETFramework.ReferenceAssemblies` 1.0.3 and its committed

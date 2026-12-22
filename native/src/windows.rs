@@ -824,7 +824,7 @@ fn set_link_information(
     // SAFETY: FILE_LINK_INFORMATION uses the same x64 filename offset.
     unsafe {
         let header = buffer.as_mut_ptr().cast::<FILE_LINK_INFORMATION>();
-        (*header).Anonymous.ReplaceIfExists = false;
+        (*header).Anonymous.ReplaceIfExists = 0;
         (*header).RootDirectory = target_root;
         (*header).FileNameLength = name_bytes as u32;
         std::ptr::copy_nonoverlapping(
