@@ -1,3 +1,4 @@
 benchmarks/sync-lock-root-crabbox-wsl2.sh text eol=lf
 benchmarks/sync-lock-root-crabbox-capture-wsl2.sh text eol=lf
 archive-core/tests/fixtures/interop/*.tar.hex text eol=lf
+native/windows-security-helper/app.manifest text eol=lf

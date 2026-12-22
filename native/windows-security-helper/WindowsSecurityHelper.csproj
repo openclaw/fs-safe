@@ -3,6 +3,7 @@
     <TargetFramework>net462</TargetFramework>
     <OutputType>Exe</OutputType>
     <AssemblyName>windows-security-helper</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <PlatformTarget>AnyCPU</PlatformTarget>
     <Prefer32Bit>false</Prefer32Bit>
     <Deterministic>true</Deterministic>
