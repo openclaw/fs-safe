@@ -57,7 +57,7 @@ describe("synchronous Windows lock-file open denials", () => {
       }
       return open(file, flags, mode);
     });
-    const lock = acquireFileLockSync(target, { ...options, parsePayload });
+    const lock = acquireFileLockSync(target, { ...options, parsePayload, timeoutMs: Infinity });
     try {
       expect(creates).toBe(2);
       expect(denials).toBe(1);
