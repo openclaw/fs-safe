@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFailed, vi } from "vitest";
 import { root } from "../src/root.js";
 import { watch, type WatchInvalidation, type WatchSubscription } from "../src/watch.js";
 import { watchBinding } from "../src/watch-native.js";
@@ -41,6 +41,7 @@ describe.each(["events", "poll"] as const)("selected observation (%s)", mode => 
     await fs.mkdir(path.join(directory, "src"));
     await fs.writeFile(path.join(directory, selected), "before");
     const diagnostics = watchDiagnostics(selected);
+    onTestFailed(() => console.error(JSON.stringify(diagnostics.report())));
     const values: WatchInvalidation[] = [];
     owner = watch(await root(directory), {
       mode, scopes: [{ path: "src", kind: "tree" }], intervalMs: 60_000,
@@ -48,7 +49,9 @@ describe.each(["events", "poll"] as const)("selected observation (%s)", mode => 
       onInvalidate: value => { diagnostics.invalidation(value); values.push(value); },
     });
     await owner.ready;
+    diagnostics.phase("sentinel-write");
     await fs.writeFile(path.join(directory, selected), "fixture sentinel edit");
+    diagnostics.phase("sentinel-written");
     if (mode === "events") await expect.poll(() => values.some(value => value.reason === "event" && value.changes?.some(change => change.path === selected)), { timeout: 5000 }).toBe(true);
     await diagnostics.quiet(owner); values.length = 0;
     expect(owner.health().mode).toBe(mode);
@@ -74,6 +77,7 @@ describe.each(["events", "poll"] as const)("selected observation (%s)", mode => 
     await fs.mkdir(path.join(directory, "src"));
     await fs.writeFile(path.join(directory, selected), "before");
     const diagnostics = watchDiagnostics(selected);
+    onTestFailed(() => console.error(JSON.stringify(diagnostics.report())));
     const values: WatchInvalidation[] = [];
     const authority = await root(directory);
     owner = watch(authority, { mode, scopes: [{ path: "src", kind: "tree" }], intervalMs: 60_000,
@@ -90,7 +94,9 @@ describe.each(["events", "poll"] as const)("selected observation (%s)", mode => 
     if (mode === "events" && process.platform === "darwin") {
       // Reconciliation can observe the replacement before FSEvents delivers its batch.
       const marker = path.join("src", "replacement-ready");
+      diagnostics.phase("marker-write");
       await fs.writeFile(path.join(directory, marker), "");
+      diagnostics.phase("marker-written");
       await expect.poll(() => values.some(value => value.reason === "event" &&
         value.changes?.some(change => change.path === marker)), { timeout: Math.max(1, deadline - performance.now()) }).toBe(true);
     }
