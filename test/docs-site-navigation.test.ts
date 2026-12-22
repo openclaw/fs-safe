@@ -107,6 +107,9 @@ describe("docs site navigation", () => {
     expect(result.error).toBeUndefined();
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("built docs site:");
+    const nativePage = readFileSync(path.join(output, "native.html"), "utf8");
+    const tableStyle = nativePage.match(/\.doc table\s*\{([^}]*)\}/)?.[1];
+    expect(tableStyle, "long API names must wrap when sizing narrow table columns").toMatch(/overflow-wrap:\s*anywhere/);
     for (const [page, section, prev, next] of [
       ["entries", "Root API", "writing", "walk"],
       ["walk", "Root API", "entries", "watch"],
