@@ -7,11 +7,21 @@ import { createSidecarLockManager, type SidecarLockHandle } from "../src/sidecar
 import type { HeldSidecarLock } from "../src/sidecar-lock-acquire.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import { deferred } from "./helpers/deferred.js";
-import { managerState, rejection, requiredNativeMode } from "./helpers/sidecar-lock-admission.js";
+import { managerState, rejection, requiredNativeMode, freshProbe } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
 type ResultForm = "then-getter" | "async-then" | "promise-subclass";
-type CallbackSite = "payload" | "shouldReclaim" | "shouldRemoveStaleLock";
+const sites = ["payload", "shouldReclaim", "shouldRemoveStaleLock"] as const;
+const authorities = ["raw", "root"] as const;
+
+async function fixture(authority: "raw" | "root") {
+  configureFsSafeNative({ mode: requiredNativeMode() });
+  const directory = await tempRoot("fs-safe-thenable-");
+  const target = path.join(directory, "state.json");
+  const lockRoot = authority === "root" ? await root(directory) : undefined;
+  const manager = createSidecarLockManager(directory);
+  return { key: directory, target, lockRoot, manager };
+}
 
 function assimilating<T>(form: ResultForm, value: T, effect: () => Promise<void>): Promise<T> {
   let started: Promise<void> | undefined;
@@ -57,9 +67,9 @@ afterEach(() => {
 
 describe("async sidecar thenable assimilation admission", () => {
   it.each([
-    ...(["payload", "shouldReclaim", "shouldRemoveStaleLock"] as const).flatMap((site) =>
+    ...sites.flatMap((site) =>
       (["then-getter", "async-then", "promise-subclass"] as const).flatMap((form) =>
-        (["raw", "root"] as const).map((authority) => ({ authority, form, site })))),
+        authorities.map((authority) => ({ authority, form, site })))),
   ])("scopes $site $form assimilation for $authority", async ({ authority, form, site }) => {
     configureFsSafeNative({ mode: requiredNativeMode() });
     const directory = await tempRoot(`fs-safe-thenable-${site}-${form}-${authority}-`);
@@ -136,28 +146,23 @@ describe("async sidecar thenable assimilation admission", () => {
   });
 
   it.each(
-    (["payload", "shouldReclaim", "shouldRemoveStaleLock"] as const).flatMap((site) =>
-      (["raw", "root"] as const).flatMap((authority) =>
+    sites.flatMap((site) =>
+      authorities.flatMap((authority) =>
         (["error", "undefined"] as const).map((failureKind) => ({ authority, failureKind, site })))),
   )("preserves throwing $failureKind $site then-getter identity and cleanup for $authority",
     async ({ authority, failureKind, site }) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-then-getter-throw-${site}-${authority}-`);
-      const target = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
+      const { key, target, lockRoot, manager } = await fixture(authority);
       const lockPath = `${target}.lock`;
       const original = JSON.stringify({ owner: "external" });
       if (site !== "payload") await fs.writeFile(lockPath, original);
-      const key = `then-getter-throw:${site}:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
       const failure = failureKind === "error" ? new Error("then getter failed") : undefined;
-      const throwing = () => Object.defineProperty({}, "then", {
+      const throwing = (): Promise<never> => Object.defineProperty({}, "then", {
         get() { throw failure; },
-      }) as unknown as Promise<boolean>;
+      }) as Promise<never>;
       const rejected = manager.acquire({
         targetPath: target, lockRoot, staleMs: site === "payload" ? 30_000 : 0,
         payload: site === "payload"
-          ? throwing as unknown as () => Promise<Record<string, unknown>>
+          ? throwing
           : async () => ({ owner: "candidate" }),
         ...(site === "shouldReclaim" ? { shouldReclaim: throwing } : {}),
         ...(site === "shouldRemoveStaleLock" ? {
@@ -171,24 +176,15 @@ describe("async sidecar thenable assimilation admission", () => {
       await expect(fs.access(`${lockPath}.reclaim`)).rejects.toMatchObject({ code: "ENOENT" });
       if (site !== "payload") expect(await fs.readFile(lockPath, "utf8")).toBe(original);
       await fs.rm(lockPath, { force: true });
-      const probe = await manager.acquire({
-        targetPath: target, lockRoot, staleMs: 30_000, timeoutMs: 0, retry: { retries: 0 },
-        payload: async () => ({ owner: "probe" }),
-      });
-      await probe.release();
+      await freshProbe(manager, target, lockRoot);
       await manager.drain();
     },
   );
 
-  it.each(["raw", "root"] as const)(
+  it.each(authorities)(
     "preserves rejected payload identity, holder ownership, and fresh recovery for $authority",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-thenable-reject-${authority}-`);
-      const target = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `thenable-reject:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
+      const { key, target, lockRoot, manager } = await fixture(authority);
       const holder = await manager.acquire({
         targetPath: target, lockRoot, staleMs: 30_000,
         payload: async () => ({ owner: "holder" }),
@@ -205,29 +201,20 @@ describe("async sidecar thenable assimilation admission", () => {
       } finally {
         await holder.release();
       }
-      const probe = await manager.acquire({
-        targetPath: target, lockRoot, staleMs: 30_000, timeoutMs: 0, retry: { retries: 0 },
-        payload: async () => ({ owner: "probe" }),
-      });
-      await probe.release();
+      await freshProbe(manager, target, lockRoot);
       await manager.drain();
     },
   );
 
   it.each(
     (["shouldReclaim", "shouldRemoveStaleLock"] as const).flatMap((site) =>
-      (["raw", "root"] as const).map((authority) => ({ authority, site }))),
+      authorities.map((authority) => ({ authority, site }))),
   )("preserves rejected $site identity and reclaim cleanup for $authority",
     async ({ authority, site }) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-thenable-reject-${site}-${authority}-`);
-      const target = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
+      const { key, target, lockRoot, manager } = await fixture(authority);
       const lockPath = `${target}.lock`;
       const original = JSON.stringify({ owner: "external" });
       await fs.writeFile(lockPath, original);
-      const key = `thenable-reject:${site}:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
       const failure = new Error(`${site} rejected`);
       const failed = manager.acquire({
         targetPath: target, lockRoot, staleMs: 0,
@@ -353,15 +340,10 @@ describe("async sidecar thenable assimilation admission", () => {
     }
   });
 
-  it.each(["raw", "root"] as const)(
+  it.each(authorities)(
     "boxes a repeated-getter payload before leaving $authority admission scope",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-thenable-box-${authority}-`);
-      const target = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `thenable-box:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
+      const { key, target, lockRoot, manager } = await fixture(authority);
       const nestedPayload = vi.fn(async () => ({ owner: "nested" }));
       let getterCalls = 0;
       let nested: Promise<unknown> | undefined;
@@ -396,15 +378,10 @@ describe("async sidecar thenable assimilation admission", () => {
     },
   );
 
-  it.each(["raw", "root"] as const)(
+  it.each(authorities)(
     "fails closed when a $authority payload then-getter loses its admission token",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-thenable-token-${authority}-`);
-      const target = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `thenable-token:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
+      const { key, target, lockRoot, manager } = await fixture(authority);
       let getterCalls = 0;
       const payload = Object.defineProperty({ owner: "lost" }, "then", {
         get() {
@@ -421,11 +398,7 @@ describe("async sidecar thenable assimilation admission", () => {
       expect(getterCalls).toBe(1);
       expect(managerState<HeldSidecarLock>(key).admissions.size).toBe(0);
       await expect(fs.access(`${target}.lock`)).rejects.toMatchObject({ code: "ENOENT" });
-      const probe = await manager.acquire({
-        targetPath: target, lockRoot, staleMs: 30_000,
-        timeoutMs: 0, retry: { retries: 0 }, payload: async () => ({ owner: "probe" }),
-      });
-      await probe.release();
+      await freshProbe(manager, target, lockRoot);
       await manager.drain();
     },
   );

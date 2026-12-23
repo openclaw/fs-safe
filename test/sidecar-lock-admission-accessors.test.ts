@@ -12,12 +12,9 @@ import {
   type SidecarLockAcquireOptions,
 } from "../src/sidecar-lock.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
-import { managerState } from "./helpers/sidecar-lock-admission.js";
+import { clearSyncAdmission, managerState, syncAdmissions, syncHeldLocks } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
-const syncHeldKey = Symbol.for("fsSafe.syncSidecarLocks");
-const syncAdmissionsKey = Symbol.for("fsSafe.syncSidecarLockAdmissions");
-const syncCleanupHandlerKey = Symbol.for("fsSafe.syncSidecarLockCleanupHandler");
 
 function shadowCall<T extends object>(callback: T): T {
   return new Proxy(callback, {
@@ -28,15 +25,13 @@ function shadowCall<T extends object>(callback: T): T {
   });
 }
 
-afterEach(() => {
-  configureFsSafeNative({ mode: "auto" });
-  vi.restoreAllMocks();
-  (Reflect.get(globalThis, syncCleanupHandlerKey) as (() => void) | undefined)?.();
-  (Reflect.get(globalThis, syncHeldKey) as Map<string, unknown> | undefined)?.clear();
-  (Reflect.get(globalThis, syncAdmissionsKey) as Map<string, object> | undefined)?.clear();
-});
-
 describe("sidecar-lock admission option snapshots", () => {
+  afterEach(() => {
+    configureFsSafeNative({ mode: "auto" });
+    vi.restoreAllMocks();
+    clearSyncAdmission();
+  });
+
   it("never turns an anonymous synchronous holder reentrant through a stateful accessor", async () => {
     const directory = await tempRoot("fs-safe-sync-owner-accessor-");
     const target = path.join(directory, "state.json");
@@ -153,7 +148,7 @@ describe("sidecar-lock admission option snapshots", () => {
     if (sync) {
       expect(() => acquireFileLockSync(target, options as FileLockSyncAcquireOptions<Record<string, unknown>>))
         .toThrow(expect.objectContaining(timeout));
-      expect((Reflect.get(globalThis, syncAdmissionsKey) as Map<string, object>).size).toBe(0);
+      expect(syncAdmissions().size).toBe(0);
     } else {
       const key = `policy-accessor:${directory}`;
       const manager = createSidecarLockManager(key);
@@ -183,7 +178,7 @@ describe("sidecar-lock admission option snapshots", () => {
       };
       const syncTarget = path.join(directory, "sync.json");
       expect(() => acquireFileLockSync(syncTarget, { payload: makePayload })).toThrow(failure);
-      expect((Reflect.get(globalThis, syncAdmissionsKey) as Map<string, object>).size).toBe(0);
+      expect(syncAdmissions().size).toBe(0);
       expect(fsSync.existsSync(`${syncTarget}.lock`)).toBe(false);
 
       const asyncTarget = path.join(directory, "async.json");
@@ -216,7 +211,7 @@ describe("sidecar-lock admission option snapshots", () => {
       };
       if (mode === "sync") {
         expect(() => acquireFileLockSync(target, payloadAccessor)).toThrow(failure);
-        expect((Reflect.get(globalThis, syncAdmissionsKey) as Map<string, object>).size).toBe(0);
+        expect(syncAdmissions().size).toBe(0);
       } else {
         const key = `payload-accessor-failure:${directory}`;
         const manager = createSidecarLockManager(key);
@@ -314,4 +309,66 @@ describe("sidecar-lock admission option snapshots", () => {
       }
     },
   );
+});
+
+describe("sidecar-lock admission publication rollback", () => {
+  afterEach(() => {
+    configureFsSafeNative({ mode: "auto" });
+    syncHeldLocks()?.clear();
+    syncAdmissions()?.clear();
+  });
+
+  it("preserves a foreign synchronous owner inserted before conditional publication", async () => {
+    const directory = await tempRoot("fs-safe-sync-admission-publication-");
+    const target = path.join(directory, "state.json");
+    const lockPath = path.join(directory, "candidate.lock");
+    const foreign = { handle: {}, owner: "foreign" };
+    let held!: Map<string, unknown>;
+
+    expect(() => acquireFileLockSync(target, {
+      lockPath,
+      timeoutMs: 0,
+      retry: { retries: 0 },
+      payload: () => {
+        held = syncHeldLocks();
+        held.set(target, foreign);
+        return { owner: "candidate" };
+      },
+    })).toThrow(expect.objectContaining({ code: "file_lock_timeout", lockPath }));
+    expect(held.get(target)).toBe(foreign);
+    expect(syncAdmissions().size).toBe(0);
+    expect(fsSync.existsSync(lockPath)).toBe(false);
+    held.clear();
+  });
+
+  it("preserves a foreign async owner inserted before conditional publication", async () => {
+    configureFsSafeNative({ mode: "off" });
+    const directory = await tempRoot("fs-safe-async-admission-publication-");
+    const target = path.join(directory, "state.json");
+    const lockPath = path.join(directory, "candidate.lock");
+    const key = `admission-publication:${directory}`;
+    const manager = createSidecarLockManager(key);
+    const state = managerState(key);
+    const foreign = { handle: {}, owner: "foreign" };
+
+    try {
+      await expect(manager.acquire({
+        targetPath: target,
+        staleMs: 30_000,
+        lockPath,
+        timeoutMs: 0,
+        retry: { retries: 0 },
+        payload: async () => {
+          state.held.set(target, foreign);
+          return { owner: "candidate" };
+        },
+      })).rejects.toMatchObject({ code: "file_lock_timeout", lockPath });
+      expect(state.held.get(target)).toBe(foreign);
+      expect(state.admissions.size).toBe(0);
+      await expect(fs.access(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      state.held.clear();
+      state.admissions.clear();
+    }
+  });
 });
