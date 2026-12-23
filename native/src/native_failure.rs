@@ -13,6 +13,7 @@ pub struct NativeError {
 #[derive(Clone, Debug)]
 pub struct OpenFailure {
     pub path: String,
+    pub native_message: String,
     pub operation: &'static str,
     pub flags: i32,
 }
@@ -30,12 +31,13 @@ impl NativeError {
                 '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' => format!("\\u{:04x}", ch as u32),
                 _ => ch.to_string(),
             }).collect();
+            let native_message = self.reason;
             self.reason = if self.status == "EROFS" {
                 format!("EROFS: read-only filesystem, {operation} '{escaped}' (flags {flags})")
             } else {
-                format!("{} ({operation} '{escaped}')", self.reason)
+                format!("{native_message} ({operation} '{escaped}')")
             };
-            self.open = Some(OpenFailure { path: path.into(), operation, flags });
+            self.open = Some(OpenFailure { path: path.into(), native_message, operation, flags });
         }
         self
     }
@@ -56,6 +58,7 @@ pub(crate) fn to_napi_error(env: Env, error: NativeError) -> Result<Error> {
         properties.push(Property::new().with_utf8_name("errno")?.with_napi_value(&env, errno)?);
     }
     if let Some(open) = error.open {
+        properties.push(Property::new().with_utf8_name("nativeMessage")?.with_napi_value(&env, open.native_message)?);
         properties.push(Property::new().with_utf8_name("path")?.with_napi_value(&env, open.path)?);
         properties.push(Property::new().with_utf8_name("operation")?.with_napi_value(&env, open.operation)?);
         properties.push(Property::new().with_utf8_name("flags")?.with_napi_value(&env, open.flags)?);

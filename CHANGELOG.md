@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Show the attempted path and preserve OS error numbers when native file opens and writes fail, including lock creation in a non-writable directory.
+- Keep the event loop responsive while asynchronous file locks flush their private staging files.
 
 ## 0.30.0 - 2026-12-23
 

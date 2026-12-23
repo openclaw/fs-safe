@@ -32,7 +32,10 @@ it.runIf(native?.openBeneath && native.createStagedFile && process.getuid?.() !=
     };
     await fsp.chmod(directory, 0o555);
     try {
-      await expect(manager.acquire(target, { payload: () => ({ pid: process.pid }) })).rejects.toMatchObject(denied);
+      const lock = manager.acquire(target, { payload: () => ({ pid: process.pid }) });
+      await expect(lock).rejects.toMatchObject(denied);
+      await expect(lock).rejects.toThrow(/open.*os error 13/i);
+      await expect(lock).rejects.not.toThrow(/\.fs-safe-lock-.*\.fs-safe-lock-/);
       await expect(scoped.write("config.json", "updated", { mkdir: false, overwrite: true })).rejects.toMatchObject({
         code: "invalid-path", cause: denied,
       });
