@@ -170,36 +170,17 @@ describe("root path canonical boundary coverage", () => {
     await fs.writeFile(hardlinkTarget, "linked");
     await fs.link(hardlinkTarget, path.join(root, "hardlink-alias.txt"));
 
-    await expect(resolveWritablePathWithinRoot({
-      rootDir: rootFile,
-      requestedPath: "child.txt",
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
-    await expect(resolveWritablePathWithinRoot({
-      rootDir: root,
-      requestedPath: "missing/child.txt",
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
-    await expect(resolveWritablePathWithinRoot({
-      rootDir: root,
-      requestedPath: "root-file/child.txt",
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
-    await expect(resolveWritablePathWithinRoot({
-      rootDir: root,
-      requestedPath: "directory-target",
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
-    await expect(resolveWritablePathWithinRoot({
-      rootDir: root,
-      requestedPath: "hardlink.txt",
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
-    await expect(resolveWritablePathWithinRoot({
-      rootDir: root,
-      requestedPath: "../escape.txt",
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
+    for (const [rootDir, requestedPath] of [
+      [rootFile, "child.txt"],
+      [root, "missing/child.txt"],
+      [root, "root-file/child.txt"],
+      [root, "directory-target"],
+      [root, "hardlink.txt"],
+      [root, "../escape.txt"],
+    ] as const) {
+      await expect(resolveWritablePathWithinRoot({ rootDir, requestedPath, scopeLabel: "store" }), requestedPath)
+        .resolves.toMatchObject({ ok: false });
+    }
   });
 
   itPosix("rejects writable symlinks and directory creation through an untrusted root", async () => {
@@ -211,21 +192,15 @@ describe("root path canonical boundary coverage", () => {
     await fs.writeFile(path.join(outside, "value.txt"), "outside");
     await fs.symlink(path.join(outside, "value.txt"), path.join(root, "link.txt"));
     await expect(resolveWritablePathWithinRoot({
-      rootDir: root,
-      requestedPath: "link.txt",
-      scopeLabel: "store",
+      rootDir: root, requestedPath: "link.txt", scopeLabel: "store",
     })).resolves.toMatchObject({ ok: false });
 
     await fs.symlink(outside, path.join(root, "directory-link"), "dir");
     await expect(ensureDirectoryWithinRoot({
-      rootDir: root,
-      requestedPath: "directory-link/child",
-      scopeLabel: "store",
+      rootDir: root, requestedPath: "directory-link/child", scopeLabel: "store",
     })).resolves.toMatchObject({ ok: false });
     await expect(ensureDirectoryWithinRoot({
-      rootDir: path.join(outside, "value.txt"),
-      requestedPath: "child",
-      scopeLabel: "store",
+      rootDir: path.join(outside, "value.txt"), requestedPath: "child", scopeLabel: "store",
     })).resolves.toMatchObject({ ok: false });
   });
 
@@ -242,9 +217,7 @@ describe("root path canonical boundary coverage", () => {
     });
 
     await expect(ensureDirectoryWithinRoot({
-      rootDir: root,
-      requestedPath: "created",
-      scopeLabel: "store",
+      rootDir: root, requestedPath: "created", scopeLabel: "store",
     })).resolves.toEqual({ ok: true, path: target });
     await expect(fs.lstat(target)).resolves.toMatchObject({});
   });
@@ -258,17 +231,11 @@ describe("root path canonical boundary coverage", () => {
     await fs.writeFile(file, "inside");
     await fs.symlink(root, alias, "dir");
 
-    await expect(resolveStrictExistingPathsWithinRoot({
-      rootDir: root,
-      requestedPaths: [path.join(alias, "value.txt")],
-      scopeLabel: "store",
-    })).resolves.toEqual({ ok: true, paths: [await fs.realpath(file)] });
-
-    await expect(resolveStrictExistingPathsWithinRoot({
-      rootDir: root,
-      requestedPaths: [path.join(alias, "missing.txt")],
-      scopeLabel: "store",
-    })).resolves.toMatchObject({ ok: false });
+    const resolveAlias = (name: string) => resolveStrictExistingPathsWithinRoot({
+      rootDir: root, requestedPaths: [path.join(alias, name)], scopeLabel: "store",
+    });
+    await expect(resolveAlias("value.txt")).resolves.toEqual({ ok: true, paths: [await fs.realpath(file)] });
+    await expect(resolveAlias("missing.txt")).resolves.toMatchObject({ ok: false });
   });
 
   it("keeps missing paths lexical when the root itself is absent", async () => {
@@ -306,9 +273,7 @@ describe("root path canonical boundary coverage", () => {
       path: path.join(root, "created", "nested"),
     });
     await expect(ensureDirectoryWithinRoot({
-      rootDir: root,
-      requestedPath: "blocking/child",
-      scopeLabel: "store",
+      rootDir: root, requestedPath: "blocking/child", scopeLabel: "store",
     })).resolves.toMatchObject({ ok: false });
   });
 });
