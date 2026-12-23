@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
+- Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
 
 ## 0.30.0 - 2026-12-23
 
