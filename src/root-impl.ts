@@ -106,6 +106,7 @@ import { assertExclusiveCreateLeaf } from "./exclusive-create.js";
 import { assertNoWindowsPathAlias, resolvePathPreservingWindowsRoot } from "./windows-path-alias.js";
 import { resolvePinnedObservedPathInRoot, type PinnedObservedPath } from "./root-observed-path.js";
 import { registerFileLockSyncRootAdapter } from "./file-lock-sync-root.js";
+import { mkdirWithAccessFrom } from "./root-mkdir-access.js";
 
 import {
   mergeReadOptions, readDefaults,
@@ -414,6 +415,11 @@ export class RootHandle implements Root {
 
   async mkdir(relativePath: string, options: RootMkdirOptions = {}): Promise<void> {
     assertValidRootDestinationPath(relativePath);
+    if (options.accessFrom !== undefined) {
+      return await mkdirWithAccessFrom(this.context, this, relativePath, {
+        ...this.mutationOptions(options), accessFrom: options.accessFrom,
+      }).catch(rethrowMutationAuthorityError);
+    }
     await mkdirPathInRoot(this.context, {
       ...this.mutationOptions(options),
       relativePath,
@@ -422,6 +428,11 @@ export class RootHandle implements Root {
   }
 
   async ensureRoot(options: RootMkdirOptions = {}): Promise<void> {
+    if (options.accessFrom !== undefined) {
+      return await mkdirWithAccessFrom(this.context, this, ".", {
+        ...this.mutationOptions(options), accessFrom: options.accessFrom,
+      }, true).catch(rethrowMutationAuthorityError);
+    }
     await mkdirPathInRoot(this.context, {
       ...this.mutationOptions(options),
       relativePath: "",

@@ -125,6 +125,40 @@ for newline handling and creation modes.
 
 `mkdir`, `ensureRoot`, `create`, and `createJson` accept `private: true`; see
 [Creation](creation.md) for permission checks and native requirements.
+`mkdir(rel, { accessFrom: { path: sourceRel, exclusiveAccess: true } })` creates an empty directory with the
+source directory's owner, group, permission bits, and supported ACLs. Both paths
+belong to the same Root, their routes must contain no symlinks, and directory
+metadata snapshots require readable directories. Missing
+parents use ordinary `mkdir` semantics. The new directory is created with owner-only
+access, given the source access policy, and published without replacement; an existing destination succeeds only when
+its access settings already match. Existing entries and their contents are never
+modified. This option cannot be combined with `private: true`. `ensureRoot` can
+use it to verify the existing root's access without changing it.
+
+`exclusiveAccess: true` declares that the caller excludes untrusted writers from
+the source and destination directories, their namespace ancestry, and every
+temporary directory created by the operation beside the destination, including
+the temporary directories' contents, for the entire operation. This is a
+required precondition for this migration operation, not a lock acquired by
+fs-safe. Use an existing lifecycle owner to stop untrusted writers before the
+call; `assertBeforeMutation` can recheck that owner's admission guard.
+
+Access preservation requires the native helper. Linux and Android preserve
+POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and
+reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS requires
+effective UID 0 to observe legacy unknown ownership exactly, and supports local
+APFS and HFS volumes with ownership enabled and directories without
+extended ACL entries, including on the newly created stage. Other platforms and unsupported ACL policies return
+`helper-unavailable`. Atomic no-replace rename is required; there is no ordinary
+rename fallback. Insufficient ownership privileges return
+`permission-denied`, and a different existing access policy returns
+`permission-unverified`. Callers performing migrations can retain the source
+subtree on these errors. A later publication or cleanup failure can leave a
+completed destination or a named staging directory; retry checks an existing
+destination without modifying it.
+No-replace publication protects an existing destination name; it does not
+provide a namespace lock or source-identity compare-and-swap. A detected identity change after publication
+is reported as an error, and the destination is preserved for inspection.
 Buffered `create` and `createJson` support [atomic publication](writing.md#atomic-buffered-creation)
 and `durable: "file"`; `create` also supports [streamed input](writing.md#streamed-creation).
 
