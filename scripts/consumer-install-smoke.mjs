@@ -14,6 +14,7 @@ import { hostNativeTarget, nativePackageDirectory, nativeTargets } from "./nativ
 const exec = promisify(execFile);
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const distHashes = (names) => Object.fromEntries(names.map((name) => [name, sha256(join("dist", name))]));
 const suffixCompiledModules = [
   "advanced.js", "byte-budget.js", "config.js", "device-path.js", "directory-guard.js",
   "durability.js", "errors.js", "file-hash.js", "file-identity.js", "file-observation.js",
@@ -199,19 +200,18 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
     const creationExpected = {
       protocol: 1,
       compiledFiles: creationCompiledFiles("dist"),
-      probeFiles: Object.fromEntries(creationProbeFiles.map((name) => [name,
-        createHash("sha256").update(readFileSync(new URL(name, import.meta.url))).digest("hex")])),
+      probeFiles: Object.fromEntries(creationProbeFiles.map((name) => [name, sha256(new URL(name, import.meta.url))])),
     };
     const windowsSecurityExpected = process.platform === "win32" ? {
       protocol: 2,
-      compiledSha256: Object.fromEntries(windowsSecurityModules.map((name) => [name, sha256(join("dist", name))])),
-      assetsSha256: Object.fromEntries(windowsSecurityAssets.map((name) => [name, sha256(join("dist", name))])),
+      compiledSha256: distHashes(windowsSecurityModules),
+      assetsSha256: distHashes(windowsSecurityAssets),
       probeSha256: createHash("sha256").update(windowsSecurityProbeSource).digest("hex"),
     } : undefined;
     const suffixExpected = {
       source,
       rootIntegrity: rootArtifact.integrity,
-      suffixCompiledSha256: Object.fromEntries(suffixCompiledModules.map((name) => [name, sha256(join("dist", name))])),
+      suffixCompiledSha256: distHashes(suffixCompiledModules),
       suffixProbeSha256: createHash("sha256").update(suffixProbeSource).digest("hex"),
       metadataHelperSha256: createHash("sha256").update(metadataHelperSource).digest("hex"),
       hostBinarySha256: sha256(fileURLToPath(new URL("fs-safe-native.node", nativePackageDirectory(host)))),
@@ -243,21 +243,14 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
         assert.ok(lockfile.includes(rootArtifact.integrity), "lockfile must pin the collected root tarball integrity");
         writeFileSync(join(directory, "expected.json"), JSON.stringify({
           rootPkg, host, omitted, platforms: nativeTargets.map((target) => target.package),
-          entryHash: createHash("sha256").update(readFileSync("dist/index.js")).digest("hex"),
-          sidecarModuleHashes: Object.fromEntries([
+          entryHash: sha256("dist/index.js"),
+          sidecarModuleHashes: distHashes([
             "config.js", "file-lock.js", "native-config.js", "root.js", "root-impl.js",
             "sidecar-lock.js", "sidecar-lock-acquire.js", "sidecar-lock-handle.js",
             "sidecar-lock-reclaim.js",
-          ].map((name) => [
-            name,
-            createHash("sha256").update(readFileSync(join("dist", name))).digest("hex"),
-          ])),
-          sidecarProbeHash: createHash("sha256")
-            .update(readFileSync(new URL("./consumer-sidecar-snapshot-probe.mjs", import.meta.url)))
-            .digest("hex"),
-          metadataHelperHash: createHash("sha256")
-            .update(readFileSync(new URL("./consumer-proof-metadata.mjs", import.meta.url)))
-            .digest("hex"),
+          ]),
+          sidecarProbeHash: sha256(new URL("./consumer-sidecar-snapshot-probe.mjs", import.meta.url)),
+          metadataHelperHash: sha256(new URL("./consumer-proof-metadata.mjs", import.meta.url)),
           manager: { name: manager, version },
           windowsSecurity: windowsSecurityExpected,
           publicationProbeSha256: createHash("sha256").update(publicationProbeSource).digest("hex"),
@@ -292,7 +285,8 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
           writeFileSync(join(directory, name), readFileSync(new URL(name, import.meta.url)));
         }
         cases.creation = [];
-        for (const mode of omitted ? ["off", "auto", "require"] : ["require"]) {
+        const modes = omitted ? ["off", "auto", "require"] : ["require"];
+        for (const mode of modes) {
           const receipt = JSON.parse(await run([process.execPath, join(directory, "consumer-creation-probe.mjs")],
             [mode], directory, env, creationProbeTimeoutMs(omitted, mode)));
           assert.equal(receipt.protocol, 1);
@@ -315,7 +309,7 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
           writeFileSync(probe, windowsSecurityProbeSource);
           writeFileSync(join(directory, "consumer-proof-metadata.mjs"), metadataHelperSource);
           cases.windowsSecurity = [];
-          for (const mode of omitted ? ["off", "auto", "require"] : ["require"]) {
+          for (const mode of modes) {
             const receipt = JSON.parse(await run([process.execPath, probe], [mode], directory, env));
             assert.equal(receipt.protocol, 2);
             assert.equal(receipt.mode, mode);
@@ -332,23 +326,20 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
           }
         }
         if (!omitted && process.platform === "win32") {
-          const publicationProbe = join(directory, "consumer-publication-probe.mjs");
-          writeFileSync(publicationProbe, publicationProbeSource);
-          cases.entryPublication = JSON.parse(await run([process.execPath, publicationProbe], [], directory, env));
-          assert.deepEqual(cases.entryPublication.source, source);
-          assert.equal(cases.entryPublication.rootIntegrity, rootArtifact.integrity);
-          assert.equal(cases.entryPublication.hostBinarySha256, suffixExpected.hostBinarySha256);
-          assert.deepEqual(cases.entryPublication.compiledFiles, creationExpected.compiledFiles);
-          assert.equal(cases.entryPublication.nativeLoaded, true);
+          async function runNativeProbe(name, bytes) {
+            const probe = join(directory, name);
+            writeFileSync(probe, bytes);
+            const receipt = JSON.parse(await run([process.execPath, probe], [], directory, env));
+            assert.deepEqual(receipt.source, source);
+            assert.equal(receipt.rootIntegrity, rootArtifact.integrity);
+            assert.equal(receipt.hostBinarySha256, suffixExpected.hostBinarySha256);
+            assert.deepEqual(receipt.compiledFiles, creationExpected.compiledFiles);
+            assert.equal(receipt.nativeLoaded, true);
+            return receipt;
+          }
+          cases.entryPublication = await runNativeProbe("consumer-publication-probe.mjs", publicationProbeSource);
           assert.deepEqual(cases.entryPublication.rows, ["file", "directory", "file-relative", "file-absolute", "dir-relative", "dir-absolute", "junction", "sibling-store-collision", "close-only"]);
-          const probe = join(directory, "consumer-retained-file-probe.mjs");
-          writeFileSync(probe, retainedProbeSource);
-          cases.retainedFile = JSON.parse(await run([process.execPath, probe], [], directory, env));
-          assert.deepEqual(cases.retainedFile.source, source);
-          assert.equal(cases.retainedFile.rootIntegrity, rootArtifact.integrity);
-          assert.equal(cases.retainedFile.hostBinarySha256, suffixExpected.hostBinarySha256);
-          assert.deepEqual(cases.retainedFile.compiledFiles, creationExpected.compiledFiles);
-          assert.equal(cases.retainedFile.nativeLoaded, true);
+          cases.retainedFile = await runNativeProbe("consumer-retained-file-probe.mjs", retainedProbeSource);
           assert.equal(cases.retainedFile.persistence, "not-proven");
           assert.deepEqual(cases.retainedFile.rows, ["dispose-preserves", "authority-generator-sync", "authority-generator-async",
             "process-death-admitted", "process-death-settled"]);
