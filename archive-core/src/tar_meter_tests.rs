@@ -388,30 +388,32 @@ fn logical_count_excludes_metadata_and_padding_and_uses_effective_framing() {
     assert_eq!(output, bytes);
 }
 
+struct Repeated {
+    pattern: Vec<u8>,
+    supplied: usize,
+    maximum: usize,
+}
+
+impl Read for Repeated {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        assert!(self.supplied + output.len() <= self.maximum, "read beyond allowed budget");
+        for byte in output.iter_mut() {
+            *byte = self.pattern[self.supplied % self.pattern.len()];
+            self.supplied += 1;
+        }
+        Ok(output.len())
+    }
+}
+
 #[test]
 fn decoded_ceiling_stops_unbounded_zero_and_metadata_tails() {
-    struct Repeated {
-        pattern: Vec<u8>,
-        supplied: usize,
-        ceiling: usize,
-    }
-    impl Read for Repeated {
-        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-            assert!(self.supplied + output.len() <= self.ceiling + 1, "read beyond overflow probe");
-            for byte in output.iter_mut() {
-                *byte = self.pattern[self.supplied % self.pattern.len()];
-                self.supplied += 1;
-            }
-            Ok(output.len())
-        }
-    }
     for pattern in [
         vec![0; 512],
         [member("LongName", b'L', 5, b"name\0"), member("empty", b'0', 0, b"")].concat(),
         [pax(&record("size", b"0")), member("empty", b'0', 0, b"")].concat(),
     ] {
         let ceiling = pattern.len() * 4;
-        let mut source = Repeated { pattern, supplied: 0, ceiling };
+        let mut source = Repeated { pattern, supplied: 0, maximum: ceiling + 1 };
         let mut output = Vec::new();
         let limits = TarMeterLimits { max_decoded_bytes: ceiling as u64, ..test_limits(1024) };
         let error = TarMetadataMeter::new(&mut source, limits).read_to_end(&mut output).unwrap_err();
@@ -564,17 +566,6 @@ fn raw_component_normalization_is_checked_before_gnu_replacement() {
 
 #[test]
 fn manifest_budget_stops_repeated_long_paths_before_another_read() {
-    struct Repeated { pattern: Vec<u8>, supplied: usize, maximum: usize }
-    impl Read for Repeated {
-        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
-            assert!(self.supplied + output.len() <= self.maximum, "read after manifest overflow");
-            for byte in output.iter_mut() {
-                *byte = self.pattern[self.supplied % self.pattern.len()];
-                self.supplied += 1;
-            }
-            Ok(output.len())
-        }
-    }
     let name = vec!["a".repeat(255); 4095].join("/");
     let cost = 64 + 2 * name.len() as u64;
     for extension in [member("LongName", b'L', name.len() as u64, name.as_bytes()), pax(&record("path", name.as_bytes()))] {
