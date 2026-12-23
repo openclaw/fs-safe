@@ -7,6 +7,7 @@ import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/
 import { realpathSync } from "../src/realpath.js";
 import type { RootContext } from "../src/root-context.js";
 import { root } from "../src/root.js";
+import { mockDirectoryInode } from "./root-inode-fixture.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -15,6 +16,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   __resetFsSafeNativeConfigForTest();
 });
+
+async function retainedRoot() {
+  const scoped = await root(await tempRoot("fs-safe-root-identity-"));
+  const context: RootContext = Reflect.get(scoped, "context");
+  return { scoped, context };
+}
 
 function watchRootObservations() {
   return [
@@ -42,8 +49,7 @@ const invalidIdentities: Array<{
 ];
 
 it.each(invalidIdentities)("refuses $name retained identity before reobserving the root", async ({ make }) => {
-  const scoped = await root(await tempRoot("fs-safe-root-invalid-identity-"));
-  const context: RootContext = Reflect.get(scoped, "context");
+  const { scoped, context } = await retainedRoot();
   // Simulate corrupted retained state; pathname metadata must not recreate authority.
   Object.defineProperty(context, "rootIdentity", { value: make(context.rootIdentity) });
   const observations = watchRootObservations();
@@ -56,8 +62,7 @@ it.each(invalidIdentities)("refuses $name retained identity before reobserving t
 });
 
 it("rejects a numeric device before reading the retained inode", async () => {
-  const scoped = await root(await tempRoot("fs-safe-root-identity-short-circuit-"));
-  const context: RootContext = Reflect.get(scoped, "context");
+  const { scoped, context } = await retainedRoot();
   const device = Number(context.rootIdentity.dev);
   const reads: string[] = [];
   Object.defineProperties(context.rootIdentity, {
@@ -71,8 +76,7 @@ it("rejects a numeric device before reading the retained inode", async () => {
 });
 
 it.each(["dev", "ino"] as const)("preserves %s getter failure ownership before filesystem access", async (field) => {
-  const scoped = await root(await tempRoot("fs-safe-root-identity-getter-"));
-  const context: RootContext = Reflect.get(scoped, "context");
+  const { scoped, context } = await retainedRoot();
   const identity = { ...context.rootIdentity };
   const refusal = new Error("retained identity getter failed");
   const reads: string[] = [];
@@ -105,24 +109,7 @@ it("keeps high-bit root identities exact across metadata reads and a replacement
   const originalInode = 9007199254740992n, replacementInode = originalInode + 1n;
   expect(Number(originalInode)).toBe(Number(replacementInode));
   let inode = originalInode;
-  for (const method of ["statSync", "lstatSync"] as const) {
-    const original = fsSync[method].bind(fsSync);
-    vi.spyOn(fsSync, method).mockImplementation((...args) => {
-      const stat = original(...args);
-      return String(args[0]) === directory
-        ? Object.assign(Object.create(stat), { ino: typeof stat.ino === "bigint" ? inode : Number(inode) })
-        : stat;
-    });
-  }
-  for (const method of ["stat", "lstat"] as const) {
-    const original = fs[method].bind(fs);
-    vi.spyOn(fs, method).mockImplementation(async (...args) => {
-      const stat = await original(...args);
-      return String(args[0]) === directory
-        ? Object.assign(Object.create(stat), { ino: typeof stat.ino === "bigint" ? inode : Number(inode) })
-        : stat;
-    });
-  }
+  mockDirectoryInode(directory, () => inode);
   const scoped = await root(directory);
   await expect(scoped.resolve("value")).resolves.toBe(path.join(directory, "value"));
   await expect(scoped.stat("value")).resolves.toMatchObject({ isFile: true, size: 8 });

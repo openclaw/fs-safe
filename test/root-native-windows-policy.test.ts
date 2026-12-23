@@ -4,23 +4,17 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest,
+  __resetNativeLoaderForTest, __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
 import { root, type Root, type RootWriteOptions } from "../src/root.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import { windowsPolicyBinding } from "./helpers/windows-policy-binding.js";
 
 const { tempRoot } = useRealTempDirs();
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-let windowsBinding: NativeBinding | undefined;
-if (process.platform === "win32") {
-  try {
-    windowsBinding = __loadBundledNativeForTest();
-  } catch (error) {
-    if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-  }
-}
+const windowsBinding = process.platform === "win32" ? loadTestNative("required-env") : undefined;
 afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);

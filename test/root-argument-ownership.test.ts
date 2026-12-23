@@ -43,33 +43,38 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
     await fs.mkdir(destinationDirectory);
     const sourcePath = path.join(sourceDirectory, "input");
     await fs.writeFile(sourcePath, "source bytes");
-    await fs.writeFile(path.join(sourceDirectory, "alternate"), "other source");
-    await fs.writeFile(path.join(destinationDirectory, "decoy"), "untouched");
+    const alternate = path.join(sourceDirectory, "alternate");
+    const decoy = path.join(destinationDirectory, "decoy");
+    const target = path.join(destinationDirectory, "target");
+    await fs.writeFile(alternate, "other source");
+    await fs.writeFile(decoy, "untouched");
     return {
-      sourceDirectory, sourcePath, destinationDirectory,
+      sourceDirectory, sourcePath, destinationDirectory, alternate, decoy, target,
       scoped: await root(destinationDirectory, { durable: false }),
       read: (name: string) => fs.readFile(path.join(destinationDirectory, name), "utf8"),
       names: async () => (await fs.readdir(destinationDirectory)).sort(),
     };
   }
 
-  it.each(["write", "create", "append"] as const)("%s owns its positional path and bytes", async operation => {
-    const f = await fixture();
-    if (operation !== "create") await fs.writeFile(path.join(f.destinationDirectory, "target"), "before:");
-    const options = { relativePath: "decoy", data: "injected", durable: false };
-    await f.scoped[operation]("target", "argument", options);
-    expect(await f.read("target")).toBe(operation === "append" ? "before:argument" : "argument");
+  async function expectPublished(f: Awaited<ReturnType<typeof fixture>>, content: string) {
+    expect(await f.read("target")).toBe(content);
     expect(await f.read("decoy")).toBe("untouched");
     expect(await f.names()).toEqual(["decoy", "target"]);
+  }
+
+  it.each(["write", "create", "append"] as const)("%s owns its positional path and bytes", async operation => {
+    const f = await fixture();
+    if (operation !== "create") await fs.writeFile(f.target, "before:");
+    const options = { relativePath: "decoy", data: "injected", durable: false };
+    await f.scoped[operation]("target", "argument", options);
+    await expectPublished(f, operation === "append" ? "before:argument" : "argument");
   });
 
   it.each(["writeJson", "createJson"] as const)("%s keeps its serialized positional value", async operation => {
     const f = await fixture();
     const options = { relativePath: "decoy", data: "injected", space: 0, trailingNewline: false, durable: false };
     await f.scoped[operation]("target", { selected: true }, options);
-    expect(await f.read("target")).toBe('{"selected":true}');
-    expect(await f.read("decoy")).toBe("untouched");
-    expect(await f.names()).toEqual(["decoy", "target"]);
+    await expectPublished(f, '{"selected":true}');
   });
 
   it("streamed create consumes and closes the positional producer", async () => {
@@ -81,25 +86,23 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
     const options = { relativePath: "decoy", data: Buffer.from("injected"), maxBytes: 8, durable: false };
     await f.scoped.create("target", input(), options);
     expect(closed).toBe(true);
-    expect(await f.read("target")).toBe("selected");
-    expect(await f.read("decoy")).toBe("untouched");
-    expect(await f.names()).toEqual(["decoy", "target"]);
+    await expectPublished(f, "selected");
   });
 
   it.each(["open", "read", "readBytes", "readText", "readJson", "readAbsolute", "reader"] as const)(
     "%s reads the selected path with a wider options object", async operation => {
       const f = await fixture();
       const contents = '{"selected":true}';
-      await fs.writeFile(path.join(f.destinationDirectory, "target"), contents);
+      await fs.writeFile(f.target, contents);
       const options = { relativePath: "decoy", hardlinks: "reject" as const };
       let actual: unknown;
       if (operation === "open") {
         await using opened = await f.scoped.open("target", options);
         actual = await opened.handle.readFile("utf8");
       } else if (operation === "reader") {
-        actual = (await f.scoped.reader(options)(path.join(f.destinationDirectory, "target"))).toString();
+        actual = (await f.scoped.reader(options)(f.target)).toString();
       } else if (operation === "readAbsolute") {
-        actual = (await f.scoped.readAbsolute(path.join(f.destinationDirectory, "target"), options)).buffer.toString();
+        actual = (await f.scoped.readAbsolute(f.target, options)).buffer.toString();
       } else if (operation === "read") {
         actual = (await f.scoped.read("target", options)).buffer.toString();
       } else if (operation === "readBytes") {
@@ -112,14 +115,14 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
 
   it.each(["replace", "append", "update"] as const)("openWritable keeps the public %s mode and ignores helper overrides", async writeMode => {
     const f = await fixture();
-    await fs.writeFile(path.join(f.destinationDirectory, "target"), "before");
+    await fs.writeFile(f.target, "before");
     const options = {
-      relativePath: "decoy", expectedWritePath: path.join(f.destinationDirectory, "decoy"),
+      relativePath: "decoy", expectedWritePath: f.decoy,
       append: writeMode !== "append", truncateExisting: writeMode !== "replace", writeMode,
     };
     {
       await using opened = await f.scoped.openWritable("target", options);
-      expect(opened.realPath).toBe(path.join(f.destinationDirectory, "target"));
+      expect(opened.realPath).toBe(f.target);
       await opened.handle.writeFile("new");
     }
     expect(await f.read("target")).toBe(writeMode === "replace" ? "new" : writeMode === "append" ? "beforenew" : "newore");
@@ -128,7 +131,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
 
   it("openWritable ignores a foreign expectedWritePath without redirecting or rejecting its target", async () => {
     const f = await fixture();
-    const options = { expectedWritePath: path.join(f.destinationDirectory, "decoy"), writeMode: "replace" as const };
+    const options = { expectedWritePath: f.decoy, writeMode: "replace" as const };
     {
       await using opened = await f.scoped.openWritable("target", options);
       await opened.handle.writeFile("selected");
@@ -139,7 +142,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
 
   it("remove deletes only its positional path", async () => {
     const f = await fixture();
-    await fs.writeFile(path.join(f.destinationDirectory, "target"), "selected");
+    await fs.writeFile(f.target, "selected");
     const options = { relativePath: "decoy", force: false };
     await f.scoped.remove("target", options);
     expect(await f.names()).toEqual(["decoy"]);
@@ -153,7 +156,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
       relativePath: "decoy", allowRoot: true, remove: true, removalReceipts: { observeRoot }, private: false,
     };
     await f.scoped.mkdir("target", options);
-    expect((await fs.stat(path.join(f.destinationDirectory, "target"))).isDirectory()).toBe(true);
+    expect((await fs.stat(f.target)).isDirectory()).toBe(true);
     expect(observeRoot).not.toHaveBeenCalled();
     expect(await f.read("decoy")).toBe("untouched");
   });
@@ -180,7 +183,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
 
   it("copyIn keeps its positional destination and absolute source", async () => {
     const f = await fixture();
-    const options = { relativePath: "decoy", source: path.join(f.sourceDirectory, "alternate"), durable: false };
+    const options = { relativePath: "decoy", source: f.alternate, durable: false };
     await f.scoped.copyIn("target", f.sourcePath, options);
     expect(await f.read("target")).toBe("source bytes");
     expect(await f.read("decoy")).toBe("untouched");
@@ -193,7 +196,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
     const open = vi.fn((...args: Parameters<Root["open"]>) => source.open(...args));
     const stat = vi.fn((...args: Parameters<Root["stat"]>) => source.stat(...args));
     const options = {
-      relativePath: "decoy", source: path.join(f.sourceDirectory, "alternate"),
+      relativePath: "decoy", source: f.alternate,
       sourceHardlinks: "allow" as const, durable: false,
     };
     await f.scoped.copyIn("target", { root: { open, stat }, relativePath: "input" }, options);
@@ -207,7 +210,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
     const f = await fixture();
     await fs.link(f.sourcePath, path.join(f.sourceDirectory, "alias"));
     const source = await root(f.sourceDirectory, { hardlinks: "reject" });
-    const options = { relativePath: "decoy", source: path.join(f.sourceDirectory, "alternate"), sourceHardlinks, durable: false };
+    const options = { relativePath: "decoy", source: f.alternate, sourceHardlinks, durable: false };
     const pending = f.scoped.copyIn("target", { root: source, relativePath: "input" }, options);
     if (sourceHardlinks === "allow") {
       await pending;
@@ -250,7 +253,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
 
   it.each(operations)("%s preserves a throwing enumerable getter before filesystem mutation", async operation => {
     const f = await fixture();
-    await fs.writeFile(path.join(f.destinationDirectory, "target"), "selected");
+    await fs.writeFile(f.target, "selected");
     const failure = new Error("enumerable option rejected");
     const reads: string[] = [];
     const options = {
@@ -260,9 +263,7 @@ describe.each(modes)("Root argument ownership (native %s)", mode => {
     };
     await expect(invoke(f.scoped, operation, "target", options, f.sourcePath)).rejects.toBe(failure);
     expect(reads).toEqual(["relativePath", "data"]);
-    expect(await f.read("target")).toBe("selected");
-    expect(await f.read("decoy")).toBe("untouched");
-    expect(await f.names()).toEqual(["decoy", "target"]);
+    await expectPublished(f, "selected");
   });
 
   it.each(["write", "create", "append", "remove", "mkdir", "openWritable", "copyIn"] as const)(

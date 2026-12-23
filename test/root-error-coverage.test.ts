@@ -1,16 +1,20 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import vm from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectFsSafeError } from "./helpers/security.js";
-import { itPosix, useTempDirs } from "./helpers/vitest.js";
-import { openLocalFileSafely, root as openRoot } from "../src/root.js";
+import { itPosix, useTempDirs, useRealTempDirs } from "./helpers/vitest.js";
+import { FsSafeError } from "../src/errors.js";
+import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { openLocalFileSafely, root as openRoot, type Root } from "../src/root.js";
 import { resolvePathInRoot, resolveRootContext } from "../src/root-context.js";
 import { resolveStrictExistingPathsWithinRoot } from "../src/root-paths.js";
 import * as realpathOwner from "../src/realpath.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 
-const { tempRoot } = useTempDirs();
+const { tempRoot: rawTempRoot } = useTempDirs();
+const { tempRoot } = useRealTempDirs();
 
 afterEach(() => {
   __setFsSafeTestHooksForTest(undefined);
@@ -19,7 +23,7 @@ afterEach(() => {
 
 describe("Root open error paths", () => {
   it.each(["ENOENT", "ENOTDIR"])("preserves the original %s in a local open failure", async code => {
-    const filePath = path.join(await tempRoot("fs-safe-local-open-"), "value");
+    const filePath = path.join(await rawTempRoot("fs-safe-local-open-"), "value");
     const missing = Object.assign(new Error("open failed"), { code });
     vi.spyOn(fs, "open").mockRejectedValueOnce(missing);
     const failure = await openLocalFileSafely({ filePath }).catch((error: Error) => error);
@@ -28,7 +32,7 @@ describe("Root open error paths", () => {
   });
 
   it("preserves the local lookup failure after opening and closes the handle", async () => {
-    const filePath = path.join(await tempRoot("fs-safe-local-lookup-"), "value");
+    const filePath = path.join(await rawTempRoot("fs-safe-local-lookup-"), "value");
     await fs.writeFile(filePath, "value");
     const missing = Object.assign(new Error("lookup failed"), { code: "ENOENT" });
     let opened: fs.FileHandle | undefined;
@@ -45,7 +49,7 @@ describe("Root open error paths", () => {
   });
 
   itPosix("rejects direct local symlinks before open", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-local-symlink-"));
+    const rootDir = await tempRoot("fs-safe-local-symlink-");
     const target = path.join(rootDir, "target.txt");
     const link = path.join(rootDir, "link.txt");
     await fs.writeFile(target, "target");
@@ -55,7 +59,7 @@ describe("Root open error paths", () => {
   });
 
   itPosix("maps a final symlink introduced immediately before open", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-open-symlink-race-"));
+    const rootDir = await tempRoot("fs-safe-open-symlink-race-");
     const filePath = path.join(rootDir, "value.txt");
     const displacedPath = path.join(rootDir, "value-original.txt");
     await fs.writeFile(filePath, "trusted");
@@ -73,7 +77,7 @@ describe("Root open error paths", () => {
   });
 
   itPosix("detects followed and rejected symlink swaps after open", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-open-post-swap-"));
+    const rootDir = await tempRoot("fs-safe-open-post-swap-");
     const first = path.join(rootDir, "first.txt");
     const second = path.join(rootDir, "second.txt");
     const link = path.join(rootDir, "link.txt");
@@ -108,7 +112,7 @@ describe("Root open error paths", () => {
   });
 
   it("normalizes a file removed after open and closes on hook failure", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-open-vanished-"));
+    const rootDir = await tempRoot("fs-safe-open-vanished-");
     const vanished = path.join(rootDir, "vanished.txt");
     await fs.writeFile(vanished, "value");
     const scoped = await openRoot(rootDir);
@@ -125,21 +129,19 @@ describe("Root open error paths", () => {
     await fs.writeFile(failed, "value");
     const sentinel = new Error("after-open failure");
     __setFsSafeTestHooksForTest({
-      afterOpen() {
-        throw sentinel;
-      },
+      afterOpen() { throw sentinel; },
     });
     await expect(openLocalFileSafely({ filePath: failed })).rejects.toBe(sentinel);
   });
 
   it("does not let descriptor-close failures replace successful reads or disposal", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-close-failure-"));
+    const rootDir = await tempRoot("fs-safe-close-failure-");
     const first = path.join(rootDir, "first.txt");
     const second = path.join(rootDir, "second.txt");
     const third = path.join(rootDir, "third.txt");
-    await fs.writeFile(first, "first");
-    await fs.writeFile(second, "second");
-    await fs.writeFile(third, "third");
+    for (const [file, content] of [[first, "first"], [second, "second"], [third, "third"]] as const) {
+      await fs.writeFile(file, content);
+    }
     const cleanups: Array<() => Promise<void>> = [];
     const failClose = (handle: Awaited<ReturnType<typeof fs.open>>) => {
       cleanups.push(handle.close.bind(handle));
@@ -174,12 +176,12 @@ describe("Root open error paths", () => {
 
 describe("Root writable error paths", () => {
   itPosix("rejects a hardlink or symlink introduced only after the writable open", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-writable-open-race-"));
+    const rootDir = await tempRoot("fs-safe-writable-open-race-");
     const hardlinkTarget = path.join(rootDir, "hardlink-target.txt");
     const hardlinkAlias = path.join(rootDir, "hardlink-alias.txt");
     const symlinkTarget = path.join(rootDir, "symlink-target.txt");
     const symlinkOriginal = path.join(rootDir, "symlink-original.txt");
-    const outside = await fs.realpath(await tempRoot("fs-safe-writable-open-outside-"));
+    const outside = await tempRoot("fs-safe-writable-open-outside-");
     const outsideFile = path.join(outside, "outside.txt");
     await fs.writeFile(hardlinkTarget, "hardlink");
     await fs.writeFile(symlinkTarget, "inside");
@@ -204,7 +206,7 @@ describe("Root writable error paths", () => {
   });
 
   it("maps a no-follow writable open failure and preserves unknown open errors", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-writable-open-errors-"));
+    const rootDir = await tempRoot("fs-safe-writable-open-errors-");
     const symlinkRace = path.join(rootDir, "symlink-race.txt");
     const denied = path.join(rootDir, "denied.txt");
     await fs.writeFile(symlinkRace, "value");
@@ -228,7 +230,7 @@ describe("Root writable error paths", () => {
 
 describe("root context error paths", () => {
   it("resolves through the retained context and preserves an unexpected root lookup errno", async () => {
-    const rootDir = await fs.realpath(await tempRoot("fs-safe-root-context-"));
+    const rootDir = await tempRoot("fs-safe-root-context-");
     await expect(resolvePathInRoot(await resolveRootContext(rootDir), "value.txt"))
       .resolves.toMatchObject({ resolved: path.join(rootDir, "value.txt") });
 
@@ -236,5 +238,92 @@ describe("root context error paths", () => {
     if (process.platform === "win32") vi.spyOn(realpathOwner.realpathSync, "native").mockImplementationOnce(() => { throw denied; });
     else vi.spyOn(realpathOwner, "realpathNative").mockRejectedValueOnce(denied);
     await expect(resolveRootContext(rootDir)).rejects.toBe(denied);
+  });
+});
+
+class CustomFailure extends Error { readonly code = "EACCES"; }
+const cases = [
+  { name: "Error", value: Object.assign(new Error("not public diagnostic text"), { code: "EIO" }), writeCode: "invalid-path" },
+  { name: "Error subclass", value: new CustomFailure("not public diagnostic text"), writeCode: "invalid-path" },
+  { name: "cross-realm Error", value: vm.runInNewContext('Object.assign(new Error("foreign"), { code: "EIO" })') as unknown, writeCode: "invalid-path" },
+  { name: "errno record", value: { code: "EIO" }, writeCode: "invalid-path" },
+  { name: "undefined", value: undefined, writeCode: "invalid-path" },
+  { name: "null", value: null, writeCode: "invalid-path" },
+  { name: "false", value: false, writeCode: "invalid-path" },
+  { name: "zero", value: 0, writeCode: "invalid-path" },
+  { name: "bigint", value: 0n, writeCode: "invalid-path" },
+  { name: "symbol", value: Symbol("failure"), writeCode: "invalid-path" },
+  { name: "collision string", value: "EEXIST", writeCode: "already-exists" },
+] as const;
+
+const routes = [
+  {
+    name: "stream create without details",
+    ownDetailsOption: false,
+    run: (scoped: Root) => scoped.create("nested/value", (async function* () { yield Buffer.from("value"); })()),
+  },
+  { name: "mkdir with explicit undefined details", ownDetailsOption: true, run: (scoped: Root) => scoped.mkdir("created") },
+];
+
+async function fixture(value: unknown) {
+  configureFsSafeNative({ mode: "off" });
+  const directory = await tempRoot("fs-safe-error-cause-");
+  await fs.mkdir(path.join(directory, "nested"));
+  const scoped = await openRoot(directory);
+  __setFsSafeTestHooksForTest({ beforeRootFallbackMutation: () => { throw value; } });
+  return { directory, scoped };
+}
+
+async function captureWithInheritedDetails(run: () => Promise<unknown>, cause: unknown) {
+  const original = Object.getOwnPropertyDescriptor(Object.prototype, "details");
+  const inherited = Object.freeze({ marker: "inherited error details" });
+  let optionReads = 0;
+  Object.defineProperty(Object.prototype, "details", {
+    configurable: true,
+    get(this: object) {
+      if (Object.getPrototypeOf(this) === Object.prototype &&
+          Object.getOwnPropertyDescriptor(this, "cause")?.value === cause && Object.hasOwn(this, "cause")) {
+        optionReads++;
+      }
+      return inherited;
+    },
+  });
+  try {
+    try { await run(); } catch (error) { return { error, inherited, optionReads }; }
+    throw new Error("Expected public operation to fail");
+  } finally {
+    if (original) Object.defineProperty(Object.prototype, "details", original);
+    else Reflect.deleteProperty(Object.prototype, "details");
+  }
+}
+
+describe.each(routes)("public error cause ownership: $name", ({ run, ownDetailsOption }) => {
+  afterEach(() => __resetFsSafeNativeConfigForTest());
+
+  it.each(cases)("retains the cause/details shape for $name", async ({ value, writeCode }) => {
+    const { directory, scoped } = await fixture(value);
+    const cause = value instanceof Error ? value : undefined;
+    const { error, inherited, optionReads } = await captureWithInheritedDetails(() => run(scoped), cause);
+    expect(error).toBeInstanceOf(FsSafeError);
+    expect(error).toMatchObject({ code: ownDetailsOption ? "path-alias" : writeCode, category: "policy" });
+    const failure = error as FsSafeError;
+    expect(Object.getOwnPropertyDescriptor(failure, "cause")).toEqual({
+      value: cause, writable: true, enumerable: false, configurable: true,
+    });
+    expect(Object.hasOwn(failure, "details")).toBe(true);
+    expect(failure.details).toBe(ownDetailsOption ? undefined : inherited);
+    expect(optionReads).toBe(ownDetailsOption ? 0 : 1);
+    expect((await fs.readdir(directory)).sort()).toEqual(["nested"]);
+    expect(await fs.readdir(path.join(directory, "nested"))).toEqual([]);
+  });
+
+  it("preserves an already classified error, primitive cause and exact details", async () => {
+    const details = Object.freeze({ phase: "owned", cleanup: "preserved" });
+    const primary = new FsSafeError("symlink", "classified failure", { cause: false, details });
+    const { scoped } = await fixture(primary);
+    const { error } = await captureWithInheritedDetails(() => run(scoped), primary);
+    expect(error).toBe(primary);
+    expect(primary.cause).toBe(false);
+    expect(primary.details).toBe(details);
   });
 });
