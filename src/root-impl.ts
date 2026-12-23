@@ -285,6 +285,11 @@ export interface Root {
   walk<Policy extends RootWalkSymlinkPolicy>(relativePath: string, options: RootWalkOptions<Policy>): AsyncIterableIterator<RootWalkEntry<Policy>>;
 }
 
+function accessMkdirOptions(options: RootMkdirOptions, accessFrom: NonNullable<RootMkdirOptions["accessFrom"]>) {
+  const { private: privateCreation, assertBeforeMutation, mutationSymlinks, denyMutations } = options;
+  return { accessFrom, private: privateCreation, assertBeforeMutation, mutationSymlinks, denyMutations };
+}
+
 export class RootHandle implements Root {
   readonly rootDir: string;
   readonly rootReal: string;
@@ -416,10 +421,10 @@ export class RootHandle implements Root {
 
   async mkdir(relativePath: string, options: RootMkdirOptions = {}): Promise<void> {
     assertValidRootDestinationPath(relativePath);
-    if (options.accessFrom !== undefined) {
-      return await mkdirWithAccessFrom(this.context, this, relativePath, {
-        ...this.mutationOptions(options), accessFrom: options.accessFrom,
-      }).catch(rethrowMutationAuthorityError);
+    const accessFrom = options.accessFrom;
+    if (accessFrom !== undefined) {
+      const mutation = this.mutationOptions(accessMkdirOptions(options, accessFrom));
+      return await mkdirWithAccessFrom(this.context, this, relativePath, mutation).catch(rethrowMutationAuthorityError);
     }
     await mkdirPathInRoot(this.context, {
       ...this.mutationOptions(options),
@@ -429,10 +434,10 @@ export class RootHandle implements Root {
   }
 
   async ensureRoot(options: RootMkdirOptions = {}): Promise<void> {
-    if (options.accessFrom !== undefined) {
-      return await mkdirWithAccessFrom(this.context, this, ".", {
-        ...this.mutationOptions(options), accessFrom: options.accessFrom,
-      }, true).catch(rethrowMutationAuthorityError);
+    const accessFrom = options.accessFrom;
+    if (accessFrom !== undefined) {
+      const mutation = this.mutationOptions(accessMkdirOptions(options, accessFrom));
+      return await mkdirWithAccessFrom(this.context, this, ".", mutation, true).catch(rethrowMutationAuthorityError);
     }
     await mkdirPathInRoot(this.context, {
       ...this.mutationOptions(options),
