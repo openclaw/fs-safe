@@ -1,7 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, vi } from "vitest";
+import { afterEach, describe, expect, vi } from "vitest";
 import {
   ensureDurableDirectory,
   syncDirectory,
@@ -21,12 +21,10 @@ import {
 } from "../src/sibling-temp.js";
 import { buildRandomTempFilePath, tempFile } from "../src/temp-target.js";
 import { itPosix, itWin32, useRealTempDirs } from "./helpers/vitest.js";
+import { aliasError } from "./helpers/windows-alias.js";
 
 const { tempRoot } = useRealTempDirs();
-const aliasError = {
-  code: "invalid-path",
-  details: { reason: "windows-path-alias" },
-};
+afterEach(() => vi.restoreAllMocks());
 
 describe("Windows filesystem namespace admission for output and temp helpers", () => {
   itWin32.each([undefined, "private-directory"] as const)(
@@ -39,20 +37,14 @@ describe("Windows filesystem namespace admission for output and temp helpers", (
         await fs.writeFile(candidate, "unexpected");
       });
 
-      await expect(writeExternalFileWithinRoot({
-        rootDir: `${root}::$INDEX_ALLOCATION`,
-        path: "payload.bin",
-        staging: "sibling",
-        producerIsolation,
-        write: writer,
-      })).rejects.toMatchObject(aliasError);
-      await expect(writeExternalFileWithinRoot({
-        rootDir: root,
-        path: path.join("bucket::$INDEX_ALLOCATION", "payload.bin"),
-        staging: "sibling",
-        producerIsolation,
-        write: writer,
-      })).rejects.toMatchObject(aliasError);
+      for (const [rootDir, output] of [
+        [`${root}::$INDEX_ALLOCATION`, "payload.bin"],
+        [root, path.join("bucket::$INDEX_ALLOCATION", "payload.bin")],
+      ] as const) {
+        await expect(writeExternalFileWithinRoot({
+          rootDir, path: output, staging: "sibling", producerIsolation, write: writer,
+        })).rejects.toMatchObject(aliasError);
+      }
 
       expect(writer).not.toHaveBeenCalled();
       await expect(fs.readdir(bucket)).resolves.toEqual([]);
@@ -202,32 +194,17 @@ describe("Windows filesystem namespace admission for output and temp helpers", (
     const chmodSync = vi.fn();
     const accessSync = vi.fn();
 
-    expect(() => resolveSecureTempRoot({
-      accessSync,
-      chmodSync,
-      fallbackPrefix: "stage",
-      getuid: () => 501,
-      lstatSync,
-      mkdirSync,
-      platform: "win32",
-      preferredDir: "C:\\Temp:secret",
-      tmpdir: () => "C:\\Temp",
-    })).toThrow(expect.objectContaining(aliasError));
-    expect(lstatSync).not.toHaveBeenCalled();
-    expect(mkdirSync).not.toHaveBeenCalled();
-
-    expect(() => resolveSecureTempRoot({
-      accessSync,
-      chmodSync,
-      fallbackPrefix: "stage",
-      getuid: () => 501,
-      lstatSync,
-      mkdirSync,
-      platform: "win32",
-      tmpdir: () => "C:\\Temp:secret",
-    })).toThrow(expect.objectContaining(aliasError));
-    expect(lstatSync).not.toHaveBeenCalled();
-    expect(mkdirSync).not.toHaveBeenCalled();
+    for (const location of [
+      { preferredDir: "C:\\Temp:secret", tmpdir: () => "C:\\Temp" },
+      { tmpdir: () => "C:\\Temp:secret" },
+    ]) {
+      expect(() => resolveSecureTempRoot({
+        accessSync, chmodSync, fallbackPrefix: "stage", getuid: () => 501,
+        lstatSync, mkdirSync, platform: "win32", ...location,
+      })).toThrow(expect.objectContaining(aliasError));
+      expect(lstatSync).not.toHaveBeenCalled();
+      expect(mkdirSync).not.toHaveBeenCalled();
+    }
   });
 
   itWin32("rejects publication source and target streams before mutation", async () => {
@@ -237,16 +214,10 @@ describe("Windows filesystem namespace admission for output and temp helpers", (
     await fs.writeFile(source, "base");
     await fs.writeFile(`${source}:payload`, "hidden");
 
-    await expect(publishFileExclusive({
-      sourcePath: `${source}:payload`,
-      targetPath: target,
-      strategy: "link-or-copy",
-    })).rejects.toMatchObject(aliasError);
-    await expect(publishFileExclusive({
-      sourcePath: source,
-      targetPath: `${target}:payload`,
-      strategy: "link-or-copy",
-    })).rejects.toMatchObject(aliasError);
+    for (const [sourcePath, targetPath] of [[`${source}:payload`, target], [source, `${target}:payload`]] as const) {
+      await expect(publishFileExclusive({ sourcePath, targetPath, strategy: "link-or-copy" }))
+        .rejects.toMatchObject(aliasError);
+    }
 
     await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(fs.stat(`${target}:payload`)).rejects.toMatchObject({ code: "ENOENT" });

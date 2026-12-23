@@ -2,7 +2,7 @@ import type { Stats } from "node:fs";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pathExists, pathExistsSync } from "../src/fs.js";
 import { mkdirPathComponentsWithGuards } from "../src/guarded-mkdir.js";
 import {
@@ -15,22 +15,11 @@ import {
   assertNoSymlinkParents,
   assertNoSymlinkParentsSync,
 } from "../src/symlink-parents.js";
+import { useWindowsPlatform } from "./helpers/windows-alias.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
-const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-
-function simulateWindows(): void {
-  Object.defineProperty(process, "platform", {
-    ...platformDescriptor,
-    value: "win32",
-  });
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  Object.defineProperty(process, "platform", platformDescriptor);
-});
+const simulateWindows = useWindowsPlatform();
 
 describe("Windows namespace-alias guard boundaries", () => {
   it("rejects direct symlink-parent aliases before I/O or allowOutsideRoot return", async () => {
@@ -190,28 +179,16 @@ describe("Windows namespace-alias guard boundaries", () => {
     simulateWindows();
     const beforeComponent = vi.fn();
 
-    vi.spyOn(fsSync.realpathSync, "native").mockReturnValue(`${rootDir}:payload`);
-    await expect(mkdirPathComponentsWithGuards({
-      rootReal: rootDir,
-      targetPath: child,
-      beforeComponent,
-    })).rejects.toMatchObject({ code: "invalid-path" });
-    expect(beforeComponent).not.toHaveBeenCalled();
-    await expect(fs.stat(child)).rejects.toMatchObject({ code: "ENOENT" });
-
-    vi.restoreAllMocks();
-    let realpathCalls = 0;
-    vi.spyOn(fsSync.realpathSync, "native").mockImplementation(() => {
-      realpathCalls += 1;
-      return realpathCalls === 1 ? rootDir : `${rootDir}:payload`;
-    });
-    await expect(mkdirPathComponentsWithGuards({
-      rootReal: rootDir,
-      targetPath: child,
-      beforeComponent,
-    })).rejects.toMatchObject({ code: "invalid-path" });
-    expect(beforeComponent).not.toHaveBeenCalled();
-    await expect(fs.stat(child)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const aliasAt of ["root", "parent"]) {
+      let realpathCalls = 0;
+      const canonicalize = vi.spyOn(fsSync.realpathSync, "native").mockImplementation(() =>
+        aliasAt === "parent" && ++realpathCalls === 1 ? rootDir : `${rootDir}:payload`);
+      await expect(mkdirPathComponentsWithGuards({ rootReal: rootDir, targetPath: child, beforeComponent }))
+        .rejects.toMatchObject({ code: "invalid-path" });
+      expect(beforeComponent).not.toHaveBeenCalled();
+      await expect(fs.stat(child)).rejects.toMatchObject({ code: "ENOENT" });
+      canonicalize.mockRestore();
+    }
   });
 
   it("rejects a canonical component alias before descending further", async () => {
