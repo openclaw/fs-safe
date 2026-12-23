@@ -1,7 +1,7 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertCanonicalPathWithinBase,
   resolveSafeInstallDir,
@@ -33,6 +33,10 @@ try {
   if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
 }
 
+function changingPath(first: string, later: string) {
+  return vi.fn(() => later).mockReturnValueOnce(first);
+}
+
 describe("owned caller pathname snapshots", () => {
   it.each([
     { kind: "async", read: readRegularFile, append: appendRegularFile },
@@ -46,25 +50,17 @@ describe("owned caller pathname snapshots", () => {
     await fs.writeFile(appendPath, "append-first");
     await fs.writeFile(decoyPath, "decoy");
 
-    let readPathCalls = 0;
-    const result = await read({
-      get filePath() {
-        readPathCalls += 1;
-        return readPathCalls === 1 ? readPath : decoyPath;
-      },
-    });
+    const getReadPath = changingPath(readPath, decoyPath);
+    const result = await read({ get filePath() { return getReadPath(); } });
     expect(result.buffer.toString()).toBe("read-first");
-    expect(readPathCalls).toBe(1);
+    expect(getReadPath).toHaveBeenCalledTimes(1);
 
-    let appendPathCalls = 0;
+    const getAppendPath = changingPath(appendPath, decoyPath);
     await append({
-      get filePath() {
-        appendPathCalls += 1;
-        return appendPathCalls === 1 ? appendPath : decoyPath;
-      },
+      get filePath() { return getAppendPath(); },
       content: ":updated",
     });
-    expect(appendPathCalls).toBe(1);
+    expect(getAppendPath).toHaveBeenCalledTimes(1);
     await expect(fs.readFile(appendPath, "utf8")).resolves.toBe("append-first:updated");
     await expect(fs.readFile(decoyPath, "utf8")).resolves.toBe("decoy");
   });
@@ -76,14 +72,9 @@ describe("owned caller pathname snapshots", () => {
     await fs.writeFile(pinnedPath, "pinned-first");
     await fs.writeFile(decoyPath, "decoy");
 
-    let pinnedPathCalls = 0;
-    const pinned = openPinnedFileSync({
-      get filePath() {
-        pinnedPathCalls += 1;
-        return pinnedPathCalls === 1 ? pinnedPath : decoyPath;
-      },
-    });
-    expect(pinnedPathCalls).toBe(1);
+    const getPinnedPath = changingPath(pinnedPath, decoyPath);
+    const pinned = openPinnedFileSync({ get filePath() { return getPinnedPath(); } });
+    expect(getPinnedPath).toHaveBeenCalledTimes(1);
     expect(pinned.ok).toBe(true);
     if (!pinned.ok) throw new Error("expected a pinned file");
     try {
@@ -102,7 +93,7 @@ describe("owned caller pathname snapshots", () => {
     await fs.writeFile(filePath, "secure-first");
     await fs.writeFile(decoyPath, "decoy");
 
-    let filePathCalls = 0;
+    const getFilePath = changingPath(filePath, decoyPath);
     let trustCalls = 0;
     let trustedDirsCalls = 0;
     const firstTrust = {
@@ -112,10 +103,7 @@ describe("owned caller pathname snapshots", () => {
       },
     };
     const result = await readSecureFile({
-      get filePath() {
-        filePathCalls += 1;
-        return filePathCalls === 1 ? filePath : decoyPath;
-      },
+      get filePath() { return getFilePath(); },
       get trust() {
         trustCalls += 1;
         return trustCalls === 1 ? firstTrust : { trustedDirs: [outside] };
@@ -124,7 +112,7 @@ describe("owned caller pathname snapshots", () => {
     });
 
     expect(result.buffer.toString()).toBe("secure-first");
-    expect(filePathCalls).toBe(1);
+    expect(getFilePath).toHaveBeenCalledTimes(1);
     expect(trustCalls).toBe(1);
     expect(trustedDirsCalls).toBe(1);
     await expect(fs.readFile(decoyPath, "utf8")).resolves.toBe("decoy");
@@ -138,23 +126,17 @@ describe("owned caller pathname snapshots", () => {
     const outside = await tempRoot("fs-safe-path-snapshot-secret-outside-");
     const filePath = path.join(root, "nested", "secret.txt");
     const decoyPath = path.join(outside, "decoy.txt");
-    let rootCalls = 0;
-    let filePathCalls = 0;
+    const getRoot = changingPath(root, outside);
+    const getFilePath = changingPath(filePath, decoyPath);
 
     await write({
-      get rootDir() {
-        rootCalls += 1;
-        return rootCalls === 1 ? root : outside;
-      },
-      get filePath() {
-        filePathCalls += 1;
-        return filePathCalls === 1 ? filePath : decoyPath;
-      },
+      get rootDir() { return getRoot(); },
+      get filePath() { return getFilePath(); },
       content: "secret-first",
     });
 
-    expect(rootCalls).toBe(1);
-    expect(filePathCalls).toBe(1);
+    expect(getRoot).toHaveBeenCalledTimes(1);
+    expect(getFilePath).toHaveBeenCalledTimes(1);
     await expect(fs.readFile(filePath, "utf8")).resolves.toBe("secret-first");
     await expect(fs.stat(decoyPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
@@ -210,18 +192,12 @@ describe("owned caller pathname snapshots", () => {
     await fs.writeFile(path.join(staged, "value.txt"), "staged-first");
     await fs.writeFile(path.join(decoyStaged, "value.txt"), "decoy-staged");
     await fs.writeFile(path.join(decoyTarget, "value.txt"), "decoy-target");
-    let stagedCalls = 0;
-    let targetCalls = 0;
+    const getStaged = changingPath(staged, decoyStaged);
+    const getTarget = changingPath(target, decoyTarget);
 
     const replacement = replaceDirectoryAtomic({
-      get stagedDir() {
-        stagedCalls += 1;
-        return stagedCalls === 1 ? staged : decoyStaged;
-      },
-      get targetDir() {
-        targetCalls += 1;
-        return targetCalls === 1 ? target : decoyTarget;
-      },
+      get stagedDir() { return getStaged(); },
+      get targetDir() { return getTarget(); },
     });
 
     if (directoryReplacementNative) {
@@ -229,8 +205,8 @@ describe("owned caller pathname snapshots", () => {
     } else {
       await expect(replacement).rejects.toMatchObject({ code: "helper-unavailable" });
     }
-    expect(stagedCalls).toBe(1);
-    expect(targetCalls).toBe(1);
+    expect(getStaged).toHaveBeenCalledTimes(1);
+    expect(getTarget).toHaveBeenCalledTimes(1);
     if (directoryReplacementNative) {
       await expect(fs.readFile(path.join(target, "value.txt"), "utf8"))
         .resolves.toBe("staged-first");
@@ -255,18 +231,15 @@ describe("owned caller pathname snapshots", () => {
     const decoy = path.join(root, "decoy.txt");
     await fs.writeFile(target, "target-old");
     await fs.writeFile(decoy, "decoy");
-    let filePathCalls = 0;
+    const getFilePath = changingPath(target, decoy);
 
     await replace({
-      get filePath() {
-        filePathCalls += 1;
-        return filePathCalls === 1 ? target : decoy;
-      },
+      get filePath() { return getFilePath(); },
       content: "target-new",
       preserveExistingMode: true,
     });
 
-    expect(filePathCalls).toBe(1);
+    expect(getFilePath).toHaveBeenCalledTimes(1);
     await expect(fs.readFile(target, "utf8")).resolves.toBe("target-new");
     await expect(fs.readFile(decoy, "utf8")).resolves.toBe("decoy");
   });
@@ -276,32 +249,23 @@ describe("owned caller pathname snapshots", () => {
     const outside = await tempRoot("fs-safe-path-snapshot-install-outside-");
     const candidate = path.join(root, "candidate");
     await fs.mkdir(candidate);
-    let resolveBaseCalls = 0;
+    const getResolveBase = changingPath(root, outside);
     const resolved = resolveSafeInstallDir({
-      get baseDir() {
-        resolveBaseCalls += 1;
-        return resolveBaseCalls === 1 ? root : outside;
-      },
+      get baseDir() { return getResolveBase(); },
       id: "package",
       invalidNameMessage: "invalid package",
     });
-    expect(resolveBaseCalls).toBe(1);
+    expect(getResolveBase).toHaveBeenCalledTimes(1);
     expect(resolved).toEqual({ ok: true, path: path.join(root, "package") });
 
-    let baseCalls = 0;
-    let candidateCalls = 0;
+    const getBase = changingPath(root, outside);
+    const getCandidate = changingPath(candidate, outside);
     await expect(assertCanonicalPathWithinBase({
-      get baseDir() {
-        baseCalls += 1;
-        return baseCalls === 1 ? root : outside;
-      },
-      get candidatePath() {
-        candidateCalls += 1;
-        return candidateCalls === 1 ? candidate : outside;
-      },
+      get baseDir() { return getBase(); },
+      get candidatePath() { return getCandidate(); },
       boundaryLabel: "install directory",
     })).resolves.toBeUndefined();
-    expect(baseCalls).toBe(1);
-    expect(candidateCalls).toBe(1);
+    expect(getBase).toHaveBeenCalledTimes(1);
+    expect(getCandidate).toHaveBeenCalledTimes(1);
   });
 });

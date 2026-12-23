@@ -47,6 +47,14 @@ function inheritedChangingOptions<T extends object>(
   return { options: Object.assign(Object.create(prototype), own) as T, reads };
 }
 
+function queuePathAccessors(paths: DurableQueueEntryPathsLike) {
+  return inheritedChangingOptions<DurableQueueEntryPathsLike>({
+    jsonPath: [paths.jsonPath, `${paths.jsonPath}:hidden`],
+    deliveredPath: [paths.deliveredPath, `${paths.deliveredPath}:hidden`],
+    processingPath: [paths.processingPath, `${paths.processingPath}:hidden`],
+  });
+}
+
 describe.runIf(process.platform === "win32")("Windows pathname accessor snapshots", () => {
   it("preserves queue ID validation precedence over aliased directories", async () => {
     const invalidId = "../escape";
@@ -60,19 +68,15 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
     expect(() => resolveJsonDurableQueueEntryPaths("C:\\queue:hidden", invalidId))
       .toThrow(expectedMessage);
 
-    const lstat = vi.spyOn(fsSync, "lstatSync");
-    await expect(moveJsonDurableQueueEntryToFailed({
-      queueDir: "C:\\queue:hidden",
-      failedDir: "C:\\failed",
-      id: invalidId,
-    })).rejects.toThrow(expectedMessage);
-    await expect(moveJsonDurableQueueEntryToFailed({
-      queueDir: "C:\\queue",
-      failedDir: "C:\\failed:hidden",
-      id: invalidId,
-    })).rejects.toThrow(expectedMessage);
+    using lstat = vi.spyOn(fsSync, "lstatSync");
+    for (const [queueDir, failedDir] of [
+      ["C:\\queue:hidden", "C:\\failed"],
+      ["C:\\queue", "C:\\failed:hidden"],
+    ] as const) {
+      await expect(moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: invalidId }))
+        .rejects.toThrow(expectedMessage);
+    }
     expect(lstat).not.toHaveBeenCalled();
-    lstat.mockRestore();
   });
 
   it.each([
@@ -136,11 +140,7 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
   it("returns an immutable owned queue path record after one read per accessor", async () => {
     const root = await tempRoot("fs-safe-queue-path-getter-");
     const paths = resolveJsonDurableQueueEntryPaths(root, "job");
-    const { options, reads } = inheritedChangingOptions<DurableQueueEntryPathsLike>({
-      jsonPath: [paths.jsonPath, `${paths.jsonPath}:hidden`],
-      deliveredPath: [paths.deliveredPath, `${paths.deliveredPath}:hidden`],
-      processingPath: [paths.processingPath, `${paths.processingPath}:hidden`],
-    });
+    const { options, reads } = queuePathAccessors(paths);
 
     const owned = validateDurableQueueEntryPaths(options);
 
@@ -153,21 +153,13 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
     const root = await tempRoot("fs-safe-queue-load-getter-");
     const paths = resolveJsonDurableQueueEntryPaths(root, "job");
     await fs.writeFile(paths.jsonPath, JSON.stringify({ ok: true }));
-    const pathAccessors = inheritedChangingOptions<DurableQueueEntryPathsLike>({
-      jsonPath: [paths.jsonPath, `${paths.jsonPath}:hidden`],
-      deliveredPath: [paths.deliveredPath, `${paths.deliveredPath}:hidden`],
-      processingPath: [paths.processingPath, `${paths.processingPath}:hidden`],
-    });
+    const pathAccessors = queuePathAccessors(paths);
     const maliciousPaths = {
       jsonPath: `${paths.jsonPath}:hidden`,
       deliveredPath: `${paths.deliveredPath}:hidden`,
       processingPath: `${paths.processingPath}:hidden`,
     };
-    const paramsAccessors = inheritedChangingOptions<{
-      paths: DurableQueueEntryPathsLike;
-      tempPrefix: string;
-      read: (entry: { ok: boolean }, filePath: string) => Promise<{ entry: { ok: boolean } }>;
-    }>({
+    const paramsAccessors = inheritedChangingOptions<Parameters<typeof loadJsonDurableQueueEntry<{ ok: boolean }>>[0]>({
       paths: [pathAccessors.options, maliciousPaths],
     }, {
       tempPrefix: "queue",
@@ -187,16 +179,8 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
     const root = await tempRoot("fs-safe-queue-missing-getter-");
     const missingQueue = path.join(root, "missing");
     const paths = resolveJsonDurableQueueEntryPaths(missingQueue, "job");
-    const pathAccessors = inheritedChangingOptions<DurableQueueEntryPathsLike>({
-      jsonPath: [paths.jsonPath, `${paths.jsonPath}:hidden`],
-      deliveredPath: [paths.deliveredPath, `${paths.deliveredPath}:hidden`],
-      processingPath: [paths.processingPath, `${paths.processingPath}:hidden`],
-    });
-    const direct = inheritedChangingOptions<{
-      paths: DurableQueueEntryPathsLike;
-      tempPrefix: string;
-      maxBytes?: number;
-    }>({
+    const pathAccessors = queuePathAccessors(paths);
+    const direct = inheritedChangingOptions<Parameters<typeof loadJsonDurableQueueEntry>[0]>({
       paths: [pathAccessors.options, paths],
       tempPrefix: ["queue", "later"],
       maxBytes: [16, 32],
@@ -205,11 +189,7 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
     expect(direct.reads).toEqual({ paths: 1 });
     expect(pathAccessors.reads).toEqual({ deliveredPath: 1, jsonPath: 1, processingPath: 1 });
 
-    const batch = inheritedChangingOptions<{
-      queueDir: string;
-      tempPrefix: string;
-      maxBytes?: number;
-    }>({
+    const batch = inheritedChangingOptions<Parameters<typeof loadPendingJsonDurableQueueEntries>[0]>({
       queueDir: [missingQueue, `${missingQueue}::$INDEX_ALLOCATION`],
       tempPrefix: ["queue", "later"],
       maxBytes: [16, 32],
@@ -228,12 +208,7 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
       callbackPath = filePath;
       return { entry };
     };
-    const { options, reads } = inheritedChangingOptions<{
-      queueDir: string;
-      tempPrefix: string;
-      read: typeof read;
-      maxBytes?: number;
-    }>({
+    const { options, reads } = inheritedChangingOptions<Parameters<typeof loadPendingJsonDurableQueueEntries<{ id: string }>>[0]>({
       queueDir: [queueDir, `${queueDir}::$INDEX_ALLOCATION`],
     }, {
       read,
@@ -261,11 +236,7 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
 
     const paths = resolveJsonDurableQueueEntryPaths(queueDir, "job");
     await fs.writeFile(paths.jsonPath, "{}");
-    const moveAccessors = inheritedChangingOptions<{
-      queueDir: string;
-      failedDir: string;
-      id: string;
-    }>({
+    const moveAccessors = inheritedChangingOptions<Parameters<typeof moveJsonDurableQueueEntryToFailed>[0]>({
       queueDir: [queueDir, `${queueDir}::$INDEX_ALLOCATION`],
       failedDir: [failedDir, `${failedDir}::$INDEX_ALLOCATION`],
       id: ["job", "other"],
@@ -279,11 +250,7 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
   it("captures queue write and failed destination pathnames once", async () => {
     const root = await tempRoot("fs-safe-queue-write-getter-");
     const paths = resolveJsonDurableQueueEntryPaths(root, "job");
-    const writeAccessors = inheritedChangingOptions<{
-      filePath: string;
-      entry: unknown;
-      tempPrefix: string;
-    }>({
+    const writeAccessors = inheritedChangingOptions<Parameters<typeof writeJsonDurableQueueEntry>[0]>({
       filePath: [paths.jsonPath, `${paths.jsonPath}:hidden`],
     }, {
       entry: { ok: true },
@@ -293,10 +260,7 @@ describe.runIf(process.platform === "win32")("Windows pathname accessor snapshot
     expect(writeAccessors.reads).toEqual({ filePath: 1 });
 
     const failedPath = path.join(root, "failed.json");
-    const moveAccessors = inheritedChangingOptions<{
-      paths: DurableQueueEntryPathsLike;
-      failedPath: string;
-    }>({
+    const moveAccessors = inheritedChangingOptions<Parameters<typeof moveDurableQueueEntryToFailed>[0]>({
       failedPath: [failedPath, `${failedPath}:hidden`],
     }, {
       paths,
