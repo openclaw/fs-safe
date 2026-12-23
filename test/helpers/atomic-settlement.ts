@@ -2,7 +2,7 @@ import fsSync from "node:fs";
 import { expect, vi } from "vitest";
 import { __cleanupRegisteredTempPathForTest } from "../../src/temp-cleanup.js";
 
-export type FailureValue = Readonly<{ label: string; value: unknown }>;
+type FailureValue = Readonly<{ label: string; value: unknown }>;
 export type Captured =
   | Readonly<{ kind: "returned" }>
   | Readonly<{ kind: "threw"; error: unknown }>;

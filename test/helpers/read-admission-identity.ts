@@ -5,7 +5,7 @@ import { vi } from "vitest";
 export const readIdentity = { dev: 9007199254740992n, ino: 9007199254740992n };
 export type ReadBoundary = "preview" | "descriptor" | "current";
 type Sample = (Partial<typeof readIdentity> & { kind?: "symlink" | "directory"; nlink?: bigint }) | Error;
-export type ReadSamples = Partial<Record<ReadBoundary, Sample[]>>;
+type ReadSamples = Partial<Record<ReadBoundary, Sample[]>>;
 
 // Model exact filesystem identities over real I/O, projecting to Number only
 // when the caller requests numeric Stats. Windows cases are not kernel proof.

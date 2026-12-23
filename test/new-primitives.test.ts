@@ -5,8 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { errno } from "./helpers/errno.js";
 import { expectFsSafeError } from "./helpers/security.js";
-import { itPosix, itWin32 } from "./helpers/vitest.js";
+import { itPosix, itWin32, useTempDirs } from "./helpers/vitest.js";
 import {
   appendRegularFile,
   appendRegularFileSync,
@@ -55,6 +56,7 @@ import {
   type WalkDirectoryResult,
 } from "../src/walk.js";
 
+const { tempRoot } = useTempDirs();
 let root: string;
 const execFileAsync = promisify(execFile);
 
@@ -86,14 +88,10 @@ async function secureWindowsTestFile(filePath: string): Promise<void> {
 }
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-new-"));
+  root = await tempRoot("fs-safe-new-");
 });
 
-afterEach(async () => {
-  vi.unstubAllEnvs();
-  __resetFsSafeNativeConfigForTest();
-  await fs.rm(root, { recursive: true, force: true });
-});
+afterEach(() => __resetFsSafeNativeConfigForTest());
 
 describe("private temp workspaces", () => {
   it("writes private files and removes the workspace", async () => {
@@ -110,12 +108,8 @@ describe("private temp workspaces", () => {
   });
 
   it("rejects path-like file names", async () => {
-    const tmp = await tempWorkspace({ rootDir: root, prefix: "work-" });
-    try {
-      await expect(tmp.write("../escape.txt", "nope")).rejects.toThrow(/Invalid/);
-    } finally {
-      await tmp.cleanup();
-    }
+    await using tmp = await tempWorkspace({ rootDir: root, prefix: "work-" });
+    await expect(tmp.write("../escape.txt", "nope")).rejects.toThrow(/Invalid/);
   });
 
   it("supports sync temp workspaces", async () => {
@@ -129,12 +123,8 @@ describe("private temp workspaces", () => {
     expect(path.basename(result)).toBe("input.txt");
     await expect(fs.stat(workspaceDir)).rejects.toMatchObject({ code: "ENOENT" });
 
-    const tmp = tempWorkspaceSync({ rootDir: root, prefix: "sync-" });
-    try {
-      expect(tmp.write("again.txt", "ok")).toContain("again.txt");
-    } finally {
-      tmp.cleanup();
-    }
+    using tmp = tempWorkspaceSync({ rootDir: root, prefix: "sync-" });
+    expect(tmp.write("again.txt", "ok")).toContain("again.txt");
   });
 
   it("supports the compact tempWorkspace factory and await using cleanup", async () => {
@@ -144,7 +134,6 @@ describe("private temp workspaces", () => {
       workspaceDir = tmp.dir;
       const filePath = await tmp.write("input.txt", "hello");
       expect(filePath).toBe(tmp.path("input.txt"));
-      expect(tmp.path("input.txt")).toBe(filePath);
       await tmp.store.json<{ ok: boolean }>("state.json").write({ ok: true });
       await expect(tmp.store.readJson("state.json")).resolves.toEqual({ ok: true });
     }
@@ -165,7 +154,7 @@ describe("private temp workspaces", () => {
 });
 
 describe("file store", () => {
-  it.skipIf(process.platform === "win32")("writes, reads, copies, and prunes files under the store root", async () => {
+  itPosix("writes, reads, copies, and prunes files under the store root", async () => {
     const store = fileStore({ rootDir: root, maxBytes: 1024 });
     await store.write("media/a.txt", "hello");
     await expect(store.readBytes("media/a.txt")).resolves.toEqual(Buffer.from("hello"));
@@ -290,11 +279,9 @@ describe("secure file reads", () => {
   it("covers symlink, directory, size, and trusted-dir secure read branches", async () => {
     const target = path.join(root, "target.txt");
     const link = path.join(root, "link.txt");
-    const trusted = path.join(root, "trusted");
     const outsideTrusted = path.join(root, "outside-trusted");
     await fs.writeFile(target, "secret", { mode: 0o600 });
     await fs.symlink(target, link);
-    await fs.mkdir(trusted);
     await fs.mkdir(outsideTrusted);
 
     await expectFsSafeError(readSecureFile({ filePath: "relative.txt" }), "invalid-path");
@@ -320,7 +307,7 @@ describe("secure file reads", () => {
       }), "too-large");
   });
 
-  it.skipIf(process.platform === "win32")("uses structured ACL facts for simulated Windows secure reads", async () => {
+  itPosix("uses structured ACL facts for simulated Windows secure reads", async () => {
     useWindowsPermissionFallback();
     const filePath = path.join(root, "windows-secret.txt");
     await fs.writeFile(filePath, "secret");
@@ -417,7 +404,7 @@ describe("secure file reads", () => {
   });
 
   it("classifies broad Windows SID principals as world-equivalent", () => {
-    const entries = [
+    const principals = [
       "*S-1-5-7",
       "*S-1-5-32-546",
       "*S-1-5-4",
@@ -425,7 +412,8 @@ describe("secure file reads", () => {
       "*S-1-5-2",
       "NT AUTHORITY\\ANONYMOUS LOGON",
       "BUILTIN\\Guests",
-    ].map((principal) => ({
+    ];
+    const entries = principals.map((principal) => ({
       principal,
       rights: ["R"],
       rawRights: "(R)",
@@ -434,22 +422,20 @@ describe("secure file reads", () => {
     }));
 
     const summary = summarizeWindowsAcl(entries, { USERSID: "S-1-5-7" });
-    expect(summary.untrustedWorld.map((entry) => entry.principal)).toEqual([
-      "*S-1-5-7",
-      "*S-1-5-32-546",
-      "*S-1-5-4",
-      "*S-1-2-0",
-      "*S-1-5-2",
-      "NT AUTHORITY\\ANONYMOUS LOGON",
-      "BUILTIN\\Guests",
-    ]);
+    expect(summary.untrustedWorld.map((entry) => entry.principal)).toEqual(principals);
     expect(summary.trusted).toEqual([]);
     expect(summary.untrustedGroup).toEqual([]);
   });
 
-  it.each(["S-1-5-21-42", "S-1-5-18", "S-1-5-32-544"])("trusts supported local owner %s without another query", async ownerSid => {
+  async function ownerFixture() {
     useWindowsPermissionFallback();
-    const target = path.join(root, "owner.txt"); await fs.writeFile(target, "ordinary");
+    const target = path.join(root, "owner.txt");
+    await fs.writeFile(target, "ordinary");
+    return target;
+  }
+
+  it.each(["S-1-5-21-42", "S-1-5-18", "S-1-5-32-544"])("trusts supported local owner %s without another query", async ownerSid => {
+    const target = await ownerFixture();
     const exec = vi.fn(async () => windowsAclOutput([], { ownerSid }));
     await expect(inspectPathPermissions(target, { platform: "win32", exec })).resolves.toMatchObject({ source: "windows-acl", ownerSid: ownerSid.toLowerCase(), ownerTrusted: true });
     expect(exec).toHaveBeenCalledTimes(1);
@@ -459,8 +445,7 @@ describe("secure file reads", () => {
     [{ ownerSid: "S-1-5-21-999" }, false],
     [{ ownerSid: "S-1-5-32-544", remote: true }, false],
   ])("does not trust a foreign or remote owner", async (facts, ownerTrusted) => {
-    useWindowsPermissionFallback();
-    const target = path.join(root, "owner.txt"); await fs.writeFile(target, "ordinary");
+    const target = await ownerFixture();
     await expect(inspectPathPermissions(target, { platform: "win32", exec: async () => windowsAclOutput([], facts) }))
       .resolves.toMatchObject({ source: "windows-acl", ownerTrusted });
   });
@@ -482,13 +467,11 @@ describe("secure file reads", () => {
   });
 
   it("leaves failed owner queries unverified and retains the original reason", async () => {
-    useWindowsPermissionFallback();
-    const target = path.join(root, "owner.txt"); await fs.writeFile(target, "ordinary");
+    const target = await ownerFixture();
     const exec = vi.fn(async () => { throw new Error("owner lookup failed"); });
     await expect(inspectPathPermissions(target, { platform: "win32", exec })).resolves.toMatchObject({ source: "unknown", ownerError: "Error: owner lookup failed", error: expect.stringContaining("Windows owner inspection failed") });
     expect(exec).toHaveBeenCalledTimes(1);
   });
-
 });
 
 describe("directory walking", () => {
@@ -593,41 +576,27 @@ describe("directory walking", () => {
     }
   });
 
-  itPosix("reports an unreadable walk root in failedDirs with an empty listing", async () => {
-    const scanRoot = path.join(root, "scan");
-    await fs.mkdir(scanRoot, { recursive: true });
-    await fs.writeFile(path.join(scanRoot, "file.txt"), "1");
-    await fs.chmod(scanRoot, 0o000);
-    try {
-      const scan = await walkDirectory(scanRoot);
-
-      expect(scan.entries).toEqual([]);
-      expect(scan.failedDirs.map((failure) => failure.relativePath)).toEqual([""]);
-      expect(scan.failedDirs[0]).toMatchObject({ path: scanRoot, depth: 0 });
-      expect((scan.failedDirs[0]?.error as NodeJS.ErrnoException).code).toBe("EACCES");
-    } finally {
-      await fs.chmod(scanRoot, 0o755);
-    }
-  });
-
-  itPosix("reports nested failed directory depth relative to the walk root", async () => {
-    const parent = path.join(root, "parent");
-    const blocked = path.join(parent, "blocked");
-    await fs.mkdir(blocked, { recursive: true });
-    await fs.writeFile(path.join(blocked, "hidden.txt"), "secret");
-    await fs.chmod(blocked, 0o000);
-    try {
-      const scan = await walkDirectory(root);
-
-      expect(scan.failedDirs.map((failure) => failure.relativePath)).toEqual([
-        path.join("parent", "blocked"),
-      ]);
-      expect(scan.failedDirs[0]).toMatchObject({ path: blocked, depth: 2 });
-      expect((scan.failedDirs[0]?.error as NodeJS.ErrnoException).code).toBe("EACCES");
-    } finally {
-      await fs.chmod(blocked, 0o755);
-    }
-  });
+  for (const { title, relativePath, depth } of [
+    { title: "reports an unreadable walk root in failedDirs with an empty listing", relativePath: "", depth: 0 },
+    { title: "reports nested failed directory depth relative to the walk root", relativePath: path.join("parent", "blocked"), depth: 2 },
+  ] as const) {
+    itPosix(title, async () => {
+      const scanRoot = depth === 0 ? path.join(root, "scan") : root;
+      const blocked = path.join(scanRoot, relativePath);
+      await fs.mkdir(blocked, { recursive: true });
+      await fs.writeFile(path.join(blocked, "hidden.txt"), "secret");
+      await fs.chmod(blocked, 0o000);
+      try {
+        const scan = await walkDirectory(scanRoot);
+        if (depth === 0) expect(scan.entries).toEqual([]);
+        expect(scan.failedDirs.map(failure => failure.relativePath)).toEqual([relativePath]);
+        expect(scan.failedDirs[0]).toMatchObject({ path: blocked, depth });
+        expect((scan.failedDirs[0]?.error as NodeJS.ErrnoException).code).toBe("EACCES");
+      } finally {
+        await fs.chmod(blocked, 0o755);
+      }
+    });
+  }
 });
 
 describe("private file store mode", () => {
@@ -769,7 +738,7 @@ describe("regular file append", () => {
 
     const originalLstat = syncFs.lstatSync.bind(syncFs);
     let swapped = false;
-    const lstatSpy = vi.spyOn(syncFs, "lstatSync").mockImplementation((...args) => {
+    using lstatSpy = vi.spyOn(syncFs, "lstatSync").mockImplementation((...args) => {
       const stat = originalLstat(...args);
       if (!swapped && args[0] === filePath) {
         swapped = true;
@@ -779,93 +748,47 @@ describe("regular file append", () => {
       return stat;
     });
 
-    try {
-      if (kind === "sync") expect(() => read({ filePath })).toThrow();
-      else await expect(read({ filePath })).rejects.toThrow();
-      await expect(fs.readFile(secretPath, "utf8")).resolves.toBe("secret");
-    } finally {
-      lstatSpy.mockRestore();
-    }
+    if (kind === "sync") expect(() => read({ filePath })).toThrow();
+    else await expect(read({ filePath })).rejects.toThrow();
+    await expect(fs.readFile(secretPath, "utf8")).resolves.toBe("secret");
   });
 });
 
 describe("atomic file replacement", () => {
   it("retries transient rename failures and preserves destination spelling", async () => {
     const filePath = path.join(root, "state.json");
-    const originalRename = fs.rename.bind(fs);
-    const destinations: string[] = [];
-    let busyCount = 0;
-    const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (src, dest) => {
-      destinations.push(String(dest));
-      if (busyCount < 2) {
-        busyCount++;
-        const error = new Error("busy") as NodeJS.ErrnoException;
-        error.code = "EBUSY";
-        throw error;
-      }
-      return await originalRename(src, dest);
-    });
-
-    try {
-      await replaceFileAtomic({
-        filePath,
-        content: "ok",
-        renameMaxRetries: 2,
-        renameRetryBaseDelayMs: 0,
-      });
-    } finally {
-      renameSpy.mockRestore();
-    }
-
-    expect(busyCount).toBe(2);
-    expect(destinations).toEqual([filePath, filePath, filePath]);
+    using rename = vi.spyOn(fs, "rename")
+      .mockRejectedValueOnce(errno("EBUSY", "busy"))
+      .mockRejectedValueOnce(errno("EBUSY", "busy"));
+    await replaceFileAtomic({ filePath, content: "ok", renameMaxRetries: 2, renameRetryBaseDelayMs: 0 });
+    expect(rename.mock.calls.map(([, dest]) => String(dest))).toEqual([filePath, filePath, filePath]);
     expect(await fs.readFile(filePath, "utf8")).toBe("ok");
   });
 
   it("can fall back to copy/unlink for permission-style rename failures", async () => {
     const filePath = path.join(root, "windows.json");
-    const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async () => {
-      const error = new Error("permission") as NodeJS.ErrnoException;
-      error.code = "EPERM";
-      throw error;
-    });
-
-    try {
-      await replaceFileAtomic({
-        filePath,
-        content: "copied",
-        copyFallbackOnPermissionError: true,
-      });
-    } finally {
-      renameSpy.mockRestore();
-    }
-
+    using rename = vi.spyOn(fs, "rename").mockRejectedValue(errno("EPERM", "permission"));
+    await replaceFileAtomic({ filePath, content: "copied", copyFallbackOnPermissionError: true });
     expect(await fs.readFile(filePath, "utf8")).toBe("copied");
   });
 
-  it("cleans the temp file after failed replacement", async () => {
-    const filePath = path.join(root, "fail.json");
-    const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async () => {
-      const error = new Error("denied") as NodeJS.ErrnoException;
-      error.code = "EACCES";
-      throw error;
+  for (const { title, sync, name, tempPrefix } of [
+    { title: "cleans the temp file after failed replacement", sync: false, name: "fail.json", tempPrefix: ".cron-store" },
+    { title: "cleans the sync temp file after failed replacement", sync: true, name: "sync-fail.json", tempPrefix: ".sync-store" },
+  ] as const) {
+    it(title, async () => {
+      const options = { filePath: path.join(root, name), content: "nope", tempPrefix };
+      const denied = errno("EACCES", "denied");
+      if (sync) {
+        using rename = vi.spyOn(syncFs, "renameSync").mockImplementation(() => { throw denied; });
+        expect(() => replaceFileAtomicSync(options)).toThrow();
+      } else {
+        using rename = vi.spyOn(fs, "rename").mockRejectedValue(denied);
+        await expect(replaceFileAtomic(options)).rejects.toMatchObject({ code: "EACCES" });
+      }
+      expect((await fs.readdir(root)).filter(entry => entry.startsWith(tempPrefix))).toEqual([]);
     });
-
-    try {
-      await expect(
-        replaceFileAtomic({
-          filePath,
-          content: "nope",
-          tempPrefix: ".cron-store",
-        }),
-      ).rejects.toMatchObject({ code: "EACCES" });
-    } finally {
-      renameSpy.mockRestore();
-    }
-
-    const entries = await fs.readdir(root);
-    expect(entries.filter((entry) => entry.startsWith(".cron-store"))).toEqual([]);
-  });
+  }
 
   itPosix("applies requested directory and file modes", async () => {
     const filePath = path.join(root, "nested", "mode.txt");
@@ -914,103 +837,34 @@ describe("atomic file replacement", () => {
     }
   });
 
-  it("syncs the temp file before rename when requested", async () => {
-    const filePath = path.join(root, "sync-temp.txt");
-    let syncCalls = 0;
-    const fileSystem = {
-      promises: {
-        ...fs,
-        open: async (...args: Parameters<typeof fs.open>) => {
-          const handle = await fs.open(...args);
-          handle.sync = async () => {
-            syncCalls += 1;
-          };
-          return handle;
-        },
-      },
-    };
-
-    await replaceFileAtomic({
-      filePath,
-      content: "durable",
-      syncTempFile: true,
-      fileSystem,
+  for (const { title, name, content, flag } of [
+    { title: "syncs the temp file before rename when requested", name: "sync-temp.txt", content: "durable", flag: "syncTempFile" },
+    { title: "syncs the parent directory when requested", name: "parent-sync.txt", content: "durable-parent", flag: "syncParentDir" },
+  ] as const) {
+    it(title, async () => {
+      const filePath = path.join(root, name);
+      const sync = vi.fn(async () => {});
+      const open = vi.fn(async (...args: Parameters<typeof fs.open>) => {
+        const handle = await fs.open(...args);
+        handle.sync = sync;
+        return handle;
+      });
+      await replaceFileAtomic({ filePath, content, [flag]: true, fileSystem: { promises: { ...fs, open } } });
+      if (flag === "syncParentDir") {
+        expect(open.mock.calls.at(-1)?.[0]).toBe(root);
+      } else {
+        expect(sync).toHaveBeenCalledOnce();
+        expect(await fs.readFile(filePath, "utf8")).toBe(content);
+      }
     });
-
-    expect(syncCalls).toBe(1);
-    expect(await fs.readFile(filePath, "utf8")).toBe("durable");
-  });
+  }
 
   it("can use injected async filesystem operations", async () => {
     const filePath = path.join(root, "injected.txt");
-    const renamed: string[] = [];
-    const fileSystem = {
-      promises: {
-        ...fs,
-        rename: async (src: string, dest: string) => {
-          renamed.push(dest);
-          await fs.rename(src, dest);
-        },
-      },
-    };
-
-    await replaceFileAtomic({
-      filePath,
-      content: "injected",
-      fileSystem,
-    });
-
-    expect(renamed).toEqual([filePath]);
+    const rename = vi.fn(fs.rename);
+    await replaceFileAtomic({ filePath, content: "injected", fileSystem: { promises: { ...fs, rename } } });
+    expect(rename.mock.calls.map(([, dest]) => dest)).toEqual([filePath]);
     expect(await fs.readFile(filePath, "utf8")).toBe("injected");
-  });
-
-  it("syncs the parent directory when requested", async () => {
-    const filePath = path.join(root, "parent-sync.txt");
-    let openedDir = "";
-    const fileSystem = {
-      promises: {
-        ...fs,
-        open: async (...args: Parameters<typeof fs.open>) => {
-          openedDir = String(args[0]);
-          const handle = await fs.open(...args);
-          handle.sync = async () => undefined;
-          return handle;
-        },
-      },
-    };
-
-    await replaceFileAtomic({
-      filePath,
-      content: "durable-parent",
-      syncParentDir: true,
-      fileSystem,
-    });
-
-    expect(openedDir).toBe(root);
-  });
-
-  it("cleans the sync temp file after failed replacement", async () => {
-    const filePath = path.join(root, "sync-fail.json");
-    const renameSpy = vi.spyOn(syncFs, "renameSync").mockImplementation(() => {
-      const error = new Error("denied") as NodeJS.ErrnoException;
-      error.code = "EACCES";
-      throw error;
-    });
-
-    try {
-      expect(() =>
-        replaceFileAtomicSync({
-          filePath,
-          content: "nope",
-          tempPrefix: ".sync-store",
-        }),
-      ).toThrow();
-    } finally {
-      renameSpy.mockRestore();
-    }
-
-    const entries = await fs.readdir(root);
-    expect(entries.filter((entry) => entry.startsWith(".sync-store"))).toEqual([]);
   });
 });
 

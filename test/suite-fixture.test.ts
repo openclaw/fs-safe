@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./helpers/deferred.js";
 import { useSuiteFixture } from "./helpers/suite-fixture.js";
 
 const hooks = vi.hoisted(() => ({
@@ -11,13 +12,6 @@ vi.mock("vitest", async (importOriginal) => ({
   beforeAll: (callback: () => Promise<unknown>) => { hooks.setup = callback; },
   afterAll: (callback: () => Promise<void>) => { hooks.cleanup = callback; },
 }));
-
-function deferred() {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<void>((yes, no) => { resolve = yes; reject = no; });
-  return { promise, resolve, reject };
-}
 
 beforeEach(() => {
   hooks.setup = undefined;

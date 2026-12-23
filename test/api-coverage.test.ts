@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import JSZip from "jszip";
 import * as tar from "tar";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errno } from "./helpers/errno.js";
 import { expectFsSafeError } from "./helpers/security.js";
 import { skipDeviceFlushes } from "./helpers/device-flush.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
@@ -171,11 +172,9 @@ describe("path helpers", () => {
     expect(safePath.normalizeWindowsPathForComparison("\\\\?\\UNC\\Server\\Share\\A/../B")).toContain(
       "\\\\server\\share",
     );
-    expect(safePath.hasNodeErrorCode(Object.assign(new Error("x"), { code: "ENOENT" }), "ENOENT")).toBe(
-      true,
-    );
-    expect(safePath.isNotFoundPathError(Object.assign(new Error("x"), { code: "ENOTDIR" }))).toBe(true);
-    expect(safePath.isSymlinkOpenError(Object.assign(new Error("x"), { code: "ELOOP" }))).toBe(true);
+    expect(safePath.hasNodeErrorCode(errno("ENOENT", "x"), "ENOENT")).toBe(true);
+    expect(safePath.isNotFoundPathError(errno("ENOTDIR", "x"))).toBe(true);
+    expect(safePath.isSymlinkOpenError(errno("ELOOP", "x"))).toBe(true);
     expect(safePath.isPathInside(root, file)).toBe(true);
     expect(safePath.resolveSafeBaseDir(root)).toBe(`${path.resolve(root)}${path.sep}`);
     // Use the sync realpath to compare against safeRealpathSync. On windows
@@ -210,47 +209,18 @@ describe("root path resolution helpers", () => {
     await fs.symlink(root, path.join(outside, "root-link"));
     await fs.symlink(path.join(root, "file.txt"), path.join(root, "file-link"));
 
-    await expect(
-      resolveRootPath({
-        rootPath: root,
-        absolutePath: path.join(outside, "root-link", "file.txt"),
-        boundaryLabel: "root",
-      }),
-    ).resolves.toMatchObject({
-      exists: true,
-      kind: "file",
-      relativePath: "file.txt",
-    });
-    await expect(
-      resolveRootPathSync({
-        rootPath: root,
-        absolutePath: path.join(root, "missing", "later.txt"),
-        boundaryLabel: "root",
-      }),
-    ).toMatchObject({
-      exists: false,
-      kind: "missing",
-      relativePath: path.join("missing", "later.txt"),
-    });
-    await expect(
-      resolveRootPath({
-        rootPath: root,
-        absolutePath: path.join(root, "file-link"),
-        boundaryLabel: "root",
-        policy: ROOT_PATH_ALIAS_POLICIES.unlinkTarget,
-      }),
-    ).resolves.toMatchObject({
-      exists: true,
-      kind: "symlink",
-      relativePath: "file-link",
-    });
-    await expect(
-      resolveRootPath({
-        rootPath: root,
-        absolutePath: path.join(base, "escape.txt"),
-        boundaryLabel: "root",
-      }),
-    ).rejects.toThrow("escapes");
+    const options = { rootPath: root, boundaryLabel: "root" };
+    await expect(resolveRootPath({
+      ...options, absolutePath: path.join(outside, "root-link", "file.txt"),
+    })).resolves.toMatchObject({ exists: true, kind: "file", relativePath: "file.txt" });
+    const missing = path.join("missing", "later.txt");
+    expect(resolveRootPathSync({ ...options, absolutePath: path.join(root, missing) }))
+      .toMatchObject({ exists: false, kind: "missing", relativePath: missing });
+    await expect(resolveRootPath({
+      ...options, absolutePath: path.join(root, "file-link"), policy: ROOT_PATH_ALIAS_POLICIES.unlinkTarget,
+    })).resolves.toMatchObject({ exists: true, kind: "symlink", relativePath: "file-link" });
+    await expect(resolveRootPath({ ...options, absolutePath: path.join(base, "escape.txt") }))
+      .rejects.toThrow("escapes");
   });
 
   it("covers root path list, writable, existing, and scoped wrappers", async () => {
@@ -439,20 +409,11 @@ describe("move fallback helper", () => {
     const crossDeviceTo = path.join(root, "copied.txt");
     await fs.writeFile(crossDeviceFrom, "copy", "utf8");
     const originalRename = fs.rename.bind(fs);
-    const renameSpy = vi.spyOn(fs, "rename").mockImplementation(async (source, dest) => {
-      if (source === crossDeviceFrom && dest === crossDeviceTo) {
-        const error = new Error("cross device") as NodeJS.ErrnoException;
-        error.code = "EXDEV";
-        throw error;
-      }
-      return await originalRename(source, dest);
+    using rename = vi.spyOn(fs, "rename").mockImplementation(async (source, dest) => {
+      if (source === crossDeviceFrom && dest === crossDeviceTo) throw errno("EXDEV", "cross device");
+      return originalRename(source, dest);
     });
-
-    try {
-      await movePathWithCopyFallback({ from: crossDeviceFrom, to: crossDeviceTo });
-    } finally {
-      renameSpy.mockRestore();
-    }
+    await movePathWithCopyFallback({ from: crossDeviceFrom, to: crossDeviceTo });
 
     await expect(fs.readFile(crossDeviceTo, "utf8")).resolves.toBe("copy");
     await expect(fs.stat(crossDeviceFrom)).rejects.toMatchObject({ code: "ENOENT" });
@@ -622,8 +583,8 @@ describe("temporary workspace and symlink parent helpers", () => {
       }),
     ).resolves.toBe("value");
 
-    const syncWorkspace = tempWorkspaceSync({ rootDir: root, prefix: ".." });
-    try {
+    {
+      using syncWorkspace = tempWorkspaceSync({ rootDir: root, prefix: ".." });
       expect(() => syncWorkspace.path("bad/name")).toThrow("Invalid temp workspace");
       expect(syncWorkspace.write("private.bin", Buffer.from("private"))).toContain(
         "private.bin",
@@ -634,8 +595,6 @@ describe("temporary workspace and symlink parent helpers", () => {
       expect(syncWorkspace.writeJson("data.json", { ok: true }, { trailingNewline: false }))
         .toContain("data.json");
       expect(syncWorkspace.read("text.txt")).toEqual(Buffer.from("text"));
-    } finally {
-      syncWorkspace[Symbol.dispose]();
     }
     expect(
       withTempWorkspaceSync({ rootDir: root, prefix: "sync" }, (scoped) => {
@@ -683,7 +642,7 @@ describe("temporary workspace and symlink parent helpers", () => {
 });
 
 describe("file stores and private stores", () => {
-  it.skipIf(process.platform === "win32")("writes, streams, copies, reads, removes, and prunes file-store entries", async () => {
+  itPosix("writes, streams, copies, reads, removes, and prunes file-store entries", async () => {
     const root = await tempRoot("fs-safe-store-");
     const sourceRoot = await tempRoot("fs-safe-store-source-");
     const source = path.join(sourceRoot, "source.txt");
@@ -719,7 +678,7 @@ describe("file stores and private stores", () => {
     await expect(fs.stat(old)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it.skipIf(process.platform === "win32")("covers private file store mode", async () => {
+  itPosix("covers private file store mode", async () => {
     const root = await tempRoot("fs-safe-private-store-");
     const store = fileStore({ rootDir: root, private: true });
 
@@ -750,12 +709,12 @@ describe("secret files and temp roots", () => {
     const root = await tempRoot("fs-safe-secret-extra-");
     const empty = path.join(root, "empty.txt");
     await fs.writeFile(empty, " \n", "utf8");
-    expect(() => readSecretFileSync("", "Token")).toThrow("Token file path is empty.");
-    expect(() => readSecretFileSync(path.join(root, "missing.txt"), "Token")).toThrow(
-      "Failed to inspect Token file",
-    );
-    expect(() => readSecretFileSync(root, "Token")).toThrow("must be a regular file");
-    expect(() => readSecretFileSync(empty, "Token")).toThrow("is empty");
+    for (const [file, message] of [
+      ["", "Token file path is empty."],
+      [path.join(root, "missing.txt"), "Failed to inspect Token file"],
+      [root, "must be a regular file"],
+      [empty, "is empty"],
+    ] as const) expect(() => readSecretFileSync(file, "Token")).toThrow(message);
     expect(tryReadSecretFileSync("", "Token")).toBeUndefined();
     expect(tryReadSecretFileSync(path.join(root, "missing.txt"), "Token")).toBeUndefined();
 

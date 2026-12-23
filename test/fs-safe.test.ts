@@ -13,11 +13,9 @@ import { openLocalFileSafely, readLocalFileSafely } from "../src/root.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { expectFsSafeError } from "./helpers/security.js";
 
-const skipOnWindows = process.platform === "win32";
-
 const { tempRoot } = useTempDirs();
 
-afterEach(async () => {
+afterEach(() => {
   configureFsSafeNative({ mode: "auto" });
   __setFsSafeTestHooksForTest(undefined);
 });
@@ -37,7 +35,7 @@ describe("@openclaw/fs-safe", () => {
     }
   });
 
-  it.skipIf(skipOnWindows)("reuses a root capability across filesystem operations", async () => {
+  itPosix("reuses a root capability across filesystem operations", async () => {
     const rootPath = await tempRoot("fs-root-object-");
     const root = await openRoot(rootPath);
 
@@ -74,7 +72,7 @@ describe("@openclaw/fs-safe", () => {
     });
   });
 
-  it.skipIf(skipOnWindows)("can disable the native helper while writes use guarded fallbacks", async () => {
+  itPosix("can disable the native helper while writes use guarded fallbacks", async () => {
     configureFsSafeNative({ mode: "off" });
     const rootPath = await tempRoot("fs-safe-native-off-");
     const sourceRoot = await tempRoot("fs-safe-native-off-source-");
@@ -116,7 +114,7 @@ describe("@openclaw/fs-safe", () => {
     await expect(readdir(directory)).resolves.toEqual([basename]);
   });
 
-  it.skipIf(skipOnWindows)("preserves concurrent append writes", async () => {
+  itPosix("preserves concurrent append writes", async () => {
     const rootPath = await tempRoot("fs-safe-append-concurrent-");
     const root = await openRoot(rootPath);
 
@@ -157,7 +155,7 @@ describe("@openclaw/fs-safe", () => {
     }
   });
 
-  it.skipIf(skipOnWindows)("preserves existing file mode during append", async () => {
+  itPosix("preserves existing file mode during append", async () => {
     const rootPath = await tempRoot("fs-safe-append-mode-");
     const filePath = path.join(rootPath, "secret.txt");
     await writeFile(filePath, "alpha", { mode: 0o600 });
@@ -209,7 +207,7 @@ describe("@openclaw/fs-safe", () => {
     );
   });
 
-  it.skipIf(skipOnWindows)("writes, reads, stats, and lists files within a root", async () => {
+  itPosix("writes, reads, stats, and lists files within a root", async () => {
     const root = await openRoot(await tempRoot("fs-safe-basic-"));
 
     await root.mkdir("nested");
@@ -326,7 +324,7 @@ describe("@openclaw/fs-safe", () => {
     await expect(root.read("secret-link")).rejects.toMatchObject({ code: "symlink" });
   });
 
-  it.skipIf(skipOnWindows)("renames paths within the same root and rejects symlink sources", async () => {
+  itPosix("renames paths within the same root and rejects symlink sources", async () => {
     const rootPath = await tempRoot("fs-safe-rename-");
     const root = await openRoot(rootPath);
     const outside = await tempRoot("fs-safe-outside-");
@@ -340,7 +338,7 @@ describe("@openclaw/fs-safe", () => {
     await expectFsSafeError(root.move("link", "moved-link"), "path-alias");
   });
 
-  it.skipIf(skipOnWindows)("requires explicit overwrite for moves that replace a target", async () => {
+  itPosix("requires explicit overwrite for moves that replace a target", async () => {
     const rootPath = await tempRoot("fs-safe-rename-overwrite-");
     const root = await openRoot(rootPath);
     await root.write("from.txt", "source");
@@ -353,7 +351,7 @@ describe("@openclaw/fs-safe", () => {
     await expect(readFile(path.join(rootPath, "to.txt"), "utf8")).resolves.toBe("source");
   });
 
-  it.skipIf(skipOnWindows)("enforces copyIn maxBytes while streaming", async () => {
+  itPosix("enforces copyIn maxBytes while streaming", async () => {
     const rootPath = await tempRoot("fs-safe-copy-limit-");
     const sourceRoot = await tempRoot("fs-safe-copy-source-");
     const sourcePath = path.join(sourceRoot, "source.txt");

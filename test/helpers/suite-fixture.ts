@@ -1,4 +1,12 @@
 import { afterAll, beforeAll } from "vitest";
+import { createTempDirs, type useTempDirs } from "./vitest.js";
+
+export function useSuiteTempDirs<Fixture>(
+  prepare: (dirs: ReturnType<typeof useTempDirs>) => Promise<Fixture>,
+) {
+  const { cleanup, ...dirs } = createTempDirs();
+  return useSuiteFixture(() => prepare(dirs), cleanup);
+}
 
 /** Keep setup and test work alive until it is safe to remove a shared fixture. */
 export function useSuiteFixture<Fixture>(

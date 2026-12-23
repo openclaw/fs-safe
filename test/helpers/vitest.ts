@@ -14,36 +14,37 @@ export function allowWindowsFilesystemStalls(): void {
   if (process.platform === "win32") vi.setConfig({ testTimeout: 15_000 });
 }
 
-export type TempDirsFixture = {
-  tempDirs: string[];
-  tempRoot(prefix: string): Promise<string>;
-};
+export async function trackedTempDir(prefix: string, tempDirs: string[]): Promise<string> {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(directory);
+  return directory;
+}
 
-function useTempDirsFixture(realpath: boolean): TempDirsFixture {
+export function createTempDirs(realpath = false) {
   const tempDirs: string[] = [];
-
-  // Register first: Vitest runs afterEach hooks in reverse order, so local mock
-  // restoration runs before this cleanup reaches the real filesystem.
-  afterEach(async () => {
-    await Promise.all(
-      tempDirs.splice(0).map((directory) => fs.rm(directory, { force: true, recursive: true })),
-    );
-  });
-
   return {
     tempDirs,
     async tempRoot(prefix: string): Promise<string> {
-      const directory = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-      tempDirs.push(directory);
+      const directory = await trackedTempDir(prefix, tempDirs);
       return realpath ? await fs.realpath(directory) : directory;
+    },
+    async cleanup() {
+      await Promise.all(tempDirs.splice(0).map(dir => fs.rm(dir, { force: true, recursive: true })));
     },
   };
 }
 
-export function useTempDirs(): TempDirsFixture {
+function useTempDirsFixture(realpath: boolean) {
+  const { cleanup, ...fixture } = createTempDirs(realpath);
+  // Vitest runs later afterEach hooks first, restoring local mocks before cleanup.
+  afterEach(cleanup);
+  return fixture;
+}
+
+export function useTempDirs() {
   return useTempDirsFixture(false);
 }
 
-export function useRealTempDirs(): TempDirsFixture {
+export function useRealTempDirs() {
   return useTempDirsFixture(true);
 }

@@ -3,8 +3,8 @@ import { paxHeader } from "./archive-pax.js";
 
 export const ignoredTypes = ["V", "A", "I", "M", "?"] as const;
 export const unsafeIgnoredPaths = ["../bad", "pkg/../bad", "pkg\\..\\bad", "/bad", "\\bad", "C:bad", "pkg/C:bad", "safe\0hidden"];
-export const ignoredAliases = ["./pkg//opaque", "pkg\\opaque", ".\\pkg/./opaque"];
-export const unsafeIgnoredCases = [
+const ignoredAliases = ["./pkg//opaque", "pkg\\opaque", ".\\pkg/./opaque"];
+const unsafeIgnoredCases = [
   ...unsafeIgnoredPaths.map((raw) => `raw ${raw}`),
   ...unsafeIgnoredPaths.filter((raw) => !raw.includes("\0")).map((raw) => `GNU ${raw}`),
   "prefix", "prefix NUL", "GNU hides raw", "GNU overlong",

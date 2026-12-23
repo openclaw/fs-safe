@@ -14,6 +14,7 @@ import {
   propertyParameters,
   WINDOWS_ARCHIVE_PORTABILITY_NAMES,
 } from "./helpers/property.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import {
   ARCHIVE_LIMIT_ERROR_CODE,
@@ -27,10 +28,8 @@ import {
   configureFsSafeNative,
 } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
-  type NativeBinding,
 } from "../src/native.js";
 import { isPathInside } from "../src/path.js";
 
@@ -42,12 +41,7 @@ const DOCUMENTED_REJECTION_CODES = new Set([
   ...Object.values(ARCHIVE_LIMIT_ERROR_CODE),
 ]);
 
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch {
-  // JS-only jobs still run all parser properties except cross-reader equivalence.
-}
+const native = loadTestNative("optional");
 
 type Backend = "javascript" | "native";
 type ArchiveOutcome = { accepted: true } | { accepted: false; code: string };
@@ -143,6 +137,12 @@ const tarEncoding = fc.constantFrom<TarSizeEncoding>(
   "invalid-octal",
 );
 
+async function expectBackendAgreement(kind: ArchiveKind, bytes: Buffer, sample: object) {
+  const javascript = await extractOutcome({ bytes, kind, backend: "javascript" });
+  const nativeResult = await extractOutcome({ bytes, kind, backend: "native" });
+  expect(nativeResult.accepted, JSON.stringify(sample)).toBe(javascript.accepted);
+}
+
 describe("structured TAR fuzz properties", () => {
   it("classifies malformed headers and hostile names without a third outcome", async () => {
     const base = await tempRoot("fs-safe-tar-javascript-property-");
@@ -192,18 +192,7 @@ describe("structured TAR fuzz properties", () => {
             declaredSize,
             sizeEncoding,
           });
-          const javascript = await extractOutcome({
-            bytes,
-            kind: "tar",
-            backend: "javascript",
-          });
-          const nativeResult = await extractOutcome({
-            bytes,
-            kind: "tar",
-            backend: "native",
-          });
-          expect(nativeResult.accepted, JSON.stringify({ name, sizeEncoding, bodyLength, declaredSize }))
-            .toBe(javascript.accepted);
+          await expectBackendAgreement("tar", bytes, { name, sizeEncoding, bodyLength, declaredSize });
         },
       ),
       propertyParameters(60),
@@ -226,18 +215,7 @@ describe("structured ZIP fuzz properties", () => {
             truncateBy,
             declaredSizeDelta,
           });
-          const javascript = await extractOutcome({
-            bytes,
-            kind: "zip",
-            backend: "javascript",
-          });
-          const nativeResult = await extractOutcome({
-            bytes,
-            kind: "zip",
-            backend: "native",
-          });
-          expect(nativeResult.accepted, JSON.stringify({ name, bodyLength, truncateBy, declaredSizeDelta }))
-            .toBe(javascript.accepted);
+          await expectBackendAgreement("zip", bytes, { name, bodyLength, truncateBy, declaredSizeDelta });
         },
       ),
       propertyParameters(50),
@@ -254,20 +232,11 @@ describe.each(["tar", "zip"] as const)("%s Windows-name portability", (kind) => 
         const bytes = kind === "tar"
           ? tarBytes({ name, body: Buffer.from("x") })
           : await zipBytes({ names: [name], body: Buffer.from("x") });
-        const outcome = await extractOutcome({
-          bytes,
-          kind,
-          backend,
-        });
+        const outcome = await extractOutcome({ bytes, kind, backend });
         observed.push({ name, outcome });
-        if (process.platform === "win32") {
-          expect(outcome, JSON.stringify({ kind, backend, name })).toEqual({
-            accepted: false,
-            code: "entry-path",
-          });
-        } else {
-          expect(outcome, JSON.stringify({ kind, backend, name })).toEqual({ accepted: true });
-        }
+        expect(outcome, JSON.stringify({ kind, backend, name })).toEqual(
+          process.platform === "win32" ? { accepted: false, code: "entry-path" } : { accepted: true },
+        );
       }
       if (
         process.platform === "win32" ||

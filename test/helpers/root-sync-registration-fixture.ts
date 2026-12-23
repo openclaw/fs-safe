@@ -38,7 +38,7 @@ type CapturedFailure = {
   value: unknown;
 };
 
-export type ExitListenerOperations = Readonly<{
+type ExitListenerOperations = Readonly<{
   count: (listener: () => void) => number;
   remove: (listener: () => void) => void;
 }>;
@@ -105,7 +105,7 @@ export function removeExactExitListeners(
   if (before !== 0) throw listenerCountProgressError(phase, initial, before);
 }
 
-export function runCleanupPhases(cleanups: readonly (() => void)[], message: string): void {
+function runCleanupPhases(cleanups: readonly (() => void)[], message: string): void {
   const failure: CapturedFailure = { failed: false, value: undefined };
   for (const cleanup of cleanups) {
     try {

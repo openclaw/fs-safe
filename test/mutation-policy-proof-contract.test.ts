@@ -3,6 +3,7 @@ import fs, { readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { useRealTempDirs } from "./helpers/vitest.js";
 import { extendedCase } from "../scripts/mutation-policy-proof-cases.mjs";
 import {
   canonicalReceipt,
@@ -15,6 +16,7 @@ import {
   withFixture,
 } from "../scripts/mutation-policy-proof.mjs";
 
+const { tempRoot } = useRealTempDirs();
 const provenance = "a".repeat(64);
 
 type WorkerReceiptFixture = {
@@ -73,8 +75,9 @@ function observationsForCase(name: string, backend: string) {
     privilegeModel: process.platform === "win32" ? "no-elevation-requested" : "posix-nonroot",
   };
   let specific: Record<string, boolean | number | string>;
-  if (extendedCase(name)) {
-    specific = extendedCase(name).observations;
+  const extended = extendedCase(name);
+  if (extended) {
+    specific = extended.observations;
   } else if (name === "allowed-mkdir") {
     specific = { route: "shared-missing-parent", targetDirectory: true };
   } else if (name === "allowed-open-writable" || name === "allowed-append") {
@@ -254,50 +257,35 @@ describe("mutation policy hosted proof contract", () => {
     const vacuous = pendingReceipt({ failure: null, passed: true, status: "passed" });
     expect(validateFinalReceiptText(canonicalReceipt(vacuous))).toBeNull();
 
-    const missingCase = passedReceipt();
-    missingCase.cases.pop();
-    const duplicateCase = passedReceipt();
-    duplicateCase.cases[1] = duplicateCase.cases[0]!;
-    const failedWorker = passedReceipt();
-    failedWorker.cases[0] = workerReceipt({
+    const { cases, provenance } = valid;
+    const backendIndex = Math.max(0, cases.findIndex(entry => entry.backend === "pinned-native/require"));
+    const observations = cases[backendIndex]!.observations;
+    const failedWorker = workerReceipt({
       complete: false,
       failure: { code: "EIO", kind: "error", stage: "behavior" },
       passed: false,
-      provenance: failedWorker.provenance.token,
+      provenance: provenance.token,
     });
-    const noProvenance = { ...passedReceipt(), provenance: null };
-    const unstable = passedReceipt();
-    unstable.provenance.stableAfterWorkers = false;
-    const wrongToken = passedReceipt();
-    wrongToken.provenance.token = "4".repeat(64);
-    const missingObservations = passedReceipt();
-    missingObservations.cases[0]!.observations = {};
-    const inconsistentBackend = passedReceipt();
-    const backendIndex = Math.max(
-      0,
-      inconsistentBackend.cases.findIndex((entry) => entry.backend === "pinned-native/require"),
-    );
-    inconsistentBackend.cases[backendIndex]!.observations.addonLoaded =
-      !inconsistentBackend.cases[backendIndex]!.observations.addonLoaded;
+    const missingCase = cases.slice(0, -1);
+    for (const overrides of [
+      { cases: missingCase },
+      { cases: cases.with(1, cases[0]!) },
+      { cases: cases.with(0, failedWorker) },
+      { provenance: null },
+      { provenance: { ...provenance, stableAfterWorkers: false } },
+      { provenance: { ...provenance, token: "4".repeat(64) } },
+      { cases: cases.with(0, { ...cases[0]!, observations: {} }) },
+      { cases: cases.with(backendIndex, {
+        ...cases[backendIndex]!, observations: { ...observations, addonLoaded: !observations.addonLoaded },
+      }) },
+    ]) expect(validateFinalReceiptText(canonicalReceipt({ ...valid, ...overrides }))).toBeNull();
 
-    for (const rejected of [
-      missingCase,
-      duplicateCase,
-      failedWorker,
-      noProvenance,
-      unstable,
-      wrongToken,
-      missingObservations,
-      inconsistentBackend,
-    ]) expect(validateFinalReceiptText(canonicalReceipt(rejected))).toBeNull();
-
-    const partialBase = passedReceipt();
-    partialBase.cases.pop();
     const partialFailure = {
-      ...partialBase,
+      ...valid,
+      cases: missingCase,
       failure: { code: "WORKER_FAILED", kind: "proof", stage: "workers" },
       passed: false,
-      provenance: { ...partialBase.provenance, stableAfterWorkers: false },
+      provenance: { ...provenance, stableAfterWorkers: false },
       status: "failed",
     };
     expect(validateFinalReceiptText(canonicalReceipt(partialFailure))).toEqual(partialFailure);
@@ -325,28 +313,22 @@ describe("mutation policy hosted proof contract", () => {
   });
 
   it("canonicalizes an aliased temporary fixture and cleans its created spelling", async () => {
-    const createdBase = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-proof-contract-"));
-    const base = await fs.realpath(createdBase);
+    const base = await tempRoot("fs-safe-proof-contract-");
     const realParent = path.join(base, "real");
     const aliasParent = path.join(base, "alias");
     await fs.mkdir(realParent);
     await fs.symlink(realParent, aliasParent, process.platform === "win32" ? "junction" : "dir");
-    const temp = vi.spyOn(os, "tmpdir").mockReturnValue(aliasParent);
-    try {
-      const result = await withFixture(
-        "contract-test",
-        async ({ directory }: { directory: string }) => {
-          expect(directory).toBe(await fs.realpath(directory));
-          expect(directory.startsWith(await fs.realpath(realParent))).toBe(true);
-          return { route: "contract-test" };
-        },
-      );
-      expect(result).toEqual({ privateFixture: true, route: "contract-test" });
-      await expect(fs.readdir(realParent)).resolves.toEqual([]);
-    } finally {
-      temp.mockRestore();
-      await fs.rm(createdBase, { force: true, recursive: true });
-    }
+    using temp = vi.spyOn(os, "tmpdir").mockReturnValue(aliasParent);
+    const result = await withFixture(
+      "contract-test",
+      async ({ directory }: { directory: string }) => {
+        expect(directory).toBe(await fs.realpath(directory));
+        expect(directory.startsWith(await fs.realpath(realParent))).toBe(true);
+        return { route: "contract-test" };
+      },
+    );
+    expect(result).toEqual({ privateFixture: true, route: "contract-test" });
+    await expect(fs.readdir(realParent)).resolves.toEqual([]);
   });
 
   it("requires every exact observation and rejects the old dispatch overclaims", () => {

@@ -1,9 +1,8 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
-import { useSuiteFixture } from "./helpers/suite-fixture.js";
+import { useSuiteTempDirs } from "./helpers/suite-fixture.js";
 import { allowWindowsFilesystemStalls, itPosix, useTempDirs } from "./helpers/vitest.js";
 import { fileStore, fileStoreSync } from "../src/file-store.js";
 import { FsSafeError } from "../src/errors.js";
@@ -27,18 +26,14 @@ function circularValue(): Record<string, unknown> {
 
 describe("store stress matrix", () => {
   describe.each([false, true])("serializer and stream failures (private=%s)", (privateMode) => {
-    let directory: string | undefined;
-    // A timeout does not cancel durable writes or stream rollback. Drain both before cleanup.
-    const run = useSuiteFixture(async () => {
-      directory = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-store-failures-"));
+    const run = useSuiteTempDirs(async ({ tempRoot }) => {
+      const directory = await tempRoot("fs-safe-store-failures-");
       const asyncStore = fileStore({ rootDir: directory, private: privateMode });
       const syncStore = fileStoreSync({ rootDir: directory, private: privateMode });
       await asyncStore.writeJson("async.json", { version: 1 });
       syncStore.writeJson("sync.json", { version: 1 });
       await asyncStore.writeText("stream.txt", "complete");
       return { root: directory, asyncStore, syncStore };
-    }, async () => {
-      if (directory) await fs.rm(directory, { recursive: true, force: true });
     });
 
     it("keeps async and sync targets intact", () => run(async ({ root, asyncStore, syncStore }) => {
@@ -62,13 +57,9 @@ describe("store stress matrix", () => {
   });
 
   describe.each([false, true])("overlapping reads and writes (private=%s)", (privateMode) => {
-    let directory: string | undefined;
-    // A Vitest timeout must not remove the directory while reads or writes still own it.
-    const run = useSuiteFixture(async () => {
-      directory = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-store-overlap-"));
+    const run = useSuiteTempDirs(async ({ tempRoot }) => {
+      const directory = await tempRoot("fs-safe-store-overlap-");
       return fileStore({ rootDir: directory, private: privateMode });
-    }, async () => {
-      if (directory) await fs.rm(directory, { recursive: true, force: true });
     });
 
     it("publishes only complete JSON", () => run(async (store) => {
@@ -129,14 +120,7 @@ describe("store stress matrix", () => {
   }, 20_000);
 
   describe("queue writers", () => {
-    let directory: string | undefined;
-    // A Vitest timeout must not remove the directory while queued writes still run.
-    const run = useSuiteFixture(async () => {
-      directory = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-queue-writers-"));
-      return directory;
-    }, async () => {
-      if (directory) await fs.rm(directory, { recursive: true, force: true });
-    });
+    const run = useSuiteTempDirs(({ tempRoot }) => tempRoot("fs-safe-queue-writers-"));
 
     it("serializes queue writers and preserves the last complete entry on serializer failure", () => run(async (root) => {
       const queueDir = path.join(root, "queue");
