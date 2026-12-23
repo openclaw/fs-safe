@@ -3,16 +3,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative } from "../src/config.js";
-import { __loadBundledNativeForTest } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 
 describe("recursive removal observation budgets", () => {
-  let nativeRemoval: ReturnType<typeof __loadBundledNativeForTest> | undefined;
-  try { if (process.platform !== "win32") nativeRemoval = __loadBundledNativeForTest(); }
-  catch { /* The fallback budget runs without an installed binding. */ }
+  const nativeRemoval = process.platform === "win32" ? undefined : loadTestNative("optional");
   it.each(["off", ...(nativeRemoval?.openRootRemovalDirectory ? ["require"] : [])] as const)("keeps every %s directory fence while avoiding repeated BigIntStats allocation", async mode => {
     configureFsSafeNative({ mode });
     const directory = await tempRoot("fs-safe-remove-call-budget-");

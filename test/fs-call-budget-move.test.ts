@@ -1,21 +1,19 @@
 import fsSync from "node:fs";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { AsyncResource, createHook } from "node:async_hooks";
 import { afterEach, describe, expect, it } from "vitest";
 import { metadataPromiseOverhead } from "../scripts/native-call-budget-resources.mjs";
 import { configureFsSafeNative } from "../src/config.js";
-import { __loadBundledNativeForTest } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { root } from "../src/root.js";
+import { observeFsCalls } from "./helpers/fs-call-budget.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 
 // Move owns no FileHandles: the fallback dispatches rename, while native move
 // owns and closes synchronous descriptors inside its admission helpers.
-let moveNativeAvailable = false;
-try { moveNativeAvailable = typeof __loadBundledNativeForTest().renameReplaceWithIdentity === "function"; }
-catch { /* Off mode needs no addon. */ }
+const moveNativeAvailable = typeof loadTestNative("optional")?.renameReplaceWithIdentity === "function";
 describe("move filesystem call budgets", () => {
   afterEach(() => configureFsSafeNative({ mode: "auto" }));
   for (const mode of ["off", "auto", "require"] as const) {
@@ -34,20 +32,8 @@ describe("move filesystem call budgets", () => {
         prepare();
         await scoped.move("source", "target", { overwrite });
         prepare();
-        const counts = new Map<string, number>();
-        const restore: Array<() => void> = [];
-        const wrap = (object: object, keys: string[], prefix: string) => {
-          for (const key of keys) {
-            const descriptor = Object.getOwnPropertyDescriptor(object, key);
-            if (!descriptor?.writable || typeof descriptor.value !== "function") continue;
-            const original = descriptor.value;
-            Object.defineProperty(object, key, { ...descriptor, value: Object.assign(function (this: unknown, ...args: unknown[]) {
-              counts.set(prefix + key, (counts.get(prefix + key) ?? 0) + 1);
-              return Reflect.apply(original, this, args);
-            }, original) });
-            restore.push(() => Object.defineProperty(object, key, descriptor));
-          }
-        };
+        using calls = observeFsCalls();
+        const { counts } = calls;
         let promises = 0;
         // Exclude runner work that happens while the asynchronous rename is pending.
         const operation = new AsyncResource("fs-safe-move-budget");
@@ -58,9 +44,7 @@ describe("move filesystem call budgets", () => {
           if (type === "PROMISE") promises++;
         } });
         try {
-          wrap(fs, Object.keys(fs), "p.");
-          wrap(fsSync.realpathSync, ["native"], "s.realpathSync.");
-          wrap(fsSync, Object.keys(fsSync).filter(key => key.endsWith("Sync")), "s.");
+          calls.start();
           hook.enable();
           await Promise.resolve();
           expect(promises).toBe(0);
@@ -68,7 +52,7 @@ describe("move filesystem call budgets", () => {
         } finally {
           hook.disable();
           operation.emitDestroy();
-          for (const undo of restore.reverse()) undo();
+          calls.stop();
         }
         const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
         const asyncTotal = [...counts].reduce((sum, [name, count]) => sum + (name.startsWith("p.") ? count : 0), 0);

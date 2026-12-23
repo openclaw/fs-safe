@@ -1,4 +1,4 @@
-import { AsyncLocalStorage, createHook } from "node:async_hooks";
+import { createHook } from "node:async_hooks";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { tryReadJson, writeJson } from "../src/json.js";
 import { readRegularFile } from "../src/regular-file.js";
 import { readLocalFileSafely, root } from "../src/root.js";
 import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
+import { countAsyncResources, observeFsCalls } from "./helpers/fs-call-budget.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 // Measured fallback calls on macOS; allow two calls for platform variation,
@@ -119,50 +120,9 @@ describe.skipIf(process.platform === "win32")("fallback filesystem call budgets"
     const handle = await fs.open(path.join(directory, "r.txt"), "r");
     const prototype = Object.getPrototypeOf(handle);
     await handle.close();
-    const counts = new Map<string, number>();
-    const restore: Array<() => void> = [];
-    let counting = false;
-    let nonthrowingTargetProbes = 0;
-    let promises = 0;
-    const promiseScope = new AsyncLocalStorage<object>();
-    let currentScope: object;
-    const hook = createHook({ init(_, type) {
-      if (counting && type === "PROMISE" && promiseScope.getStore() === currentScope) promises++;
-    } });
-    hook.enable();
-    const wrap = (object: object, keys: string[], prefix: string) => {
-      for (const key of keys) {
-        const descriptor = Object.getOwnPropertyDescriptor(object, key);
-        if (!descriptor?.writable || typeof descriptor.value !== "function") continue;
-        const original = descriptor.value;
-        Object.defineProperty(object, key, {
-          ...descriptor,
-          value: Object.assign(function (this: unknown, ...args: unknown[]) {
-            if (counting) {
-              counts.set(prefix + key, (counts.get(prefix + key) ?? 0) + 1);
-              if (prefix === "s." && key === "statSync" &&
-                (args[1] as { throwIfNoEntry?: boolean } | undefined)?.throwIfNoEntry === false) nonthrowingTargetProbes++;
-            }
-            const result = Reflect.apply(original, this, args);
-            if (prefix === "p." && key === "open") {
-              return result.then((opened: object) => {
-                // FileHandle.close is an own property, not a prototype method.
-                wrap(opened, ["close"], "h.");
-                return opened;
-              });
-            }
-            return result;
-          }, original),
-        });
-        restore.push(() => Object.defineProperty(object, key, descriptor));
-      }
-    };
+    using calls = observeFsCalls(prototype);
+    const { counts } = calls;
     try {
-      wrap(fs, Object.keys(fs), "p.");
-      wrap(fsSync, ["fstat"], "c.");
-      wrap(fsSync.realpathSync, ["native"], "s.realpathSync.");
-      wrap(fsSync, Object.keys(fsSync).filter((key) => key.endsWith("Sync") && key !== "writeSync"), "s.");
-      wrap(prototype, Object.getOwnPropertyNames(prototype).filter((key) => key !== "constructor" && key !== "fd"), "h.");
       let createSequence = 0;
       const operations: Record<keyof typeof budgets, () => Promise<unknown>> = {
         "root.open": async () => { const opened = await safe.open("r.txt"); await opened.handle.close(); },
@@ -183,12 +143,9 @@ describe.skipIf(process.platform === "win32")("fallback filesystem call budgets"
       };
       for (const name of Object.keys(budgets) as Array<keyof typeof budgets>) {
         await operations[name]();
-        counts.clear();
-        nonthrowingTargetProbes = 0;
-        promises = 0;
-        currentScope = {};
-        counting = true;
-        try { await promiseScope.run(currentScope, operations[name]); } finally { counting = false; }
+        calls.start();
+        const { promises } = await countAsyncResources(operations[name]);
+        calls.stop();
         if (name in promiseBudgets) {
           expect.soft(promises, `${name} promises`).toBeLessThanOrEqual(promiseBudgets[name as keyof typeof promiseBudgets]);
         }
@@ -202,7 +159,7 @@ describe.skipIf(process.platform === "win32")("fallback filesystem call budgets"
         expect.soft(total, `${name}: ${total} calls; ${breakdown}`).toBeLessThanOrEqual(budgets[name]);
         expect.soft(asyncTotal, `${name}: ${asyncTotal} async calls; ${breakdown}`)
           .toBeLessThanOrEqual(asyncBudgets[name] + movedMetadata);
-        if (name === "root.create") expect.soft(nonthrowingTargetProbes).toBe(1);
+        if (name === "root.create") expect.soft(calls.nonthrowingTargetProbes).toBe(1);
         if (name === "root.create" || name === "createFileSync") {
           expect.soft(total, breakdown).toBe(name === "root.create" ? 34 : 10);
           expect.soft(asyncTotal, breakdown).toBe(name === "root.create" ? 3 + movedMetadata : 0);
@@ -227,9 +184,6 @@ describe.skipIf(process.platform === "win32")("fallback filesystem call budgets"
         }
       }
     } finally {
-      hook.disable();
-      counting = false;
-      for (const undo of restore.reverse()) undo();
       configureFsSafeNative({ mode: "auto" });
     }
   });
@@ -243,26 +197,10 @@ describe("synchronous copy admission budgets", () => {
     const directory = fsSync.realpathSync(await tempRoot("fs-safe-copy-budget-"));
     fsSync.mkdirSync(path.join(directory, "nested"));
     for (const parent of [directory, path.join(directory, "nested")]) fsSync.writeFileSync(path.join(parent, "input"), "hi");
-    const restore: Array<() => void> = [];
-    const counts = new Map<string, number>();
-    let counting = false;
-    const wrap = (object: object, keys: string[], prefix: string) => {
-      for (const key of keys) {
-        const descriptor = Object.getOwnPropertyDescriptor(object, key);
-        if (!descriptor?.writable || typeof descriptor.value !== "function") continue;
-        const original = descriptor.value;
-        Object.defineProperty(object, key, { ...descriptor, value: Object.assign(function (this: unknown, ...args: unknown[]) {
-          if (counting) counts.set(prefix + key, (counts.get(prefix + key) ?? 0) + 1);
-          return Reflect.apply(original, this, args);
-        }, original) });
-        restore.push(() => Object.defineProperty(object, key, descriptor));
-      }
-    };
     configureFsSafeNative({ mode: "off" });
     try {
-      wrap(fsSync.realpathSync, ["native"], "s.realpathSync.");
-      wrap(fsSync, Object.keys(fsSync).filter(key => key.endsWith("Sync")), "s.");
-      wrap(fs, Object.keys(fs), "p.");
+      using calls = observeFsCalls();
+      const { counts } = calls;
       for (const nested of [false, true]) for (const batched of [false, true]) {
         using batch = createRootFileCopyBatchSync();
         const parent = nested ? path.join(directory, "nested") : directory;
@@ -271,10 +209,9 @@ describe("synchronous copy admission budgets", () => {
           destination: { rootPath: directory, absolutePath: path.join(parent, `${nested}-${batched}-${suffix}`) },
         });
         if (batched) batch.copyFile(options("warmup")).close();
-        counts.clear();
-        counting = true;
+        calls.start();
         const copied = batched ? batch.copyFile(options("measured")) : copyRootFileSync(options("measured"));
-        counting = false;
+        calls.stop();
         copied.close();
         const detail = `${nested ? "nested" : "direct"} ${batched ? "batch" : "single"}: ${JSON.stringify([...counts])}`;
         const total = [...counts.values()].reduce((sum, value) => sum + value, 0);
@@ -288,8 +225,6 @@ describe("synchronous copy admission budgets", () => {
         expect.soft([...counts].filter(([key]) => key.startsWith("p.")), detail).toEqual([]);
       }
     } finally {
-      counting = false;
-      for (const undo of restore.reverse()) undo();
       configureFsSafeNative({ mode: "auto" });
     }
   });
