@@ -16,6 +16,12 @@ import {
 
 const { tempRoot } = useTempDirs();
 
+async function fixture(contents: string | Buffer, name = "payload.bin") {
+  const file = path.join(await tempRoot("fs-safe-hash-"), name);
+  await fs.writeFile(file, contents);
+  return file;
+}
+
 async function createFifo(filePath: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const child = spawn("mkfifo", [filePath]);
@@ -35,29 +41,21 @@ afterEach(async () => {
 
 describe("sha256File", () => {
   it("batches large fallback reads in bounded buffers", async () => {
-    const directory = await tempRoot("fs-safe-hash-");
-    const filePath = path.join(directory, "large.bin");
     const payload = Buffer.alloc(1024 * 1024, "x");
-    await fs.writeFile(filePath, payload);
+    const filePath = await fixture(payload, "large.bin");
     configureFsSafeNative({ mode: "off" });
-    const handle = await fs.open(filePath, "r");
+    await using handle = await fs.open(filePath, "r");
     const read = vi.spyOn(handle, "read");
-    try {
-      await expect(sha256File(handle)).resolves.toEqual({
-        bytes: payload.length,
-        digest: createHash("sha256").update(payload).digest("hex"),
-      });
-      expect(read.mock.calls.length).toBeLessThanOrEqual(5);
-      for (const call of read.mock.calls) expect(call[2]).toBeLessThanOrEqual(256 * 1024);
-    } finally {
-      await handle.close();
-    }
+    await expect(sha256File(handle)).resolves.toEqual({
+      bytes: payload.length,
+      digest: createHash("sha256").update(payload).digest("hex"),
+    });
+    expect(read.mock.calls.length).toBeLessThanOrEqual(5);
+    for (const call of read.mock.calls) expect(call[2]).toBeLessThanOrEqual(256 * 1024);
   });
 
   it("streams a path through the JavaScript fallback", async () => {
-    const root = await tempRoot("fs-safe-hash-");
-    const filePath = path.join(root, "payload.bin");
-    await fs.writeFile(filePath, "abc");
+    const filePath = await fixture("abc");
     configureFsSafeNative({ mode: "off" });
 
     await expect(sha256File(filePath)).resolves.toEqual({
@@ -69,42 +67,34 @@ describe("sha256File", () => {
   it.each(["read", "stat", "native"] as const)(
     "keeps a caller-owned handle open and its offset unchanged on %s failure",
     async (failureAt) => {
-      const root = await tempRoot("fs-safe-hash-");
-      const filePath = path.join(root, "position.bin");
-      await fs.writeFile(filePath, "abcdef");
-      const handle = await fs.open(filePath, "r");
+      const filePath = await fixture("abcdef", "position.bin");
+      await using handle = await fs.open(filePath, "r");
       const failure = new Error("hash failed");
       configureFsSafeNative({ mode: failureAt === "native" ? "auto" : "off" });
-      try {
-        await handle.read(Buffer.alloc(2), 0, 2, null);
-        const close = vi.spyOn(handle, "close");
-        const open = vi.spyOn(fs, "open");
-        const lstat = vi.spyOn(fsSync, "lstatSync");
-        if (failureAt === "native") {
-          const nativeHash = vi.fn(async () => { throw failure; });
-          __setNativeLoaderForTest(() => ({ sha256File: nativeHash, closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
-        } else if (failureAt === "stat") {
-          vi.spyOn(fsSync, "fstatSync").mockImplementationOnce(() => { throw failure; });
-        } else {
-          vi.spyOn(handle, failureAt).mockRejectedValueOnce(failure);
-        }
-        await expect(sha256File(handle)).rejects.toBe(failure);
-        expect(close).not.toHaveBeenCalled();
-        expect(open).not.toHaveBeenCalled();
-        expect(lstat).not.toHaveBeenCalled();
-        const next = Buffer.alloc(1);
-        await handle.read(next, 0, next.length, null);
-        expect(next.toString()).toBe("c");
-      } finally {
-        await handle.close();
+      await handle.read(Buffer.alloc(2), 0, 2, null);
+      const close = vi.spyOn(handle, "close");
+      const open = vi.spyOn(fs, "open");
+      const lstat = vi.spyOn(fsSync, "lstatSync");
+      if (failureAt === "native") {
+        const nativeHash = vi.fn(async () => { throw failure; });
+        __setNativeLoaderForTest(() => ({ sha256File: nativeHash, closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
+      } else if (failureAt === "stat") {
+        vi.spyOn(fsSync, "fstatSync").mockImplementationOnce(() => { throw failure; });
+      } else {
+        vi.spyOn(handle, failureAt).mockRejectedValueOnce(failure);
       }
+      await expect(sha256File(handle)).rejects.toBe(failure);
+      expect(close).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+      expect(lstat).not.toHaveBeenCalled();
+      const next = Buffer.alloc(1);
+      await handle.read(next, 0, next.length, null);
+      expect(next.toString()).toBe("c");
     },
   );
 
   it.each(["ELOOP", "EACCES"])("preserves open failure mapping for %s", async (code) => {
-    const root = await tempRoot("fs-safe-hash-");
-    const filePath = path.join(root, "payload.bin");
-    await fs.writeFile(filePath, "abc");
+    const filePath = await fixture("abc");
     const failure = Object.assign(new Error("open failed"), { code });
     const realOpen = fs.open.bind(fs);
     const open = vi.spyOn(fs, "open").mockImplementation(async (...args) => {
@@ -125,9 +115,7 @@ describe("sha256File", () => {
   it.each(["read", "native"].flatMap((failureAt) =>
     [new Error("hash failed"), undefined].map((failure) => ({ failureAt, failure })),
   ))("preserves $failureAt failure when its owned close also fails: $failure", async ({ failureAt, failure }) => {
-    const root = await tempRoot("fs-safe-hash-");
-    const filePath = path.join(root, "payload.bin");
-    await fs.writeFile(filePath, "abc");
+    const filePath = await fixture("abc");
     configureFsSafeNative({ mode: failureAt === "native" ? "auto" : "off" });
     const nativeHash = vi.fn(async () => { throw failure; });
     __setNativeLoaderForTest(() => ({ sha256File: nativeHash, closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
@@ -158,9 +146,7 @@ describe("sha256File", () => {
   });
 
   it("uses the native async hash when the binding is available", async () => {
-    const root = await tempRoot("fs-safe-hash-");
-    const filePath = path.join(root, "native.bin");
-    await fs.writeFile(filePath, "native");
+    const filePath = await fixture("native", "native.bin");
     const nativeHash = vi.fn(async () => ({ bytes: 6, digest: "native-digest" }));
     __setNativeLoaderForTest(
       () => ({ sha256File: nativeHash, closeOwnedFd: vi.fn() }) as unknown as NativeBinding,
@@ -179,15 +165,11 @@ describe("sha256File", () => {
     await fs.writeFile(file, "abc");
     const nativeHash = vi.fn(async (..._args: unknown[]) => ({ bytes: 3, digest: "digest" }));
     __setNativeLoaderForTest(() => ({ sha256File: nativeHash, closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
-    const handle = await fs.open(file, "r");
-    try {
-      await sha256File(handle);
-      await sha256File(file);
-      expect(nativeHash.mock.calls.map((call) => call[3])).toEqual([false, true]);
-      expect(handle.fd).toBeGreaterThanOrEqual(0);
-    } finally {
-      await handle.close();
-    }
+    await using handle = await fs.open(file, "r");
+    await sha256File(handle);
+    await sha256File(file);
+    expect(nativeHash.mock.calls.map((call) => call[3])).toEqual([false, true]);
+    expect(handle.fd).toBeGreaterThanOrEqual(0);
   });
 
   itPosix("rejects symbolic-link path inputs", async () => {

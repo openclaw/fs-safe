@@ -61,6 +61,27 @@ class HashScratch {
   }
 }
 
+function normalizeHashOptions(options: Sha256FileOptions) {
+  const signal = options.signal;
+  signal?.throwIfAborted();
+  return {
+    maxBytes: normalizeMaxBytes(options.maxBytes),
+    signal,
+    zeroRanges: normalizeZeroRanges(options.zeroRanges),
+  };
+}
+
+function hashInputStat(fd: number, maxBytes: number) {
+  const stat = fsSync.fstatSync(fd);
+  if (!stat.isFile()) {
+    throw new FsSafeError("not-file", "SHA-256 input is not a regular file");
+  }
+  if (stat.size > maxBytes) {
+    throw new FsSafeError("too-large", `SHA-256 input exceeds ${maxBytes} bytes`);
+  }
+  return stat;
+}
+
 export async function hashFileHandle(
   handle: FileHandle,
   native: NativeBinding | undefined = getNativeBinding(),
@@ -68,14 +89,9 @@ export async function hashFileHandle(
   ownsPosition = false,
 ): Promise<Sha256FileResult> {
   signal?.throwIfAborted();
-  const ranges = normalizeZeroRanges(zeroRanges);
-  const stat = fsSync.fstatSync(handle.fd);
-  if (!stat.isFile()) {
-    throw new FsSafeError("not-file", "SHA-256 input is not a regular file");
-  }
-  if (stat.size > maxBytes) {
-    throw new FsSafeError("too-large", `SHA-256 input exceeds ${maxBytes} bytes`);
-  }
+  // Public callers already normalized the ranges. Publication supplies no options.
+  const ranges = zeroRanges ?? normalizeZeroRanges(undefined);
+  const stat = hashInputStat(handle.fd, maxBytes);
   const hasher = ranges.length === 0 ? selectNativeBinding(native, "sha256File") : undefined;
   if (hasher) {
     // A completed N-API task can mask later aborts on the same signal.
@@ -202,13 +218,7 @@ export async function sha256File(
   input: Sha256FileInput,
   options: Sha256FileOptions = {},
 ): Promise<Sha256FileResult> {
-  const signal = options.signal;
-  signal?.throwIfAborted();
-  const normalized = {
-    maxBytes: normalizeMaxBytes(options.maxBytes),
-    signal,
-    zeroRanges: normalizeZeroRanges(options.zeroRanges),
-  };
+  const normalized = normalizeHashOptions(options);
   return typeof input === "string"
     ? await hashPath(input, normalized)
     : await hashFileHandle(input, getNativeBinding(), normalized);
@@ -216,17 +226,10 @@ export async function sha256File(
 
 function hashDescriptorSync(
   fd: number,
-  { maxBytes = Infinity, signal, zeroRanges }: Sha256FileOptions,
+  { maxBytes = Infinity, signal, zeroRanges: ranges }: ReturnType<typeof normalizeHashOptions>,
 ): Sha256FileResult {
   signal?.throwIfAborted();
-  const ranges = normalizeZeroRanges(zeroRanges);
-  const stat = fsSync.fstatSync(fd);
-  if (!stat.isFile()) {
-    throw new FsSafeError("not-file", "SHA-256 input is not a regular file");
-  }
-  if (stat.size > maxBytes) {
-    throw new FsSafeError("too-large", `SHA-256 input exceeds ${maxBytes} bytes`);
-  }
+  const stat = hashInputStat(fd, maxBytes);
   const hash = createHash("sha256");
   using scratch = new HashScratch(Math.min(256 * 1024, Math.max(1, stat.size + 1), maxBytes + 1));
   let buffer = scratch.buffer;
@@ -258,7 +261,7 @@ function hashDescriptorSync(
   }
 }
 
-function hashPathSync(filePath: string, options: Sha256FileOptions): Sha256FileResult {
+function hashPathSync(filePath: string, options: ReturnType<typeof normalizeHashOptions>): Sha256FileResult {
   assertNoWindowsPathAlias(filePath, "filesystem", "SHA-256 path uses a Windows filesystem namespace alias");
   const before = inspectFileIdentitySync(() => hashPathIdentity(filePath));
   let fd: number;
@@ -286,13 +289,7 @@ export function sha256FileSync(
   input: Sha256FileSyncInput,
   options: Sha256FileOptions = {},
 ): Sha256FileResult {
-  const signal = options.signal;
-  signal?.throwIfAborted();
-  const normalized = {
-    maxBytes: normalizeMaxBytes(options.maxBytes),
-    signal,
-    zeroRanges: normalizeZeroRanges(options.zeroRanges),
-  };
+  const normalized = normalizeHashOptions(options);
   return typeof input === "string"
     ? hashPathSync(input, normalized)
     : hashDescriptorSync(input, normalized);
