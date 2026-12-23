@@ -6,6 +6,7 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import { __resetNativeLoaderForTest } from "../src/native.js";
 import { writeSiblingTempFile } from "../src/sibling-temp.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
+import { errno } from "./helpers/errno.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -17,10 +18,6 @@ afterEach(() => {
   __resetNativeLoaderForTest();
   __cleanupRegisteredTempPathsForTest();
 });
-
-function errno(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(code), { code });
-}
 
 async function fixture(syncTempFile = false) {
   const dir = await tempRoot("fs-safe-private-open-");
@@ -39,7 +36,11 @@ async function fixture(syncTempFile = false) {
     },
     resolveFinalPath: () => final,
   });
-  return { candidate: () => candidate, dir, final, publish };
+  async function expectUnpublished(link: ReturnType<typeof vi.spyOn>) {
+    expect(link).not.toHaveBeenCalled();
+    expect(await fs.readFile(final, "utf8")).toBe("old");
+  }
+  return { candidate: () => candidate, dir, final, publish, expectUnpublished };
 }
 
 it.skipIf(process.platform !== "win32")(
@@ -72,14 +73,18 @@ it.skipIf(process.platform !== "win32")(
   },
 );
 
+function windowsFixture(syncTempFile = false) {
+  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  return fixture(syncTempFile);
+}
+
 it.each([
   { code: "EACCES", syncTempFile: false, expected: fsSync.constants.O_RDONLY },
   { code: "EPERM", syncTempFile: false, expected: fsSync.constants.O_RDONLY },
   { code: "EBUSY", syncTempFile: false, expected: fsSync.constants.O_RDONLY },
   { code: "EACCES", syncTempFile: true, expected: fsSync.constants.O_RDWR },
 ])("falls back from a write-only $code denial before admission", async ({ code, syncTempFile, expected }) => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  const target = await fixture(syncTempFile);
+  const target = await windowsFixture(syncTempFile);
   const realOpen = fs.open.bind(fs);
   const sourceFlags: number[] = [];
   vi.spyOn(fs, "open").mockImplementation(async (...args: Parameters<typeof fs.open>) => {
@@ -98,8 +103,7 @@ it.each([
 it.each(["EACCES", "EPERM"])(
   "retains the provisional descriptor until provider-compatible admission completes after %s",
   async (metadataCode) => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  const target = await fixture();
+  const target = await windowsFixture();
   const realOpen = fs.open.bind(fs);
   const realFstat = fsSync.fstatSync.bind(fsSync);
   const realLstat = fsSync.lstatSync.bind(fsSync);
@@ -170,8 +174,7 @@ it.each(["EACCES", "EPERM"])(
 it.each(["identity", "EIO", "EBUSY"] as const)(
   "does not fall back after a write-only descriptor %s failure",
   async (failure) => {
-    vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-    const target = await fixture();
+    const target = await windowsFixture();
     const realOpen = fs.open.bind(fs);
     const realFstat = fsSync.fstatSync.bind(fsSync);
     let provisionalFd = -1;
@@ -188,7 +191,8 @@ it.each(["identity", "EIO", "EBUSY"] as const)(
       const stat = realFstat(...args);
       if (args[0] !== provisionalFd) return stat;
       if (failure !== "identity") throw errno(failure);
-      return Object.assign(stat, { ino: stat.ino + 1n });
+      expect(typeof stat.ino).toBe("bigint");
+      return Object.assign(stat, { ino: BigInt(stat.ino) + 1n });
     });
 
     const pending = target.publish((file) => fs.writeFile(file, "new"));
@@ -236,19 +240,16 @@ function simulateProvisionalClose(
 }
 
 it("aborts before linking when the provisional descriptor cannot close", async () => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  const target = await fixture();
+  const target = await windowsFixture();
   const closeFailure = new Error("provisional close failed");
   const link = simulateProvisionalClose(target.candidate, () => { throw closeFailure; });
 
   await expect(target.publish((file) => fs.writeFile(file, "new"))).rejects.toBe(closeFailure);
-  expect(link).not.toHaveBeenCalled();
-  expect(await fs.readFile(target.final, "utf8")).toBe("old");
+  await target.expectUnpublished(link);
 });
 
 it("re-admits the source after closing a provisional descriptor", async () => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  const target = await fixture();
+  const target = await windowsFixture();
   const link = simulateProvisionalClose(target.candidate, () => {
     fsSync.renameSync(target.candidate(), `${target.candidate()}.original`);
     fsSync.writeFileSync(target.candidate(), "replacement");
@@ -257,13 +258,11 @@ it("re-admits the source after closing a provisional descriptor", async () => {
   await expect(target.publish((file) => fs.writeFile(file, "new"))).rejects.toMatchObject({
     code: "path-mismatch",
   });
-  expect(link).not.toHaveBeenCalled();
-  expect(await fs.readFile(target.final, "utf8")).toBe("old");
+  await target.expectUnpublished(link);
 });
 
 it("aggregates fallback admission and both descriptor close failures before linking", async () => {
-  vi.spyOn(process, "platform", "get").mockReturnValue("win32");
-  const target = await fixture();
+  const target = await windowsFixture();
   const admissionFailure = errno("EIO");
   const fallbackCloseFailure = new Error("fallback close failed");
   const provisionalCloseFailure = new Error("provisional close failed");
@@ -277,6 +276,5 @@ it("aggregates fallback admission and both descriptor close failures before link
     fallbackCloseFailure,
     provisionalCloseFailure,
   ]);
-  expect(link).not.toHaveBeenCalled();
-  expect(await fs.readFile(target.final, "utf8")).toBe("old");
+  await target.expectUnpublished(link);
 });
