@@ -4,6 +4,7 @@
 
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
 - Prevent `accessFrom` from leaking an open directory descriptor if a metadata read fails.
+- Apply normal `mkdir` path checks to both `accessFrom` paths before creating parents and keep literal `./~/` directories intact.
 
 ## 0.30.0 - 2026-12-23
 
