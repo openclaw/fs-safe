@@ -127,7 +127,8 @@ for newline handling and creation modes.
 [Creation](creation.md) for permission checks and native requirements.
 `mkdir(rel, { accessFrom: { path: sourceRel, exclusiveAccess: true } })` creates an empty directory with the
 source directory's owner, group, permission bits, and supported ACLs. Both paths
-belong to the same Root, and their routes must contain no symlinks. Missing
+belong to the same Root, their routes must contain no symlinks, and directory
+metadata snapshots require readable directories. Missing
 parents use ordinary `mkdir` semantics. The new directory is created with owner-only
 access, given the source access policy, and published without replacement; an existing destination succeeds only when
 its access settings already match. Existing entries and their contents are never
@@ -147,7 +148,7 @@ POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and
 reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS requires
 effective UID 0 to observe legacy unknown ownership exactly, and supports local
 APFS and HFS volumes with ownership enabled and directories without
-extended ACL entries. Other platforms and unsupported ACL policies return
+extended ACL entries, including on the newly created stage. Other platforms and unsupported ACL policies return
 `helper-unavailable`. Atomic no-replace rename is required; there is no ordinary
 rename fallback. Insufficient ownership privileges return
 `permission-denied`, and a different existing access policy returns
