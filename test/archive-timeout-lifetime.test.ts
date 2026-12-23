@@ -4,40 +4,16 @@ import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractArchive } from "../src/archive.js";
 import { withExtractionDeadline } from "../src/archive-deadline.js";
-import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/native-config.js";
-import {
-  __loadBundledNativeForTest,
-  __resetNativeLoaderForTest,
-  __setNativeLoaderForTest,
-  type NativeBinding,
-} from "../src/native.js";
+import { archiveBackends } from "./helpers/archive-backends.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { tarFixture } from "./helpers/archive-fuzz.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch (error) {
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-}
-
+const { backends, useBackend, resetBackend } = archiveBackends("required-env");
 const { tempRoot: createTempRoot } = useTempDirs();
-const backends = native ? (["native", "javascript"] as const) : (["javascript"] as const);
-
-function useBackend(backend: (typeof backends)[number]): void {
-  if (backend === "native") {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-  } else {
-    configureFsSafeNative({ mode: "off" });
-  }
-}
-
 afterEach(() => {
   __setFsSafeTestHooksForTest(undefined);
-  __resetFsSafeNativeConfigForTest();
-  __resetNativeLoaderForTest();
+  resetBackend();
   vi.restoreAllMocks();
 });
 

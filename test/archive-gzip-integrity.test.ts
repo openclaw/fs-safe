@@ -7,6 +7,7 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { tarFixture } from "./helpers/archive-fuzz.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -33,12 +34,7 @@ for (const mode of ["off", "require"] as const) {
 
     async function fixture(bytes: Buffer) {
       const directory = await tempRoot("fs-safe-gzip-integrity-");
-      const archivePath = path.join(directory, "fixture.tar.gz");
-      const destDir = path.join(directory, "output");
-      await fs.writeFile(archivePath, bytes);
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      return { archivePath, destDir, timeoutMs: 10_000 };
+      return { ...await archiveWithSentinel(directory, "fixture.tar.gz", bytes), timeoutMs: 10_000 };
     }
 
     it("extracts and reads a complete gzip member", async () => {
@@ -51,8 +47,7 @@ for (const mode of ["off", "require"] as const) {
     it.each(damaged)("rejects $name before publishing or returning entry bytes", async ({ bytes }) => {
       const options = await fixture(bytes);
       await expect(extractArchive(options)).rejects.toThrow();
-      expect(await fs.readdir(options.destDir)).toEqual(["sentinel"]);
-      expect(await fs.readFile(path.join(options.destDir, "sentinel"), "utf8")).toBe("unchanged");
+      await expectUnpublished(options.destDir);
       await expect(readArchiveEntry(options.archivePath, "value.txt", { maxBytes: 7 })).rejects.toThrow();
     });
   });

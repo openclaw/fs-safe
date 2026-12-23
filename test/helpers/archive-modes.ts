@@ -1,7 +1,24 @@
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
+import { useSuiteFixture } from "./suite-fixture.js";
 import { tarFixture } from "./archive-fuzz.js";
+
+export function useModeSuite(prefix: string, reset: () => void) {
+  let suiteDir: string | undefined;
+  const run = useSuiteFixture(async () => {
+    suiteDir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+    return fs.realpath(suiteDir);
+  }, async () => {
+    if (suiteDir) await removeModeFixture(suiteDir);
+  });
+  return (operation: (directory: string) => Promise<void>) => run(async directory => {
+    // A timeout must not reset hooks while publication is still running.
+    try { await operation(directory); }
+    finally { reset(); }
+  });
+}
 
 export type ModeEntry = { path: string; mode?: number | null; directory?: boolean };
 

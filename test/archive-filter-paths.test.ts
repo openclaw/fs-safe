@@ -10,6 +10,7 @@ import { tarFixture, type TarFixtureEntry } from "./helpers/archive-fuzz.js";
 import { paxHeader } from "./helpers/archive-pax.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
 import { unicodePath, zipRecords } from "./helpers/zip-records.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -44,17 +45,11 @@ for (const mode of ["off", "require"] as const) {
 
     async function setup(bytes: Buffer, kind: "zip" | "tar") {
       const root = await tempRoot("fs-safe-filter-paths-");
-      const archivePath = path.join(root, `fixture.${kind}`);
-      const destDir = path.join(root, "out");
-      await fs.writeFile(archivePath, bytes);
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      return { archivePath, destDir, kind, timeoutMs: 10_000 };
+      return { ...await archiveWithSentinel(root, `fixture.${kind}`, bytes), kind, timeoutMs: 10_000 };
     }
 
     async function unchanged(destDir: string) {
-      expect(await fs.readdir(destDir)).toEqual(["sentinel"]);
-      expect(await fs.readFile(path.join(destDir, "sentinel"), "utf8")).toBe("unchanged");
+      await expectUnpublished(destDir);
       if (mode === "require") expect(extractNative).not.toHaveBeenCalled();
     }
 
@@ -98,8 +93,7 @@ for (const mode of ["off", "require"] as const) {
 
           expect(entryFilter).toHaveBeenCalledTimes(1);
           expect(await fs.readdir(options.destDir)).toEqual([]);
-          expect(await fs.readdir(admittedDestination)).toEqual(["sentinel"]);
-          expect(await fs.readFile(path.join(admittedDestination, "sentinel"), "utf8")).toBe("unchanged");
+          await expectUnpublished(admittedDestination);
         });
 
         it.each(aliases)("blocks excluded subtree alias %s before and after stripping", async (alias) => {
