@@ -3,17 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { configureFsSafeNative, root } from "../src/index.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest } from "../src/native.js";
+import { __resetNativeLoaderForTest } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useSuiteFixture } from "./helpers/suite-fixture.js";
 
-let nativeAvailable = false;
-try {
-  __loadBundledNativeForTest();
-  nativeAvailable = true;
-} catch (error) {
-  // JS-only jobs may omit bindings; an explicitly required native run must fail.
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-}
+const nativeAvailable = Boolean(loadTestNative("required-env"));
 
 let suiteDir: string | undefined;
 const runFixture = useSuiteFixture(async () => {

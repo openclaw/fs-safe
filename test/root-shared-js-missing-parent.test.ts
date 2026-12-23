@@ -24,6 +24,25 @@ afterEach(() => {
   __resetNativeLoaderForTest();
 });
 
+function denyPrefix(directory: string) {
+  return { denyMutations: { prefixes: [path.join(directory, "denied")] }, mutationSymlinks: "reject" as const };
+}
+
+function updateOptions(directory: string) {
+  return { writeMode: "update" as const, ...denyPrefix(directory) };
+}
+
+function parentAtDepth(directory: string, first: string, depth: number) {
+  return path.join(directory, first, ...Array.from({ length: depth - 1 }, (_, index) => `d${index}`));
+}
+
+async function existingParent(prefix: string) {
+  const directory = await tempRoot(prefix);
+  const parent = path.join(directory, "existing");
+  await fs.mkdir(parent);
+  return { directory, target: path.join(parent, "value"), safe: await root(directory) };
+}
+
 describeNode("shared JavaScript missing-parent admission", () => {
   it.each(["mkdir", "append", "openWritable"] as const)("fails closed for %s without the required addon", async operation => {
     __setNativeLoaderForTest(() => { throw new Error("addon unavailable"); });
@@ -48,12 +67,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
     const outsidePolicy = path.join(path.dirname(directory), "outside-policy", "denied");
 
     for (const depth of [1, 8]) {
-      const target = path.join(
-        directory,
-        `missing-${depth}`,
-        ...Array.from({ length: depth - 1 }, (_, index) => `d${index}`),
-        "value",
-      );
+      const target = path.join(parentAtDepth(directory, `missing-${depth}`, depth), "value");
       const opened = await safe.openWritable(path.relative(directory, target), {
         writeMode: "update",
         denyMutations: { prefixes: [outsidePolicy] },
@@ -75,70 +89,44 @@ describeNode("shared JavaScript missing-parent admission", () => {
       configureFsSafeNative({ mode });
       const directory = await tempRoot(`fs-safe-shared-policy-receipt-${mode}-`);
       const safe = await root(directory);
-      let probes = 0;
-      let reusedProbes = 0;
-      let sharedAuthorizes = 0;
-      let successfulAdvances = 0;
+      const probes = vi.fn();
+      const authorizes = vi.fn();
+      const advances = vi.fn();
       const counts = observeMutationAuthorizations({
-        afterSharedProbe(_request, reused) {
-          probes += 1;
-          if (reused) reusedProbes += 1;
-        },
-        beforeSharedAuthorize() {
-          sharedAuthorizes += 1;
-        },
-        afterSharedAdvance(advanced) {
-          if (advanced) successfulAdvances += 1;
-        },
+        afterSharedProbe: probes,
+        beforeSharedAuthorize: authorizes,
+        afterSharedAdvance: advances,
       });
       const resolve = vi.spyOn(context, "resolvePathInRoot");
       const lstat = vi.spyOn(fsSync, "lstatSync");
       const authorizations: number[] = [];
-      const sharedAuthorizations: number[] = [];
-      const sharedProbes: number[] = [];
-      const sharedReuses: number[] = [];
-      const advances: number[] = [];
       const resolutions: number[] = [];
       const observations: number[] = [];
       let previous = 0;
 
       for (const depth of [1, 8, 32]) {
-        const target = path.join(
-          directory,
-          `receipt-${mode}-${depth}`,
-          ...Array.from({ length: depth - 1 }, (_, index) => `d${index}`),
-          "value",
-        );
+        const target = path.join(parentAtDepth(directory, `receipt-${mode}-${depth}`, depth), "value");
         resolve.mockClear();
         lstat.mockClear();
-        const opened = await safe.openWritable(path.relative(directory, target), {
-          writeMode: "update",
-          denyMutations: { prefixes: [path.join(directory, "denied")] },
-          mutationSymlinks: "reject",
-        });
+        const opened = await safe.openWritable(path.relative(directory, target), updateOptions(directory));
         await opened.handle.close();
         expect((await fs.lstat(target)).isFile()).toBe(true);
         const total = [...counts.values()].reduce((sum, count) => sum + count, 0);
         authorizations.push(total - previous);
         previous = total;
-        sharedAuthorizations.push(sharedAuthorizes);
-        sharedProbes.push(probes);
-        sharedReuses.push(reusedProbes);
-        advances.push(successfulAdvances);
-        sharedAuthorizes = 0;
-        probes = 0;
-        reusedProbes = 0;
-        successfulAdvances = 0;
         resolutions.push(resolve.mock.calls.length);
         observations.push(lstat.mock.calls.length);
+        expect(authorizes).toHaveBeenCalledTimes(1);
+        expect(probes).toHaveBeenCalledTimes(depth);
+        expect(probes.mock.calls.filter(([, reused]) => reused)).toHaveLength(depth - 1);
+        expect(advances.mock.calls.filter(([advanced]) => advanced)).toHaveLength(depth);
+        authorizes.mockClear();
+        probes.mockClear();
+        advances.mockClear();
       }
 
       expect(new Set(authorizations).size).toBe(1);
       expect(new Set(resolutions).size).toBe(1);
-      expect(sharedAuthorizations).toEqual([1, 1, 1]);
-      expect(sharedProbes).toEqual([1, 8, 32]);
-      expect(sharedReuses).toEqual([0, 7, 31]);
-      expect(advances).toEqual([1, 8, 32]);
       expect(authorizations[0]).toBeGreaterThan(0);
       expect(resolutions[0]).toBeGreaterThan(0);
       expect(observations[2]!).toBeLessThan(observations[1]! * 6);
@@ -159,11 +147,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
         await fs.mkdir(path.join(directory, ...parts.slice(0, depth / 2)), { recursive: true });
         const relative = path.join(...parts, "value");
         resolve.mockClear();
-        const opened = await safe.openWritable(relative, {
-          writeMode: "update",
-          denyMutations: { prefixes: [path.join(directory, "denied")] },
-          mutationSymlinks: "reject",
-        });
+        const opened = await safe.openWritable(relative, updateOptions(directory));
         await opened.handle.close();
         resolutions.push(resolve.mock.calls.length);
         expect((await fs.lstat(path.join(directory, relative))).isFile()).toBe(true);
@@ -186,19 +170,12 @@ describeNode("shared JavaScript missing-parent admission", () => {
       const mkdirs: number[] = [];
 
       for (const depth of [1, 8, 32]) {
-        const parent = path.join(
-          directory,
-          `existing-${depth}`,
-          ...Array.from({ length: depth - 1 }, (_, index) => `d${index}`),
-        );
+        const parent = parentAtDepth(directory, `existing-${depth}`, depth);
         await fs.mkdir(parent, { recursive: true });
         const target = path.join(parent, "value");
         resolve.mockClear();
         mkdir.mockClear();
-        await safe.mkdir(path.relative(directory, target), {
-          denyMutations: { prefixes: [path.join(directory, "denied")] },
-          mutationSymlinks: "reject",
-        });
+        await safe.mkdir(path.relative(directory, target), denyPrefix(directory));
         resolutions.push(resolve.mock.calls.length);
         mkdirs.push(mkdir.mock.calls.length);
         expect((await fs.lstat(target)).isDirectory()).toBe(true);
@@ -222,10 +199,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
     const safe = await root(directory);
     const relative = path.join("one", "two", "three", "value");
     const target = path.join(directory, relative);
-    const options = {
-      denyMutations: { prefixes: [path.join(directory, "denied")] },
-      mutationSymlinks: "reject" as const,
-    };
+    const options = denyPrefix(directory);
 
     if (operation === "openWritable") {
       const opened = await safe.openWritable(relative, { ...options, writeMode: "update" });
@@ -234,26 +208,11 @@ describeNode("shared JavaScript missing-parent admission", () => {
       await safe.append(relative, "payload", { ...options, durable: false });
     } else if (operation === "mkdir") {
       await safe.mkdir(relative, options);
-    } else if (operation === "write-overwrite") {
-      await safe.write(relative, Buffer.from("payload"), {
-        ...options,
-        durable: false,
-        overwrite: true,
-        renameIdentity: "verify-content-with-lock",
-      });
-    } else if (operation === "write-exclusive") {
-      await safe.write(relative, Buffer.from("payload"), {
-        ...options,
-        durable: false,
-        overwrite: false,
-        renameIdentity: "verify-content-with-lock",
-      });
     } else {
-      await safe.create(relative, Buffer.from("payload"), {
-        ...options,
-        durable: false,
-        renameIdentity: "verify-content-with-lock",
-      });
+      const publish = { ...options, durable: false, renameIdentity: "verify-content-with-lock" as const };
+      const data = Buffer.from("payload");
+      if (operation === "create") await safe.create(relative, data, publish);
+      else await safe.write(relative, data, { ...publish, overwrite: operation === "write-overwrite" });
     }
 
     const stat = await fs.lstat(target);
@@ -270,11 +229,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
       const directory = await tempRoot("fs-safe-shared-policy-receipt-eexist-");
       const safe = await root(directory);
       const resolve = vi.spyOn(context, "resolvePathInRoot");
-      const options = {
-        writeMode: "update" as const,
-        denyMutations: { prefixes: [path.join(directory, "denied")] },
-        mutationSymlinks: "reject" as const,
-      };
+      const options = updateOptions(directory);
       const ordinary = await safe.openWritable(path.join("ordinary", "one", "two", "value"), options);
       await ordinary.handle.close();
       const ordinaryResolutions = resolve.mock.calls.length;
@@ -302,11 +257,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
 
   it("reclassifies an exact-parent file collision without a second mutation", async () => {
     configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-shared-policy-exact-parent-collision-");
-    const parent = path.join(directory, "existing");
-    const target = path.join(parent, "value");
-    await fs.mkdir(parent);
-    const safe = await root(directory);
+    const { directory, target, safe } = await existingParent("fs-safe-shared-policy-exact-parent-collision-");
     const realMkdir = fs.mkdir.bind(fs);
     let raced = false;
     vi.spyOn(fs, "mkdir").mockImplementation((async (...args: Parameters<typeof fs.mkdir>) => {
@@ -318,10 +269,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
       return await realMkdir(...args);
     }) as typeof fs.mkdir);
 
-    await expect(safe.mkdir(path.relative(directory, target), {
-      denyMutations: { prefixes: [path.join(directory, "denied")] },
-      mutationSymlinks: "reject",
-    })).rejects.toMatchObject({ code: "not-file" });
+    await expect(safe.mkdir(path.relative(directory, target), denyPrefix(directory))).rejects.toMatchObject({ code: "not-file" });
 
     expect(raced).toBe(true);
     expect(await fs.readFile(target, "utf8")).toBe("collision");
@@ -329,17 +277,12 @@ describeNode("shared JavaScript missing-parent admission", () => {
 
   it("keeps a live mkdir authority callback ahead of exact-parent mutation", async () => {
     configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-shared-policy-exact-parent-authority-");
-    const parent = path.join(directory, "existing");
-    const target = path.join(parent, "value");
-    await fs.mkdir(parent);
-    const safe = await root(directory);
+    const { directory, target, safe } = await existingParent("fs-safe-shared-policy-exact-parent-authority-");
     const revoked = new Error("authority revoked");
     let calls = 0;
 
     await expect(safe.mkdir(path.relative(directory, target), {
-      denyMutations: { prefixes: [path.join(directory, "denied")] },
-      mutationSymlinks: "reject",
+      ...denyPrefix(directory),
       assertBeforeMutation() {
         calls += 1;
         throw revoked;
@@ -396,11 +339,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
       });
       const safe = await root(directory);
 
-      await expect(safe.openWritable(path.join("one", "two", "value"), {
-        writeMode: "update",
-        denyMutations: { prefixes: [path.join(directory, "denied")] },
-        mutationSymlinks: "reject",
-      })).rejects.toMatchObject({ code: "path-mismatch" });
+      await expect(safe.openWritable(path.join("one", "two", "value"), updateOptions(directory))).rejects.toMatchObject({ code: "path-mismatch" });
 
       expect(replaced).toBe(true);
       expect(await fs.readdir(first)).toEqual([]);
@@ -428,11 +367,7 @@ describeNode("shared JavaScript missing-parent admission", () => {
       });
       const safe = await root(directory);
 
-      await expect(safe.openWritable(path.join("one", "two", "value"), {
-        writeMode: "update",
-        denyMutations: { prefixes: [path.join(directory, "denied")] },
-        mutationSymlinks: "reject",
-      })).rejects.toMatchObject({ code: attack });
+      await expect(safe.openWritable(path.join("one", "two", "value"), updateOptions(directory))).rejects.toMatchObject({ code: attack });
 
       expect(injected).toBe(true);
       expect(await fs.readFile(target, "utf8")).toBe("injected");
