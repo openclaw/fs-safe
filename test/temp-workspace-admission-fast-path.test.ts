@@ -1,11 +1,13 @@
-import fsSync, { type BigIntStats } from "node:fs";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { tempWorkspace, tempWorkspaceSync, type TempWorkspaceOptions } from "../src/temp.js";
+import {
+  isWorkspaceChild, observeFirstChild, observeSyncOpen, projectSafeIdentity,
+  tempWorkspaceSyncWithUmask022, useWorkspaceFixture, workspaceCreators,
+} from "./helpers/temp-workspace.js";
 import * as cleanup from "../src/temp-cleanup.js";
 import { TempWorkspaceRetainedChild } from "../src/temp-workspace-descriptor.js";
-import { useWorkspaceFixture, observeSyncOpen, tempWorkspaceSyncWithUmask022 } from "./helpers/temp-workspace.js";
 
 const { tempRoot } = useWorkspaceFixture();
 const supportsDirectRequestedMode = process.platform === "linux" || process.platform === "darwin";
@@ -13,28 +15,7 @@ const supportsNumericIdentityReplay = supportsDirectRequestedMode;
 
 for (const variant of ["async", "sync"] as const) {
   describe(`${variant} temp workspace fast admission`, () => {
-    async function create(rootDir: string, options: Partial<TempWorkspaceOptions> = {}) {
-      const params = { rootDir, prefix: "workspace-", ...options };
-      return variant === "async" ? await tempWorkspace(params) : tempWorkspaceSync(params);
-    }
-
-    function isWorkspaceChild(rootDir: string, name: unknown): name is string {
-      return typeof name === "string" && path.dirname(name) === rootDir &&
-        path.basename(name).startsWith("workspace-");
-    }
-
-    function observeFirstChild(rootDir: string, inspect: (dir: string, stat: BigIntStats) => void) {
-      const lstat = fsSync.lstatSync.bind(fsSync);
-      let observed = false;
-      vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-        const stat = lstat(name, options);
-        if (!observed && isWorkspaceChild(rootDir, name) && typeof stat?.ino === "bigint") {
-          observed = true;
-          inspect(name, stat as BigIntStats);
-        }
-        return stat;
-      });
-    }
+    const { create } = workspaceCreators(variant);
 
     function observeChildModeOperations(rootDir: string) {
       const counts = {
@@ -42,10 +23,7 @@ for (const variant of ["async", "sync"] as const) {
         firstChmod: undefined as { opens: number; fstats: number; lstats: number } | undefined,
       };
       const childFds = new Set<number>();
-      const projectChildIdentity = (stat: { dev: number | bigint; ino: number | bigint }) => {
-        stat.dev = typeof stat.dev === "bigint" ? 701n : 701;
-        stat.ino = typeof stat.ino === "bigint" ? 1701n : 1701;
-      };
+      const childIdentity = { dev: 701, ino: 1701 };
       observeSyncOpen((args, fd) => {
         if (isWorkspaceChild(rootDir, args[0])) {
           counts.opens += 1;
@@ -54,9 +32,9 @@ for (const variant of ["async", "sync"] as const) {
       });
       const lstat = fsSync.lstatSync.bind(fsSync);
       vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-        const stat = lstat(name, options);
+        const stat = lstat(name, options)!;
         if (isWorkspaceChild(rootDir, name)) {
-          if (supportsNumericIdentityReplay) projectChildIdentity(stat);
+          if (supportsNumericIdentityReplay) projectSafeIdentity(stat, childIdentity);
           counts.lstats += 1;
           if (options?.bigint === true) counts.bigintLstats += 1;
         }
@@ -66,7 +44,7 @@ for (const variant of ["async", "sync"] as const) {
       vi.spyOn(fsSync, "fstatSync").mockImplementation((fd, options) => {
         const stat = fstat(fd, options);
         if (childFds.has(fd)) {
-          if (supportsNumericIdentityReplay) projectChildIdentity(stat);
+          if (supportsNumericIdentityReplay) projectSafeIdentity(stat, childIdentity);
           counts.fstats += 1;
           if (options?.bigint === true) counts.bigintFstats += 1;
         }

@@ -2,31 +2,20 @@ import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+  observeSyncOpen,
+  useWorkspaceFixture, workspaceCreators, isWorkspaceChild, observeFirstChild,
+} from "./helpers/temp-workspace.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
 import * as cleanup from "../src/temp-cleanup.js";
 import { TempWorkspaceRetainedChild } from "../src/temp-workspace-descriptor.js";
-import { observeSyncOpen, useWorkspaceFixture, workspaceCreators } from "./helpers/temp-workspace.js";
 
 const { tempRoot } = useWorkspaceFixture();
 
 for (const variant of ["async", "sync"] as const) {
   describe(`${variant} temp workspace creation admission`, () => {
     const { create, createWithModeCorrection } = workspaceCreators(variant);
-
-    function observeFirstChild(rootDir: string, inspect: (dir: string, stat: BigIntStats) => void) {
-      const lstat = fsSync.lstatSync.bind(fsSync);
-      let observed = false;
-      vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-        const stat = lstat(name, options);
-        if (!observed && typeof name === "string" && path.dirname(name) === rootDir &&
-          path.basename(name).startsWith("workspace-") && typeof stat?.ino === "bigint") {
-          observed = true;
-          inspect(name, stat as BigIntStats);
-        }
-        return stat;
-      });
-    }
 
     function observeDirectDescriptorChild(
       rootDir: string,
@@ -35,8 +24,7 @@ for (const variant of ["async", "sync"] as const) {
       let child = "";
       let childFd: number | undefined;
       observeSyncOpen((args, fd) => {
-        if (typeof args[0] === "string" && path.dirname(args[0]) === rootDir &&
-          path.basename(args[0]).startsWith("workspace-")) {
+        if (isWorkspaceChild(rootDir, args[0])) {
           child = args[0];
           childFd = fd;
         }
@@ -47,7 +35,7 @@ for (const variant of ["async", "sync"] as const) {
         const stat = fstat(fd, options);
         if (!observed && fd === childFd && typeof stat.ino === "bigint") {
           observed = true;
-          inspect(child, stat);
+          inspect(child, stat as BigIntStats);
         }
         return stat;
       });
