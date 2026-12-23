@@ -40,7 +40,51 @@ describe.skipIf(!native)("native rename publication", () => {
     expect(result).not.toHaveProperty("fallback");
     expect(result.method).toBe("rename-noreplace");
   });
+
+  it.each(["success", "EPERM", "EIO"])("settles the source flush before target sync (%s)", async outcome => {
+    configureFsSafeNative({ mode: "require" });
+    await verifySourceFlush(outcome);
+  });
 });
+
+async function verifySourceFlush(outcome: string) {
+  const f = await fixture();
+  const { dev, ino } = await fs.lstat(f.directory, { bigint: true });
+  const open = fs.open;
+  let parent: fs.FileHandle | undefined;
+  const events: string[] = [];
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    if (args[0] === f.directory) {
+      parent = handle;
+      const sync = handle.sync.bind(handle);
+      vi.spyOn(handle, "sync").mockImplementation(async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        expect(fsSync.existsSync(f.sourcePath)).toBe(false);
+        expect(fsSync.fstatSync(handle.fd, { bigint: true })).toMatchObject({ dev, ino });
+        expect(fsSync.lstatSync(f.targetPath).nlink).toBe(1);
+        events.push("source");
+        if (outcome === "EPERM" || outcome === "EIO") throw Object.assign(new Error("source sync failed"), { code: outcome });
+        await sync();
+      });
+    }
+    return handle;
+  });
+  __setFsSafeTestHooksForTest({ beforePublishDirectorySync() { events.push("target"); } });
+  const operation = publishFileExclusive({ ...f, strategy: "rename-noreplace" });
+  if (outcome === "EIO") {
+    await expect(operation).rejects.toMatchObject({ details: { phase: "rename-verify", cleanup: "preserved" } });
+    expect(events).toEqual(["source"]);
+  } else {
+    await expect(operation).resolves.toMatchObject({
+      method: "rename-noreplace",
+      ...(outcome === "fallback" ? { fallback: "link-unlink", directorySync: { status: "synced" } } : {}),
+    });
+    expect(events).toEqual(["source", "target"]);
+  }
+  expect(parent?.fd).toBe(-1);
+  expect(await fs.readFile(f.targetPath, "utf8")).toBe("complete bytes");
+}
 
 describe.skipIf(!native || process.platform !== "linux")("native publication fallback receipts", () => {
   function unsupported() {
@@ -52,23 +96,7 @@ describe.skipIf(!native || process.platform !== "linux")("native publication fal
 
   it("syncs the source parent after unlink and then the pinned target parent", async () => {
     unsupported();
-    const f = await fixture();
-    const sourceParent = await fs.lstat(f.directory, { bigint: true });
-    const sync = fsSync.fsyncSync;
-    let sourceSynced = false;
-    vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => {
-      const identity = fsSync.fstatSync(fd, { bigint: true });
-      if (identity.ino === sourceParent.ino && identity.dev === sourceParent.dev) {
-        expect(fsSync.existsSync(f.sourcePath)).toBe(false);
-        expect(fsSync.lstatSync(f.targetPath).nlink).toBe(1);
-        sourceSynced = true;
-      }
-      sync(fd);
-    });
-    __setFsSafeTestHooksForTest({ beforePublishDirectorySync() { expect(sourceSynced).toBe(true); } });
-    const result = await publishFileExclusive({ ...f, strategy: "rename-noreplace" });
-    expect(sourceSynced).toBe(true);
-    expect(result).toMatchObject({ method: "rename-noreplace", fallback: "link-unlink", directorySync: { status: "synced" } });
+    await verifySourceFlush("fallback");
   });
 
   it.each(["rollback", "preserve"] as const)("preserves completed publication on %s sync failure", async onSyncFailure => {
