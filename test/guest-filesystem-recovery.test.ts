@@ -40,6 +40,13 @@ def _test_open_zero(path, flags, mode=0o777, *, dir_fd=None):
 os.open = _test_open_zero
 `;
 
+function expectMove(args: string[], setup = FORCE_EXDEV, error?: string) {
+  const result = runGuest(args, undefined, setup);
+  expect(result.error).toBeUndefined();
+  expect(result.status, result.stderr.toString()).toBe(error === undefined ? 0 : 1);
+  if (error !== undefined) expect(result.stderr.toString()).toContain(error);
+}
+
 describe.skipIf(process.platform === "win32")("guest filesystem cross-device recovery", () => {
   const { tempRoot } = useRealTempDirs();
 
@@ -84,9 +91,7 @@ describe.skipIf(process.platform === "win32")("guest filesystem cross-device rec
     const { source, destination, zero, args } = await zeroModeFixture(nested);
     const copiedZero = path.join(destination, "moved", ...(nested ? ["child"] : []));
     try {
-      const result = runGuest(args, undefined, `${FORCE_EXDEV}\n${OPEN_ZERO_MODE_DIRECTORIES}`);
-      expect(result.error).toBeUndefined();
-      expect(result.status, result.stderr.toString()).toBe(0);
+      expectMove(args, `${FORCE_EXDEV}\n${OPEN_ZERO_MODE_DIRECTORIES}`);
       expect((await fs.stat(copiedZero)).mode & 0o777).toBe(0);
       expect(await fs.readdir(source)).toEqual([]);
       expect(await fs.readdir(destination)).toEqual(["moved"]);
@@ -98,10 +103,7 @@ describe.skipIf(process.platform === "win32")("guest filesystem cross-device rec
   it.skipIf(process.getuid?.() === 0).each([false, true])("rejects an inaccessible zero-mode source without widening it (nested=%s)", async (nested) => {
     const { destination, zero, args } = await zeroModeFixture(nested);
     try {
-      const result = runGuest(args, undefined, FORCE_EXDEV);
-      expect(result.error).toBeUndefined();
-      expect(result.status).toBe(1);
-      expect(result.stderr.toString()).toContain("PermissionError");
+      expectMove(args, FORCE_EXDEV, "PermissionError");
       expect((await fs.stat(zero)).mode & 0o777).toBe(0);
       expect(await fs.readdir(destination)).toEqual([]);
     } finally {
@@ -116,9 +118,7 @@ describe.skipIf(process.platform === "win32")("guest filesystem cross-device rec
     const { source, destination, args } = await fixture();
     await fs.chmod(path.join(source, "tree"), 0o755);
     await fs.chmod(path.join(source, "tree", "nested"), 0o755);
-    const result = runGuest(args, undefined, `${FORCE_EXDEV}\nos.umask(${umask})`);
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr.toString()).toBe(0);
+    expectMove(args, `${FORCE_EXDEV}\nos.umask(${umask})`);
     expect((await fs.stat(path.join(destination, "moved"))).mode & 0o777).toBe(0o755 & ~umask);
     expect((await fs.stat(path.join(destination, "moved", "nested"))).mode & 0o777).toBe(0o755 & ~umask);
     expect(await fs.readdir(source)).toEqual([]);
@@ -143,9 +143,7 @@ def _test_change_source_mode(path, flags, mode=0o777, *, dir_fd=None):
 os.open = _test_change_source_mode
 `;
       try {
-        const result = runGuest(args, undefined, setup);
-        expect(result.error).toBeUndefined();
-        expect(result.status, result.stderr.toString()).toBe(0);
+        expectMove(args, setup);
         expect((await fs.stat(copied)).mode & 0o777).toBe(admitted);
         expect(await fs.readdir(source)).toEqual([]);
         expect(await fs.readdir(destination)).toEqual(["moved"]);
@@ -230,10 +228,7 @@ atexit.register(_test_verify_closed)
     await fs.chmod(path.join(source, "tree", "nested", "file.txt"), 0o751);
     await fs.symlink("nested/file.txt", path.join(source, "tree", "alias"));
 
-    const result = runGuest(args, undefined, FORCE_EXDEV);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr.toString()).toBe(0);
+    expectMove(args);
     expect(await fs.readFile(path.join(destination, basename, "nested", "file.txt"))).toEqual(payload);
     expect((await fs.stat(path.join(destination, basename, "nested", "file.txt"))).mode & 0o777).toBe(0o751);
     expect(await fs.readlink(path.join(destination, basename, "alias"))).toBe("nested/file.txt");
@@ -250,12 +245,9 @@ atexit.register(_test_verify_closed)
     await fs.chmod(sourceFile, 0o751);
     await fs.writeFile(destinationFile, "previous");
 
-    const result = runGuest([
+    expectMove([
       "rename", source, "tree/nested", "file.txt", destination, "", basename, "0",
-    ], undefined, FORCE_EXDEV);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr.toString()).toBe(0);
+    ]);
     expect(await fs.readFile(destinationFile)).toEqual(payload);
     expect((await fs.stat(destinationFile)).mode & 0o777).toBe(0o751);
     expect(await fs.readdir(path.dirname(sourceFile))).toEqual([]);
@@ -268,11 +260,7 @@ atexit.register(_test_verify_closed)
     await fs.writeFile(retained, "retained data");
     await fs.link(retained, path.join(source, "tree", "nested", "linked.txt"));
 
-    const result = runGuest(args, undefined, FORCE_EXDEV);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(1);
-    expect(result.stderr.toString()).toContain("hardlinked file is not allowed");
+    expectMove(args, FORCE_EXDEV, "hardlinked file is not allowed");
     expect(await fs.readFile(path.join(source, "tree", "nested", "file.txt"), "utf8")).toBe("payload");
     expect(await fs.readFile(path.join(source, "tree", "nested", "linked.txt"), "utf8")).toBe("retained data");
     expect(await fs.readFile(retained, "utf8")).toBe("retained data");
@@ -289,13 +277,9 @@ def fail_move(*args, **kwargs):
 os.${operation} = fail_move
 `;
 
-    const result = runGuest([
+    expectMove([
       "rename", source, "", "alias", destination, "", "moved", "0",
-    ], undefined, setup);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(1);
-    expect(result.stderr.toString()).toContain("injected symlink move failure");
+    ], setup, "injected symlink move failure");
     expect(await fs.readlink(path.join(source, "alias"))).toBe("missing-target");
     expect(await fs.readFile(path.join(destination, "moved"), "utf8")).toBe("previous");
     expect(await fs.readdir(destination)).toEqual(["moved"]);
@@ -308,12 +292,9 @@ os.${operation} = fail_move
     if (kind === "file") await fs.writeFile(path.join(destination, basename), "previous");
     else await fs.symlink("previous-target", path.join(destination, basename));
 
-    const result = runGuest([
+    expectMove([
       "rename", source, "", "alias", destination, "", basename, "0",
-    ], undefined, FORCE_EXDEV);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr.toString()).toBe(0);
+    ]);
     expect(await fs.readlink(path.join(destination, basename))).toBe("missing-target");
     await expect(fs.lstat(path.join(source, "alias"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readdir(destination)).toEqual([basename]);
@@ -329,11 +310,7 @@ def _test_after_publication():
         late.write(b'late data')
 `;
 
-    const result = runGuest(args, undefined, setup);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(1);
-    expect(result.stderr.toString()).toContain("source changed during move fallback cleanup");
+    expectMove(args, setup, "source changed during move fallback cleanup");
     expect(await fs.readFile(path.join(destination, "moved", "nested", "file.txt"), "utf8")).toBe("payload");
     expect(await fs.readFile(path.join(source, "tree", "nested", "file.txt"), "utf8")).toBe("payload");
     expect(await fs.readFile(path.join(source, "tree", "late.txt"), "utf8")).toBe("late data");
@@ -352,11 +329,7 @@ def _test_after_publication():
     os.replace(replacement, os.path.join(source_directory, 'file.txt'))
 `;
 
-    const result = runGuest(args, undefined, setup);
-
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(1);
-    expect(result.stderr.toString()).toContain("source changed during move fallback cleanup");
+    expectMove(args, setup, "source changed during move fallback cleanup");
     expect(await fs.readFile(path.join(destination, "moved", "nested", "file.txt"), "utf8")).toBe("payload");
     expect(await fs.readFile(path.join(source, "tree", "nested", "file.txt"), "utf8")).toBe("replacement data");
     expect(await fs.readdir(path.join(source, "tree", "nested"))).toEqual(["file.txt"]);
