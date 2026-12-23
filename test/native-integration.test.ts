@@ -2,7 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { expectFsSafeError } from "./helpers/security.js";
 import { registerNativeCreateContentionTests } from "./helpers/native-create-contention.js";
 import { loadTestNative } from "./helpers/native-probe.js";
@@ -34,7 +34,7 @@ afterEach(() => {
   if (!contentionFixtureOwnsCleanup) resetNativeTestState();
 });
 
-async function pinnedWriteRoot(
+async function configuredRoot(
   mode: "off" | "require",
   suffix: string,
 ): Promise<string> {
@@ -43,11 +43,41 @@ async function pinnedWriteRoot(
   return await tempRoot(`fs-safe-${mode}-${suffix}-`);
 }
 
+function pinnedWrite(rootPath: string, relativeParentPath = "") {
+  return { rootPath, relativeParentPath, basename: "value", mkdir: false, mode: 0o600, overwrite: false };
+}
+
+function observeRename(operation: "renameNoReplace" | "renameReplace") {
+  const method = process.platform === "win32" ? operation : `${operation}Async` as const;
+  const rename = vi.fn((...args: Parameters<NonNullable<typeof native>["renameReplace"]>) =>
+    native![method]!(...args));
+  __setNativeLoaderForTest(() => ({ ...native!, [method]: rename }));
+  configureFsSafeNative({ mode: "require" });
+  return rename;
+}
+
+function observeExclusiveOpens(denials: number) {
+  const paths: string[] = [];
+  __setNativeLoaderForTest(() => ({
+    ...native!,
+    openBeneath(rootFd, relPath, flags) {
+      if (flags & fsSync.constants.O_EXCL) {
+        paths.push(relPath);
+        // The binding leaves the full path for the TypeScript boundary to attach.
+        if (paths.length <= denials) {
+          throw Object.assign(new Error("open relative path failed with Windows error 5"), { code: "EPERM" });
+        }
+      }
+      return native!.openBeneath(rootFd, relPath, flags);
+    },
+  }));
+  configureFsSafeNative({ mode: "require" });
+  return paths;
+}
+
 describe.runIf(native)("native filesystem primitives", () => {
   it.each(["async", "sync"] as const)("removes an unchanged %s workspace in native require mode", async (variant) => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const rootDir = await tempRoot("fs-safe-native-workspace-");
+    const rootDir = await configuredRoot("require", "workspace");
     const options = { rootDir, prefix: "workspace-" };
     const workspace = variant === "async" ? await tempWorkspace(options) : tempWorkspaceSync(options);
     await fs.writeFile(path.join(workspace.dir, "owned.txt"), "owned");
@@ -189,36 +219,19 @@ describe.runIf(native)("native filesystem primitives", () => {
   });
 
   it("uses native no-replace commits for create-only pinned writes", async () => {
-    let renameCalls = 0;
-    const rename = process.platform === "win32" ? "renameNoReplace" : "renameNoReplaceAsync";
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      [rename](...args: Parameters<NonNullable<typeof native>["renameNoReplace"]>) {
-        renameCalls += 1;
-        return native![rename]!(...args);
-      },
-    }));
-    configureFsSafeNative({ mode: "require" });
+    const rename = observeRename("renameNoReplace");
     const directory = await tempRoot("fs-safe-native-write-");
     await runPinnedWriteHelper({
-      rootPath: directory,
-      relativeParentPath: "nested",
-      basename: "value",
+      ...pinnedWrite(directory, "nested"),
       mkdir: true,
-      mode: 0o600,
-      overwrite: false,
       input: { kind: "buffer", data: "native" },
     });
-    expect(renameCalls).toBe(1);
+    expect(rename).toHaveBeenCalledOnce();
     await expect(fs.readFile(path.join(directory, "nested/value"), "utf8")).resolves.toBe("native");
     await expect(
       runPinnedWriteHelper({
-        rootPath: directory,
-        relativeParentPath: "nested",
-        basename: "value",
+        ...pinnedWrite(directory, "nested"),
         mkdir: true,
-        mode: 0o600,
-        overwrite: false,
         input: { kind: "buffer", data: "second" },
       }),
     ).rejects.toMatchObject({ code: "EEXIST" });
@@ -227,7 +240,7 @@ describe.runIf(native)("native filesystem primitives", () => {
   it.each(["off", "require"] as const)(
     "rejects a create-only collision before consuming the input stream in %s mode",
     async (mode) => {
-      const directory = await pinnedWriteRoot(mode, "collision-stream");
+      const directory = await configuredRoot(mode, "collision-stream");
       await fs.writeFile(path.join(directory, "value"), "original");
       let consumed = false;
       const stream = Readable.from((async function* () {
@@ -237,12 +250,7 @@ describe.runIf(native)("native filesystem primitives", () => {
 
       await expect(
         runPinnedWriteHelper({
-          rootPath: directory,
-          relativeParentPath: "",
-          basename: "value",
-          mkdir: false,
-          mode: 0o600,
-          overwrite: false,
+          ...pinnedWrite(directory),
           input: { kind: "stream", stream },
         }),
       ).rejects.toMatchObject({ code: "EEXIST" });
@@ -256,15 +264,11 @@ describe.runIf(native)("native filesystem primitives", () => {
   it.runIf(process.platform !== "win32").each(["off", "require"] as const)(
     "preserves an explicit zero file mode in %s mode",
     async (mode) => {
-      const directory = await pinnedWriteRoot(mode, "zero-mode");
+      const directory = await configuredRoot(mode, "zero-mode");
 
       await runPinnedWriteHelper({
-        rootPath: directory,
-        relativeParentPath: "",
-        basename: "value",
-        mkdir: false,
+        ...pinnedWrite(directory),
         mode: 0o000,
-        overwrite: false,
         input: { kind: "buffer", data: "private" },
       });
 
@@ -275,18 +279,13 @@ describe.runIf(native)("native filesystem primitives", () => {
   it.each(["off", "require"] as const)(
     "removes partial output when a streamed write exceeds its limit in %s mode",
     async (mode) => {
-      const directory = await pinnedWriteRoot(mode, "stream-limit");
+      const directory = await configuredRoot(mode, "stream-limit");
       const stream = Readable.from([Buffer.from("12"), Buffer.from("34")]);
 
       await expect(
         runPinnedWriteHelper({
-          rootPath: directory,
-          relativeParentPath: "",
-          basename: "value",
-          mkdir: false,
-          mode: 0o600,
+          ...pinnedWrite(directory),
           maxBytes: 3,
-          overwrite: false,
           input: { kind: "stream", stream },
         }),
       ).rejects.toMatchObject({ code: "too-large" });
@@ -299,16 +298,10 @@ describe.runIf(native)("native filesystem primitives", () => {
   }, resetNativeTestState);
 
   it("uses the native transaction for root-level pinned writes", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-root-write-");
+    const directory = await configuredRoot("require", "root-write");
     await runPinnedWriteHelper({
-      rootPath: directory,
-      relativeParentPath: "",
-      basename: "value",
+      ...pinnedWrite(directory),
       mkdir: true,
-      mode: 0o600,
-      overwrite: false,
       input: { kind: "buffer", data: "native-root" },
     });
     await expect(fs.readFile(path.join(directory, "value"), "utf8")).resolves.toBe(
@@ -317,122 +310,53 @@ describe.runIf(native)("native filesystem primitives", () => {
   });
 
   it("uses native replace commits for overwrite pinned writes", async () => {
-    let replaceCalls = 0;
-    const rename = process.platform === "win32" ? "renameReplace" : "renameReplaceAsync";
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      [rename](...args: Parameters<NonNullable<typeof native>["renameReplace"]>) {
-        replaceCalls += 1;
-        return native![rename]!(...args);
-      },
-    }));
-    configureFsSafeNative({ mode: "require" });
+    const rename = observeRename("renameReplace");
     const directory = await tempRoot("fs-safe-native-overwrite-");
     await fs.mkdir(path.join(directory, "nested"));
     await fs.writeFile(path.join(directory, "nested/value"), "old");
     await runPinnedWriteHelper({
-      rootPath: directory,
-      relativeParentPath: "nested",
-      basename: "value",
+      ...pinnedWrite(directory, "nested"),
       mkdir: true,
-      mode: 0o600,
       overwrite: true,
       input: { kind: "buffer", data: "new" },
     });
-    expect(replaceCalls).toBe(1);
+    expect(rename).toHaveBeenCalledOnce();
     await expect(fs.readFile(path.join(directory, "nested/value"), "utf8")).resolves.toBe("new");
   });
 
   it("rejects native writes when the expected root identity does not match", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-identity-");
+    const directory = await configuredRoot("require", "identity");
     const identity = await fs.lstat(directory);
     await expectFsSafeError(runPinnedWriteHelper({
-      rootPath: directory,
-      relativeParentPath: "",
-      basename: "value",
-      mkdir: false,
-      mode: 0o600,
-      overwrite: false,
+      ...pinnedWrite(directory),
       input: { kind: "buffer", data: "value" },
       rootIdentity: { dev: identity.dev + 1, ino: identity.ino },
     }), "path-mismatch");
   });
 
   it("creates sidecar locks through native exclusive open", async () => {
-    let exclusiveOpenCalls = 0;
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      openBeneath(rootFd, relPath, flags) {
-        if (flags & fsSync.constants.O_EXCL) {
-          exclusiveOpenCalls += 1;
-        }
-        return native!.openBeneath(rootFd, relPath, flags);
-      },
-    }));
-    configureFsSafeNative({ mode: "require" });
+    const paths = observeExclusiveOpens(0);
     const directory = await tempRoot("fs-safe-native-lock-");
     const targetPath = path.join(directory, "state.json");
-    const lock = await acquireFileLock(targetPath, { payload: () => ({ pid: process.pid }) });
-    try {
-      expect(exclusiveOpenCalls).toBe(1);
-      await expect(lock.verifyStillHeld()).resolves.toBe(true);
-    } finally {
-      await lock.release();
-    }
+    await using lock = await acquireFileLock(targetPath, { payload: () => ({ pid: process.pid }) });
+    expect(paths).toHaveLength(1);
+    await expect(lock.verifyStillHeld()).resolves.toBe(true);
   });
 
   itWin32("retries a path-tagged native exclusive-open denial", async () => {
-    let exclusiveOpenCalls = 0;
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      openBeneath(rootFd, relPath, flags) {
-        if (flags & fsSync.constants.O_EXCL) {
-          exclusiveOpenCalls += 1;
-          if (exclusiveOpenCalls === 1) {
-            // Match the binding's bare error: the TypeScript operation
-            // boundary is responsible for attaching the full lock path.
-            throw Object.assign(new Error("open relative path failed with Windows error 5"), {
-              code: "EPERM",
-            });
-          }
-        }
-        return native!.openBeneath(rootFd, relPath, flags);
-      },
-    }));
-    configureFsSafeNative({ mode: "require" });
+    const paths = observeExclusiveOpens(1);
     const directory = await fs.realpath(await tempRoot("fs-safe-native-lock-denial-"));
     const targetPath = path.join(directory, "state.json");
-    const lock = await acquireFileLock(targetPath, {
+    await using lock = await acquireFileLock(targetPath, {
       retry: { minTimeout: 1, maxTimeout: 2 },
       payload: () => ({ pid: process.pid }),
     });
-    try {
-      expect(exclusiveOpenCalls).toBe(2);
-      await expect(lock.verifyStillHeld()).resolves.toBe(true);
-    } finally {
-      await lock.release();
-    }
+    expect(paths).toHaveLength(2);
+    await expect(lock.verifyStillHeld()).resolves.toBe(true);
   });
 
   itWin32("preserves a native exclusive-open denial after the bounded retry budget", async () => {
-    let exclusiveOpenCalls = 0;
-    let deniedRelativePath = "";
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      openBeneath(rootFd, relPath, flags) {
-        if (flags & fsSync.constants.O_EXCL) {
-          exclusiveOpenCalls += 1;
-          deniedRelativePath = relPath;
-          throw Object.assign(new Error("open relative path failed with Windows error 5"), {
-            code: "EPERM",
-          });
-        }
-        return native!.openBeneath(rootFd, relPath, flags);
-      },
-    }));
-    configureFsSafeNative({ mode: "require" });
+    const paths = observeExclusiveOpens(Infinity);
     const directory = await fs.realpath(await tempRoot("fs-safe-native-lock-permission-"));
     const targetPath = path.join(directory, "state.json");
     const error = await acquireFileLock(targetPath, {
@@ -443,10 +367,10 @@ describe.runIf(native)("native filesystem primitives", () => {
     }).catch(error => error);
     expect(error).toMatchObject({
       code: "EPERM",
-      path: path.join(directory, deniedRelativePath),
+      path: path.join(directory, paths.at(-1)!),
       message: "open relative path failed with Windows error 5",
     });
-    expect(exclusiveOpenCalls).toBe(9);
+    expect(paths).toHaveLength(9);
   }, 30_000);
 
   itWin32("removes the published owner when native retention rejects", async () => {
@@ -461,9 +385,7 @@ describe.runIf(native)("native filesystem primitives", () => {
   });
 
   it("publishes by native rename without replacing an existing target", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-publish-");
+    const directory = await configuredRoot("require", "publish");
     const sourcePath = path.join(directory, "source");
     const targetPath = path.join(directory, "target");
     await fs.writeFile(sourcePath, "content");

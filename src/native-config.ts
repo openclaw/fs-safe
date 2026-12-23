@@ -40,14 +40,15 @@ function rejectLegacyMode(): "auto" {
   return "auto";
 }
 
+function nativeMode(): FsSafeNativeMode {
+  return overrideConfig.mode ??
+    parseMode(process.env.FS_SAFE_NATIVE_MODE) ??
+    parseMode(process.env.OPENCLAW_FS_SAFE_NATIVE_MODE) ??
+    rejectLegacyMode();
+}
+
 export function getFsSafeNativeConfig(): FsSafeNativeConfig {
-  return {
-    mode:
-      overrideConfig.mode ??
-      parseMode(process.env.FS_SAFE_NATIVE_MODE) ??
-      parseMode(process.env.OPENCLAW_FS_SAFE_NATIVE_MODE) ??
-      rejectLegacyMode(),
-  };
+  return { mode: nativeMode() };
 }
 
 /** Internal provenance; keep the public configuration shape unchanged. */
@@ -64,10 +65,7 @@ export function getNativeModeSetting(): {
 }
 
 export function isFsSafeNativeRequired(): boolean {
-  return (overrideConfig.mode ??
-    parseMode(process.env.FS_SAFE_NATIVE_MODE) ??
-    parseMode(process.env.OPENCLAW_FS_SAFE_NATIVE_MODE) ??
-    rejectLegacyMode()) === "require";
+  return nativeMode() === "require";
 }
 
 export function __resetFsSafeNativeConfigForTest(): void {
