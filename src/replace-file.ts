@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import syncFs, { type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { RenameIdentityPolicy } from "./pinned-write-types.js";
 import { recursiveMkdirPath } from "./recursive-mkdir-path.js";
 import { assertDestinationHardlinkPolicy, copyFallbackReplace } from "./replace-file-copy-fallback.js";
 import { syncDirectoryBestEffort, writeTempFile } from "./replace-file-descriptor.js";
@@ -40,9 +39,7 @@ export type {
 function* renameWithRetry(
   io: AtomicIo,
   source: AtomicTempOwner,
-  destination: string,
-  options: ReplaceFileAtomicBaseOptions,
-  mutation: AtomicMutation,
+  { options, filePath, mutation }: Replacement,
 ): Procedure<ReplaceFileAtomicResult> {
   const maxRetries = options.renameMaxRetries ?? 0;
   const baseDelayMs = options.renameRetryBaseDelayMs ?? 50;
@@ -56,7 +53,7 @@ function* renameWithRetry(
     if (attempt > 0) yield* source.assertCurrent();
     try {
       mutation.assert();
-      yield* io.rename(source.pathname, destination);
+      yield* io.rename(source.pathname, filePath);
       return { method: "rename" };
     } catch (error) {
       mutation.rethrowRefusal();
@@ -68,7 +65,7 @@ function* renameWithRetry(
       if (copyFallbackOnPermissionError && (code === "EPERM" || code === "EEXIST")) {
         yield* copyFallbackReplace(io, {
           src: source.pathname,
-          dest: destination,
+          dest: filePath,
           destinationHardlinks,
           restore,
           maxRestoreBytes,
@@ -122,6 +119,18 @@ function* resolveMode(io: AtomicIo, options: ReplaceFileAtomicBaseOptions, fileP
   return stat ? inheritedRegularFileMode(stat) : defaultMode;
 }
 
+type Replacement = ReturnType<typeof admitReplacement>;
+
+function admitReplacement(options: ReplaceFileAtomicOptions | ReplaceFileAtomicSyncOptions) {
+  const mutation = new AtomicMutation(options);
+  const filePath = validateReplaceFilePath(options.filePath);
+  validateRestoreOptions(options);
+  const renameIdentity = options.renameIdentity;
+  const allowDrvfsRenameRecovery = options.allowDrvfsRenameRecovery === true;
+  validateRenameIdentity(renameIdentity);
+  return { options, filePath, mutation, renameIdentity, allowDrvfsRenameRecovery };
+}
+
 export async function replaceFileAtomic(options: ReplaceFileAtomicOptions): Promise<ReplaceFileAtomicResult> {
   return await replaceFileAtomicWithDirectorySync(options);
 }
@@ -131,16 +140,12 @@ export async function replaceFileAtomicWithDirectorySync(
   options: ReplaceFileAtomicOptions,
   syncParent?: (directoryPath: string) => Promise<unknown>,
 ): Promise<ReplaceFileAtomicResult> {
-  const mutation = new AtomicMutation(options);
-  const filePath = validateReplaceFilePath(options.filePath);
-  validateRestoreOptions(options);
-  const renameIdentity = options.renameIdentity;
-  const allowDrvfsRenameRecovery = options.allowDrvfsRenameRecovery === true;
-  validateRenameIdentity(renameIdentity);
+  const replacement = admitReplacement(options);
+  const { filePath, mutation, renameIdentity } = replacement;
   return await serializePathWrite(path.resolve(filePath), async () => {
-    if (renameIdentity !== "verify-content-with-lock") {
-      return await replaceAsync(options, filePath, renameIdentity, mutation, allowDrvfsRenameRecovery, syncParent);
-    }
+    const publish = () => runAsync(replace(AtomicIo.async(options.fileSystem?.promises ?? fs), replacement, syncParent));
+    if (renameIdentity !== "verify-content-with-lock") return await publish();
+
     const fsModule = options.fileSystem?.promises ?? fs;
     const dir = path.dirname(filePath);
     mutation.assert();
@@ -151,33 +156,16 @@ export async function replaceFileAtomicWithDirectorySync(
       recursive: true, mode: dirMode,
     });
     mutation.assert();
-    return await withAtomicRenameIdentityLock(filePath, () =>
-      replaceAsync(options, filePath, renameIdentity, mutation, allowDrvfsRenameRecovery, syncParent));
+    return await withAtomicRenameIdentityLock(filePath, publish);
   });
 }
 
-function replaceAsync(
-  options: ReplaceFileAtomicOptions,
-  filePath: string,
-  renameIdentity: RenameIdentityPolicy | undefined,
-  mutation: AtomicMutation,
-  allowDrvfsRenameRecovery: boolean,
-  syncParent?: (directoryPath: string) => Promise<unknown>,
-): Promise<ReplaceFileAtomicResult> {
-  return runAsync(replace(AtomicIo.async(options.fileSystem?.promises ?? fs), options,
-    filePath, renameIdentity, mutation, allowDrvfsRenameRecovery, syncParent));
-}
-
 export function replaceFileAtomicSync(options: ReplaceFileAtomicSyncOptions): ReplaceFileAtomicResult {
-  const mutation = new AtomicMutation(options);
-  const filePath = validateReplaceFilePath(options.filePath);
-  validateRestoreOptions(options);
-  const renameIdentity = options.renameIdentity;
-  const allowDrvfsRenameRecovery = options.allowDrvfsRenameRecovery === true;
-  validateRenameIdentity(renameIdentity);
-  if (renameIdentity !== "verify-content-with-lock") {
-    return replaceSync(options, filePath, renameIdentity, mutation, allowDrvfsRenameRecovery);
-  }
+  const replacement = admitReplacement(options);
+  const { filePath, mutation, renameIdentity } = replacement;
+  const publish = () => runSync(replace(AtomicIo.sync(options.fileSystem ?? syncFs), replacement));
+  if (renameIdentity !== "verify-content-with-lock") return publish();
+
   const fsModule = options.fileSystem ?? syncFs;
   const dir = path.dirname(filePath);
   mutation.assert();
@@ -188,30 +176,15 @@ export function replaceFileAtomicSync(options: ReplaceFileAtomicSyncOptions): Re
     recursive: true, mode: dirMode,
   });
   mutation.assert();
-  return withAtomicRenameIdentityLockSync(filePath, () =>
-    replaceSync(options, filePath, renameIdentity, mutation, allowDrvfsRenameRecovery));
-}
-
-function replaceSync(
-  options: ReplaceFileAtomicSyncOptions,
-  filePath: string,
-  renameIdentity: RenameIdentityPolicy | undefined,
-  mutation: AtomicMutation,
-  allowDrvfsRenameRecovery: boolean,
-): ReplaceFileAtomicResult {
-  return runSync(replace(AtomicIo.sync(options.fileSystem ?? syncFs), options,
-    filePath, renameIdentity, mutation, allowDrvfsRenameRecovery));
+  return withAtomicRenameIdentityLockSync(filePath, publish);
 }
 
 function* replace(
   io: AtomicIo,
-  options: ReplaceFileAtomicOptions | ReplaceFileAtomicSyncOptions,
-  filePath: string,
-  renameIdentity: RenameIdentityPolicy | undefined,
-  mutation: AtomicMutation,
-  allowDrvfsRenameRecovery: boolean,
+  replacement: Replacement,
   syncParent?: (directoryPath: string) => Promise<unknown>,
 ): Procedure<ReplaceFileAtomicResult> {
+  const { options, filePath, renameIdentity, mutation, allowDrvfsRenameRecovery } = replacement;
   const dir = path.dirname(filePath);
   const dirMode = options.dirMode ?? 0o700;
   const mode = yield* resolveMode(io, options, filePath);
@@ -252,7 +225,7 @@ function* replace(
       yield* tempOwner.assertCurrent();
     }
     if (allowDrvfsRenameRecovery) yield* tempOwner.prepareRecovery(options.content, dir, true);
-    const result = yield* renameWithRetry(io, tempOwner, filePath, options, mutation);
+    const result = yield* renameWithRetry(io, tempOwner, replacement);
     if (result.method === "rename") {
       tempOwner.markRenamed();
       yield* tempOwner.assertPublished(filePath, expectedHash,

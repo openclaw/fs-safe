@@ -8,7 +8,7 @@ import { resolveReadOpenFlags } from "./read-open-flags.js";
 import { hasErrorCode } from "./file-cleanup.js";
 import { writeAtomicDestination } from "./replace-file-buffer.js";
 import { AtomicMutation } from "./replace-file-mutation.js";
-import { captureAtomicDestination, type AtomicDestination } from "./replace-file-destination.js";
+import { captureAtomicDestination } from "./replace-file-destination.js";
 
 export type ReplaceFileDestinationHardlinkPolicy = "reject";
 export type ReplaceFileCopyFallbackRestorePolicy = "restore-original" | "none";
@@ -109,8 +109,9 @@ function* readRestoreSnapshot(
   io: AtomicIo,
   file: AtomicFile,
   maxBytes: number,
-  stat: Stats,
-): Procedure<Buffer> {
+): Procedure<{ mode: number; data: Buffer }> {
+  const stat = yield* file.stat();
+  const mode = stat.mode;
   let position = 0;
   function* read(buffer: Buffer, length: number): Procedure<number> {
     const result = file.read(buffer, 0, length, position);
@@ -124,9 +125,10 @@ function* readRestoreSnapshot(
     initialSize: Number.isSafeInteger(stat.size) && stat.size >= 0 ? stat.size : undefined,
     createLimitError: () => new FsSafeError("too-large", `Atomic replace restore snapshot exceeds maxRestoreBytes (${maxBytes})`),
   };
-  return io.asynchronous
+  const data = io.asynchronous
     ? yield* wait(readBoundedAsync(maxBytes, (buffer, length) => runAsync(read(buffer, length)), options))
     : readBoundedSync(maxBytes, (buffer, length) => runSync(read(buffer, length)), options);
+  return { mode, data };
 }
 
 function restoreFailure(
@@ -148,40 +150,6 @@ function restoreFailure(
   );
 }
 
-function* replacePinnedWithRestore(
-  io: AtomicIo,
-  file: AtomicFile,
-  replacement: Buffer,
-  maxRestoreBytes: number,
-  replacementMode: number,
-  destination: AtomicDestination | undefined,
-  mutation: AtomicMutation,
-): Procedure<void> {
-  const originalStat = yield* file.stat();
-  const originalMode = originalStat.mode;
-  const original = yield* readRestoreSnapshot(io, file, maxRestoreBytes, originalStat);
-  try {
-    yield* writeAtomicDestination(file, replacement, destination);
-    if (destination) yield* destination.verify();
-    const chmod = file.chmod(replacementMode);
-    if (io.asynchronous) yield chmod;
-    yield* file.sync();
-  } catch (writeError) {
-    mutation.rethrowRefusal();
-    try {
-      yield* writeAtomicDestination(file, original, destination, true);
-      if (destination) yield* destination.verify(true);
-      const chmod = file.chmod(originalMode);
-      if (io.asynchronous) yield chmod;
-      yield* file.sync();
-    } catch (restoreError) {
-      mutation.rethrowRefusal();
-      throw restoreFailure(writeError, "restore-failed", restoreError);
-    }
-    throw restoreFailure(writeError, "restored");
-  }
-}
-
 export function* copyFallbackReplace(io: AtomicIo, params: {
   src: string;
   dest: string;
@@ -193,70 +161,77 @@ export function* copyFallbackReplace(io: AtomicIo, params: {
   mutation?: AtomicMutation;
 }): Procedure<void> {
   const mutation = params.mutation ?? new AtomicMutation({});
-  const source = yield* readOwnedCopySource(io, {
+  const { replacement, mode } = yield* readOwnedCopySource(io, {
     src: params.src,
     expectedIdentity: params.expectedSourceIdentity,
   });
-  const { replacement } = source;
-  let file: AtomicFile | null = null;
-  let closeRequiredForSuccess = false;
-  let completed = false;
-  let destination: AtomicDestination | undefined;
-  try {
-    if (params.restore === "restore-original") {
-      file = yield* openPinnedDestination(io, params.dest, "restore", params.destinationHardlinks, mutation);
-      if (file) {
-        if (mutation.active) {
-          destination = yield* captureAtomicDestination(io, file, params.dest, mutation, params.destinationHardlinks === "reject");
-        }
-        yield* replacePinnedWithRestore(io, file, replacement, params.maxRestoreBytes!, source.mode, destination, mutation);
-      }
+  const existing = params.restore === "restore-original"
+    ? yield* openPinnedDestination(io, params.dest, "restore", params.destinationHardlinks, mutation)
+    : null;
+  let file = existing;
+  if (!file) {
+    let destStat: Stats | null = null;
+    try {
+      destStat = yield* io.lstat(params.dest);
+    } catch (error) {
+      if (!hasErrorCode(error, "ENOENT")) throw error;
     }
-
-    if (!file) {
-      let destStat: Stats | null = null;
-      try {
-        destStat = yield* io.lstat(params.dest);
-      } catch (error) {
-        if (!hasErrorCode(error, "ENOENT")) throw error;
-      }
-      if (destStat?.isSymbolicLink()) {
-        throw new FsSafeError("symlink", `Refusing copy fallback through symlink destination: ${params.dest}`);
-      }
-      if (destStat) {
-        yield* assertDestinationHardlinkPolicy(io, params.dest, params.destinationHardlinks);
-        mutation.assert();
-        yield* io.remove(params.dest);
-        mutation.removed(params.dest);
-      }
+    if (destStat?.isSymbolicLink()) {
+      throw new FsSafeError("symlink", `Refusing copy fallback through symlink destination: ${params.dest}`);
+    }
+    if (destStat) {
+      yield* assertDestinationHardlinkPolicy(io, params.dest, params.destinationHardlinks);
       mutation.assert();
-      file = yield* io.open(params.dest, OPEN_WRITE_EXCLUSIVE_FLAGS, source.mode & 0o777);
-      if (mutation.active) {
-        destination = yield* captureAtomicDestination(io, file, params.dest, mutation, params.destinationHardlinks === "reject");
-        destination.writing();
-      }
-      if (destination || !io.asynchronous) {
+      yield* io.remove(params.dest);
+      mutation.removed(params.dest);
+    }
+    mutation.assert();
+    file = yield* io.open(params.dest, OPEN_WRITE_EXCLUSIVE_FLAGS, mode & 0o777);
+  }
+
+  let requireClose = false;
+  try {
+    const destination = mutation.active
+      ? yield* captureAtomicDestination(io, file, params.dest, mutation, params.destinationHardlinks === "reject")
+      : undefined;
+    const original = existing ? yield* readRestoreSnapshot(io, file, params.maxRestoreBytes!) : undefined;
+    if (!existing) destination?.writing();
+
+    try {
+      if (original || destination || !io.asynchronous) {
         yield* writeAtomicDestination(file, replacement, destination);
         if (destination) yield* destination.verify();
       } else {
         yield file.writeFile(replacement);
       }
-      const chmod = file.chmod(source.mode);
+      const chmod = file.chmod(mode);
       if (io.asynchronous) yield chmod;
-      if (params.sync) yield* file.sync();
-      closeRequiredForSuccess = !params.sync;
+      if (original || params.sync) yield* file.sync();
+    } catch (writeError) {
+      if (!original) throw writeError;
+      mutation.rethrowRefusal();
+      try {
+        yield* writeAtomicDestination(file, original.data, destination, true);
+        if (destination) yield* destination.verify(true);
+        const chmod = file.chmod(original.mode);
+        if (io.asynchronous) yield chmod;
+        yield* file.sync();
+      } catch (restoreError) {
+        mutation.rethrowRefusal();
+        throw restoreFailure(writeError, "restore-failed", restoreError);
+      }
+      throw restoreFailure(writeError, "restored");
     }
+    const closeRequiredForSuccess = !existing && !params.sync;
     if (destination) yield* destination.verify();
     destination?.published();
-    completed = true;
+    requireClose = closeRequiredForSuccess;
   } finally {
-    if (file) {
-      try {
-        const closing = file.close();
-        if (io.asynchronous) yield closing;
-      } catch (closeError) {
-        if (closeRequiredForSuccess && completed) throw closeError;
-      }
+    try {
+      const closing = file.close();
+      if (io.asynchronous) yield closing;
+    } catch (closeError) {
+      if (requireClose) throw closeError;
     }
   }
 }
