@@ -3,7 +3,6 @@
 ## Unreleased
 
 - Add rooted directory creation with `accessFrom` to preserve a source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.
-- Allow private directory creation beneath a setgid parent while keeping the new directory's access owner-only.
 
 ## 0.29.1 - 2026-12-21
 

@@ -45,10 +45,54 @@ fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Ve
         result => result,
     };
     match result {
-        Ok(length) => { value.truncate(length); Ok(Some(value)) }
+        Ok(length) => {
+            value.truncate(length);
+            validate_acl_ids(&value)?;
+            Ok(Some(value))
+        }
         Err(rustix::io::Errno::NODATA) => Ok(None),
         Err(error) => Err(os_error(error, "read directory ACL")),
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn validate_acl_ids(value: &[u8]) -> NativeResult<()> {
+    if value.len() < 4 || value[..4] != 2u32.to_le_bytes() || (value.len() - 4) % 8 != 0 {
+        return Err(native_error("ENOTSUP", "directory ACL format is unverified"));
+    }
+    for entry in value[4..].chunks_exact(8) {
+        let tag = u16::from_le_bytes([entry[0], entry[1]]);
+        let id = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
+        if matches!(tag, 0x02 | 0x08) && id == u32::MAX {
+            return Err(native_error("permission-unverified", "directory ACL contains an unmapped principal"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn overflow_id(path: &str) -> NativeResult<u32> {
+    use rustix::fs::{Mode, OFlags};
+    let fd = rustix::fs::open(path, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| os_error(e, "open kernel overflow identity"))?;
+    let filesystem = rustix::fs::fstatfs(&fd).map_err(|e| os_error(e, "verify kernel overflow identity"))?;
+    if filesystem.f_type != rustix::fs::PROC_SUPER_MAGIC {
+        return Err(native_error("ENOTSUP", "directory ownership requires trusted procfs identity values"));
+    }
+    let mut value = [0u8; 32];
+    let length = rustix::io::read(&fd, &mut value).map_err(|e| os_error(e, "read kernel overflow identity"))?;
+    std::str::from_utf8(&value[..length]).ok().and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|id| *id != u32::MAX)
+        .ok_or_else(|| native_error("ENOTSUP", "kernel overflow identity is unverified"))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn verify_owner_ids(uid: u32, gid: u32) -> NativeResult<()> {
+    if uid == u32::MAX || gid == u32::MAX || uid == overflow_id("/proc/sys/kernel/overflowuid")? ||
+        gid == overflow_id("/proc/sys/kernel/overflowgid")? {
+        return Err(native_error("permission-unverified", "directory ownership may contain an unmapped principal"));
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -72,6 +116,8 @@ fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
         }
     }
     let before = stat(fd)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    verify_owner_ids(before.st_uid, before.st_gid)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let acl = Acl {
         access: read_acl(fd, c"system.posix_acl_access")?,
@@ -117,6 +163,15 @@ fn copy(source: i32, target: i32) -> NativeResult<()> {
     nonnegative_fd(target, "directory access target")?;
     let access = snapshot(borrowed(source))?;
     let target_access = snapshot(borrowed(target))?;
+    rustix::fs::fchmod(borrowed(target), Mode::empty())
+        .map_err(|e| os_error(e, "restrict directory while preserving access"))?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        install_acl(borrowed(target), c"system.posix_acl_access", &None)?;
+        install_acl(borrowed(target), c"system.posix_acl_default", &access.acl.default)?;
+    }
+    #[cfg(target_os = "macos")]
+    crate::darwin_security::clear_private_clone_acl(borrowed(target))?;
     if target_access.uid != access.uid || target_access.gid != access.gid {
         // SAFETY: both descriptors remain borrowed for this synchronous call.
         if unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
@@ -124,15 +179,10 @@ fn copy(source: i32, target: i32) -> NativeResult<()> {
             return Err(os_error(rustix::io::Errno::from_raw_os_error(error), "preserve directory ownership"));
         }
     }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    install_acl(borrowed(target), c"system.posix_acl_access", &access.acl.access)?;
     rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode as _))
         .map_err(|e| os_error(e, "preserve directory mode"))?;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        install_acl(borrowed(target), c"system.posix_acl_access", &access.acl.access)?;
-        install_acl(borrowed(target), c"system.posix_acl_default", &access.acl.default)?;
-    }
-    #[cfg(target_os = "macos")]
-    crate::darwin_security::clear_private_clone_acl(borrowed(target))?;
     if snapshot(borrowed(source))? != access || snapshot(borrowed(target))? != access {
         return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
     }
@@ -155,7 +205,7 @@ pub fn directory_access_equals(env: Env, source: i32, target: i32) -> Result<boo
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
 mod tests {
-    use super::supports_posix_acl_model;
+    use super::{supports_posix_acl_model, validate_acl_ids};
 
     #[test]
     fn rejects_filesystems_with_different_or_unknown_acl_models() {
@@ -163,6 +213,19 @@ mod tests {
             assert!(!supports_posix_acl_model(magic));
         }
         assert!(supports_posix_acl_model(0xef53));
+    }
+
+    #[test]
+    fn rejects_unmapped_named_acl_principals() {
+        for tag in [0x02u16, 0x08] {
+            let mut acl = 2u32.to_le_bytes().to_vec();
+            acl.extend(tag.to_le_bytes());
+            acl.extend(7u16.to_le_bytes());
+            acl.extend(u32::MAX.to_le_bytes());
+            assert!(validate_acl_ids(&acl).is_err());
+            acl[8..12].copy_from_slice(&12345u32.to_le_bytes());
+            assert!(validate_acl_ids(&acl).is_ok());
+        }
     }
 }
 

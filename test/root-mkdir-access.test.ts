@@ -150,4 +150,18 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.mkdirSync(path.join(target, "child"));
     expect(acl(path.join(target, "child"))).toContain("user:12345:rwx");
   });
+
+  it.runIf(process.platform === "linux" && process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1")("replaces an unrelated inherited ACL with the source policy", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-inherited-acl-");
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    fs.mkdirSync(source);
+    fs.chmodSync(source, 0o2770);
+    execFileSync("setfacl", ["-m", "d:u:12345:rwx", directory]);
+    const scoped = await root(directory);
+    await scoped.mkdir("target", { accessFrom: "source" });
+    const acl = (pathname: string) => execFileSync("getfacl", ["-c", "-n", pathname], { encoding: "utf8" });
+    expect(acl(target)).toBe(acl(source));
+    expect(access(target)).toEqual(access(source));
+  });
 });

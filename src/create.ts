@@ -5,7 +5,6 @@ import fsAsync, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { ownFileDescriptorSync, type OwnedFileDescriptorSync } from "./create-owned-file.js";
 import { assertDirectoryIdentitySync, inspectDirectoryIdentitySync } from "./directory-guard.js";
-import { pinNodeDirectoryForModeSync } from "./directory-mode-node.js";
 import { FsSafeError } from "./errors.js";
 import { assertSynchronousCallbackResult } from "./mutation-authority.js";
 import {
@@ -208,21 +207,6 @@ export type CreateDirectoryOptions = CreationPermissions & { assertBeforeMutatio
 export type CreationAdmission = { expectedParentIdentity?: CreationParentIdentity };
 type CreationDirectoryReceipt = { stat: BigIntStats; windowsIdentity?: string };
 
-function clearInheritedPrivateDirectorySetgid(selected: CreationPath, assertion?: () => void): void {
-  if (process.platform === "win32") return;
-  const identity = inspectDirectoryIdentitySync(selected.target);
-  if ((identity.mode & 0o2000n) === 0n) return;
-  const owner = pinNodeDirectoryForModeSync(selected.target, {
-    expectedIdentity: identity, ownerUid: process.getuid?.(),
-  });
-  try {
-    owner.apply(Number(identity.mode & 0o5777n), () => {
-      assertSynchronousCallbackResult(assertion?.(), "assertBeforeMutation");
-      selected.assertParent();
-    });
-  } finally { owner.close(); }
-}
-
 function directoryAdoptionFailure(error: unknown, target: string, windowsIdentity?: string): FsSafeError {
   return new FsSafeError("helper-failed", "created directory admission failed", {
     cause: error,
@@ -287,10 +271,7 @@ export async function createDirectoryWithReceipt(
     } else {
       await fsAsync.mkdir(selected.target, { mode: permissions.mode });
       created = true;
-      if (permissions.private) {
-        clearInheritedPrivateDirectorySetgid(selected, assertion);
-        await assertPrivateDirectory(selected.target);
-      }
+      if (permissions.private) await assertPrivateDirectory(selected.target);
     }
     selected.assertParent();
     return { stat: inspectDirectoryIdentitySync(selected.target), windowsIdentity };
@@ -334,10 +315,7 @@ function createDirectoryWithReceiptSync(
     } else {
       fs.mkdirSync(selected.target, { mode: permissions.mode });
       created = true;
-      if (permissions.private) {
-        clearInheritedPrivateDirectorySetgid(selected, assertion);
-        assertPrivateDirectorySync(selected.target);
-      }
+      if (permissions.private) assertPrivateDirectorySync(selected.target);
     }
     selected.assertParent();
     return { stat: inspectDirectoryIdentitySync(selected.target), windowsIdentity };
