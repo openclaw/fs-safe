@@ -26,7 +26,7 @@ import {
 } from "./permissions.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { inspectSecureWindowsFile } from "./secure-file-windows.js";
-import { scheduleTimeout } from "./timing.js";
+import { withTimeout } from "./timing.js";
 import {
   anchorWindowsDriveRelativePath,
   assertNoWindowsPathAlias,
@@ -259,7 +259,7 @@ function assertTrustedDirs(options: SecureFileReadOptions, realPath: string): vo
   }
 }
 
-function inspectOpenedPermissions(stat: Stats, platform: NodeJS.Platform): PermissionCheck {
+function inspectOpenedPermissions(stat: Stats): PermissionCheck {
   const bits = modeBits(typeof stat.mode === "number" ? stat.mode : null);
   return {
     ok: true,
@@ -267,7 +267,7 @@ function inspectOpenedPermissions(stat: Stats, platform: NodeJS.Platform): Permi
     isDir: stat.isDirectory(),
     mode: typeof stat.mode === "number" ? stat.mode : null,
     bits,
-    source: platform === "win32" ? "unknown" : "posix",
+    source: "posix",
     worldWritable: isWorldWritable(bits),
     groupWritable: isGroupWritable(bits),
     worldReadable: isWorldReadable(bits),
@@ -289,7 +289,7 @@ async function assertSecurePermissions(
     ? process.platform === "win32"
       ? await inspectSecureWindowsFile({ fd, identity, stat })
       : await inspectPathPermissions(realPath, options.inject)
-    : inspectOpenedPermissions(stat, platform);
+    : inspectOpenedPermissions(stat);
   const reason = permissions.error ? `: ${formatPermissionErrorDetail(permissions.error)}` : "";
   const diagnostics = {
     ...(permissions.errorCause !== undefined ? { cause: permissions.errorCause } : {}),
@@ -345,31 +345,6 @@ async function assertSecurePermissions(
   return permissions;
 }
 
-async function readHandleWithTimeout(
-  handle: FileHandle,
-  timeoutMs: number | undefined,
-  maxBytes: number | undefined,
-): Promise<Buffer> {
-  const read = () => readFileHandleBounded(handle, maxBytes ?? Infinity);
-  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    return await read();
-  }
-  let cancelTimeout: (() => void) | undefined;
-  try {
-    return await Promise.race([
-      read(),
-      new Promise<never>((_resolve, reject) => {
-        cancelTimeout = scheduleTimeout(() => {
-          void handle.close().catch(() => undefined);
-          reject(new FsSafeError("timeout", `secure file read timed out after ${timeoutMs}ms`));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    cancelTimeout?.();
-  }
-}
-
 export async function readSecureFile(
   options: SecureFileReadOptions,
 ): Promise<SecureFileReadResult> {
@@ -381,10 +356,11 @@ export async function readSecureFile(
   try {
     assertTrustedDirs(options, opened.realPath);
     const permissions = await assertSecurePermissions(options, opened, opened.handle.fd);
-    const buffer = await readHandleWithTimeout(
-      opened.handle,
-      options.io?.timeoutMs,
-      maxBytes,
+    const timeoutMs = options.io?.timeoutMs ?? 0;
+    const buffer = await withTimeout(
+      readFileHandleBounded(opened.handle, maxBytes ?? Infinity),
+      timeoutMs,
+      { createError: () => new FsSafeError("timeout", `secure file read timed out after ${timeoutMs}ms`) },
     );
     const finalIdentity = inspectFileIdentitySync(
       () => fsSync.fstatSync(opened.handle.fd, { bigint: true }),

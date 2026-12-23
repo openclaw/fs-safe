@@ -79,6 +79,19 @@ describe("secure Windows descriptor ACL facts", () => {
     __resetNativeLoaderForTest();
   });
 
+  function inspectFacts(overrides: Partial<NativeWindowsSecurityFacts>) {
+    const expected = { dev: 1n, ino: 2n };
+    install(() => ({ identity: identity(expected.dev, expected.ino), security: security(overrides) }));
+    return inspectSecureWindowsFile({ fd: 1, identity: expected, stat });
+  }
+
+  async function rejectIdentity(nativeIdentity: string) {
+    install(() => ({ identity: nativeIdentity, security: security() }));
+    await expect(inspectSecureWindowsFile({
+      fd: 1, identity: { dev: 0x4e56_1b19n, ino: 0x0020_0000_0000_0001n }, stat,
+    })).rejects.toThrow(expect.objectContaining({ code: "path-mismatch" }));
+  }
+
   it("compares identities above 2^53 without converting through number", async () => {
     const expected = { dev: 0xffff_fffen, ino: 0x0020_0000_0000_0001n };
     const method = install(() => ({ identity: identity(expected.dev, expected.ino), security: security() }));
@@ -95,23 +108,9 @@ describe("secure Windows descriptor ACL facts", () => {
     "0x4e561b19:0020000000000001",
     " 4e561b19:0020000000000001",
     "4e561b19:+020000000000001",
-  ])("rejects noncanonical native identity %j", async (nativeIdentity) => {
-    install(() => ({ identity: nativeIdentity, security: security() }));
-    await expect(inspectSecureWindowsFile({
-      fd: 1,
-      identity: { dev: 0x4e56_1b19n, ino: 0x0020_0000_0000_0001n },
-      stat,
-    })).rejects.toThrow(expect.objectContaining({ code: "path-mismatch" }));
-  });
+  ])("rejects noncanonical native identity %j", rejectIdentity);
 
-  it("rejects a definite descriptor identity mismatch", async () => {
-    install(() => ({ identity: "4e561b19:0020000000000002", security: security() }));
-    await expect(inspectSecureWindowsFile({
-      fd: 1,
-      identity: { dev: 0x4e56_1b19n, ino: 0x0020_0000_0000_0001n },
-      stat,
-    })).rejects.toThrow(expect.objectContaining({ code: "path-mismatch" }));
-  });
+  it("rejects a definite descriptor identity mismatch", () => rejectIdentity("4e561b19:0020000000000002"));
 
   it.each([
     ["fallback", { fallbackRequired: true }],
@@ -120,43 +119,25 @@ describe("secure Windows descriptor ACL facts", () => {
     ["unsupported", { unsupportedAceTypes: [9] }],
     ["unknown owner class", { ownerClass: "trusted-ish" }],
     ["inconsistent owner class", { ownerClass: "system" }],
-  ] as const)("fails closed on %s security facts", async (_name, overrides) => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({ identity: identity(expected.dev, expected.ino), security: security(overrides) }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
+  ] satisfies [string, Partial<NativeWindowsSecurityFacts>][])("fails closed on %s security facts", async (_name, overrides) => {
+    await expect(inspectFacts(overrides))
       .rejects.toThrow(expect.objectContaining({ code: "permission-unverified" }));
   });
 
   it("recomputes the conservative ACL summary instead of trusting booleans", async () => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({
-        aces: [{ sid: "s-1-1-0", mask: 1, aceType: "allow", flags: FLAGS }],
-      }),
-    }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
+    const aces = [{ sid: "s-1-1-0", mask: 1, aceType: "allow", flags: FLAGS }];
+    await expect(inspectFacts({ aces }))
       .rejects.toThrow(expect.objectContaining({ code: "permission-unverified" }));
   });
 
   it("does not apply public servicing-writer trust to secure descriptors", async () => {
-    const expected = { dev: 1n, ino: 2n };
     const aces = [{
       sid: "s-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
       mask: 0x001f01ff, aceType: "allow", flags: FLAGS,
     }];
-    // Public-policy booleans must not suppress the private descriptor's writer.
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({ aces }),
-    }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
+    await expect(inspectFacts({ aces }))
       .rejects.toThrow(expect.objectContaining({ code: "permission-unverified" }));
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({ aces, groupReadable: true, groupWritable: true }),
-    }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
+    await expect(inspectFacts({ aces, groupReadable: true, groupWritable: true }))
       .resolves.toMatchObject({ groupReadable: true, groupWritable: true });
   });
 
@@ -168,28 +149,15 @@ describe("secure Windows descriptor ACL facts", () => {
     ["LocalSystem", "s-1-5-18", { worldReadable: false, groupReadable: false }],
     ["Administrators", "s-1-5-32-544", { worldReadable: false, groupReadable: false }],
   ] as const)("matches the native summary for a readable %s ACE", async (_name, sid, summary) => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({
-        ...summary,
-        aces: [{ sid, mask: 1, aceType: "allow", flags: FLAGS }],
-      }),
-    }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
-      .resolves.toMatchObject(summary);
+    const aces = [{ sid, mask: 1, aceType: "allow", flags: FLAGS }];
+    await expect(inspectFacts({ ...summary, aces })).resolves.toMatchObject(summary);
   });
 
   it.each([
     ["deny", { aceType: "deny", flags: FLAGS }],
     ["inherit-only", { aceType: "allow", flags: { ...FLAGS, raw: 8, inheritOnly: true } }],
   ] as const)("does not count a readable %s ACE", async (_name, ace) => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({ aces: [{ sid: "s-1-1-0", mask: 1, ...ace }] }),
-    }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
+    await expect(inspectFacts({ aces: [{ sid: "s-1-1-0", mask: 1, ...ace }] }))
       .resolves.toMatchObject({ worldReadable: false, groupReadable: false });
   });
 
@@ -201,34 +169,18 @@ describe("secure Windows descriptor ACL facts", () => {
       worldReadable: false, worldWritable: false, groupReadable: false, groupWritable: false,
     }],
   ] as const)("matches the native summary for a %s DACL", async (_name, daclPresent, summary) => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({ daclPresent, ...summary }),
-    }));
-    await expect(inspectSecureWindowsFile({ fd: 1, identity: expected, stat }))
-      .resolves.toMatchObject(summary);
+    await expect(inspectFacts({ daclPresent, ...summary })).resolves.toMatchObject(summary);
   });
 
   it.each([
     ["system", "s-1-5-18"],
     ["administrators", "s-1-5-32-544"],
   ] as const)("accepts the explicit trusted %s owner class", async (ownerClass, ownerSid) => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({ ownerClass, ownerSid }),
-    }));
-    expect((await inspectSecureWindowsFile({ fd: 1, identity: expected, stat })).ownerTrusted).toBe(true);
+    expect((await inspectFacts({ ownerClass, ownerSid })).ownerTrusted).toBe(true);
   });
 
   it("does not trust a well-formed foreign owner", async () => {
-    const expected = { dev: 1n, ino: 2n };
-    install(() => ({
-      identity: identity(expected.dev, expected.ino),
-      security: security({ ownerClass: "foreign", ownerSid: "s-1-5-21-99" }),
-    }));
-    expect((await inspectSecureWindowsFile({ fd: 1, identity: expected, stat })).ownerTrusted).toBe(false);
+    expect((await inspectFacts({ ownerClass: "foreign", ownerSid: "s-1-5-21-99" })).ownerTrusted).toBe(false);
   });
 
   it.each(["off", "auto", "require"] as const)("fails closed on a stale helper in %s mode", async (mode) => {

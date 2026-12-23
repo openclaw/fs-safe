@@ -9,6 +9,13 @@ import { itWin32, useTempDirs } from "./helpers/vitest.js";
 const { tempRoot } = useTempDirs();
 afterEach(() => vi.restoreAllMocks());
 
+async function fixture(contents = "secret") {
+  const root = await tempRoot("fs-safe-secure-identity-");
+  const filePath = path.join(root, "secret");
+  await fs.writeFile(filePath, contents, { mode: 0o600 });
+  return { root, filePath };
+}
+
 function onNextOpen(callback: (handle: fs.FileHandle) => void | Promise<void>) {
   const realOpen = fs.open.bind(fs);
   return vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
@@ -18,6 +25,27 @@ function onNextOpen(callback: (handle: fs.FileHandle) => void | Promise<void>) {
   });
 }
 
+function watchRejectedOpen(callback?: (handle: fs.FileHandle) => void | Promise<void>) {
+  let opened: fs.FileHandle;
+  let close: ReturnType<typeof vi.spyOn>;
+  let read: ReturnType<typeof vi.spyOn>;
+  let readFile: ReturnType<typeof vi.spyOn>;
+  const open = onNextOpen((handle) => {
+    opened = handle;
+    close = vi.spyOn(handle, "close");
+    read = vi.spyOn(handle, "read");
+    readFile = vi.spyOn(handle, "readFile");
+    return callback?.(handle);
+  });
+  return () => {
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+    expect(opened.fd).toBe(-1);
+  };
+}
+
 describe("secure file exact identity", () => {
   it.each([
     { allowSymlink: false, platform: "linux" as const },
@@ -25,30 +53,20 @@ describe("secure file exact identity", () => {
     { allowSymlink: true, platform: "linux" as const },
     { allowSymlink: true, platform: "win32" as const },
   ])("rejects replacement with insecure permissions allowed ($allowSymlink, $platform)", async ({ allowSymlink, platform }) => {
-    const root = await tempRoot("fs-safe-secure-exact-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "original", { mode: 0o600 });
-    let close: ReturnType<typeof vi.spyOn>;
-    let read: ReturnType<typeof vi.spyOn>;
-    const open = onNextOpen(async (handle) => {
-      close = vi.spyOn(handle, "close");
-      read = vi.spyOn(handle, "read");
+    const { root, filePath } = await fixture("original");
+    const checkClosed = watchRejectedOpen(async () => {
       await fs.rename(filePath, path.join(root, "original"));
       await fs.writeFile(filePath, "replacement", { mode: 0o600 });
     });
     await expect(readSecureFile({
       filePath, trust: { allowSymlink }, inject: { platform }, permissions: { allowInsecure: true },
     })).rejects.toMatchObject({ code: "path-mismatch" });
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(close!).toHaveBeenCalledTimes(1);
-    expect(read!).not.toHaveBeenCalled();
+    checkClosed();
     await expect(fs.readFile(filePath, "utf8")).resolves.toBe("replacement");
   });
 
   it("rejects a realpath replaced after pathname verification", async () => {
-    const root = await tempRoot("fs-safe-secure-real-swap-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "original", { mode: 0o600 });
+    const { root, filePath } = await fixture("original");
     const realpath = realpathSync.native;
     vi.spyOn(realpathSync, "native").mockImplementationOnce((...args) => {
       fsSync.renameSync(filePath, path.join(root, "original"));
@@ -60,19 +78,8 @@ describe("secure file exact identity", () => {
   });
 
   itWin32("rejects a canonical stream alias before reading and closes the handle", async () => {
-    const root = await tempRoot("fs-safe-secure-canonical-ads-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
-    let opened: fs.FileHandle | undefined;
-    let close: ReturnType<typeof vi.spyOn> | undefined;
-    let read: ReturnType<typeof vi.spyOn> | undefined;
-    let readFile: ReturnType<typeof vi.spyOn> | undefined;
-    const open = onNextOpen((handle) => {
-      opened = handle;
-      close = vi.spyOn(handle, "close");
-      read = vi.spyOn(handle, "read");
-      readFile = vi.spyOn(handle, "readFile");
-    });
+    const { filePath } = await fixture();
+    const checkClosed = watchRejectedOpen();
     const realpath = realpathSync.native;
     const canonicalize = vi.spyOn(realpathSync, "native").mockImplementation(
       (candidate) => candidate === filePath
@@ -87,11 +94,7 @@ describe("secure file exact identity", () => {
         details: { reason: "windows-path-alias" },
       });
     expect(canonicalize).toHaveBeenCalledWith(filePath);
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(read).not.toHaveBeenCalled();
-    expect(readFile).not.toHaveBeenCalled();
-    expect(close).toHaveBeenCalledTimes(1);
-    expect(opened?.fd).toBe(-1);
+    checkClosed();
   });
 
   it("rejects an allowed symlink retargeted after open", async () => {
@@ -111,9 +114,7 @@ describe("secure file exact identity", () => {
   });
 
   it("preserves numeric Node Stats as the public receipt", async () => {
-    const root = await tempRoot("fs-safe-secure-receipt-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
+    const { filePath } = await fixture();
     let exact: fsSync.BigIntStats;
     onNextOpen((handle) => {
       const stat = fsSync.fstatSync.bind(fsSync);
@@ -136,9 +137,7 @@ describe("secure file exact identity", () => {
   });
 
   it.each(["path", "realpath"] as const)("rejects a rounded numeric collision at the %s boundary", async (boundary) => {
-    const root = await tempRoot("fs-safe-secure-large-id-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
+    const { filePath } = await fixture();
     const ino = 9007199254740992n;
     onNextOpen((handle) => {
       const stat = fsSync.fstatSync.bind(fsSync);
@@ -167,15 +166,9 @@ describe("secure file exact identity", () => {
   });
 
   it.each(["descriptor", "path", "realpath"] as const)("bounds persistent unknown %s inspection and closes without reading", async (boundary) => {
-    const root = await tempRoot("fs-safe-secure-unknown-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
+    const { filePath } = await fixture();
     let inspections = 0;
-    let close: ReturnType<typeof vi.spyOn>;
-    let read: ReturnType<typeof vi.spyOn>;
-    const open = onNextOpen((handle) => {
-      close = vi.spyOn(handle, "close");
-      read = vi.spyOn(handle, "read");
+    const checkClosed = watchRejectedOpen((handle) => {
       const stat = fsSync.fstatSync.bind(fsSync);
       vi.spyOn(fsSync, "fstatSync").mockImplementation((fd, options) => {
         const result = stat(fd, options);
@@ -211,15 +204,11 @@ describe("secure file exact identity", () => {
       permissions: { allowInsecure: true },
     })).rejects.toMatchObject({ code: "path-mismatch" });
     expect(inspections).toBe(process.platform === "win32" ? 2 : 1);
-    expect(open).toHaveBeenCalledTimes(1);
-    expect(close!).toHaveBeenCalledTimes(1);
-    expect(read!).not.toHaveBeenCalled();
+    checkClosed();
   });
 
   it("retries a transient path identity only on the actual Windows platform", async () => {
-    const root = await tempRoot("fs-safe-secure-transient-");
-    const filePath = path.join(root, "secret");
-    await fs.writeFile(filePath, "secret", { mode: 0o600 });
+    const { filePath } = await fixture();
     const lstat = fsSync.lstatSync.bind(fsSync);
     let inspections = 0;
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {

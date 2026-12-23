@@ -12,6 +12,12 @@ const { tempRoot } = useRealTempDirs();
 
 afterEach(() => vi.restoreAllMocks());
 
+function forbidHardlinkLookup(options: SecretFileReadOptions): SecretFileReadOptions {
+  return Object.defineProperty(options, "rejectHardlinks", {
+    get() { throw new Error("must not be read"); },
+  });
+}
+
 it.each(["async", "sync"] as const)(
   "reads each %s policy field exactly once",
   async (kind) => {
@@ -20,24 +26,9 @@ it.each(["async", "sync"] as const)(
     await fs.writeFile(filePath, "secret", { mode: 0o600 });
     const reads = { maxBytes: 0, rejectSymlink: 0, rejectHardlinks: 0 };
     const options = Object.defineProperties({} as SecretFileReadOptions, {
-      maxBytes: {
-        get: () => {
-          reads.maxBytes++;
-          return 64;
-        },
-      },
-      rejectSymlink: {
-        get: () => {
-          reads.rejectSymlink++;
-          return false;
-        },
-      },
-      rejectHardlinks: {
-        get: () => {
-          reads.rejectHardlinks++;
-          return true;
-        },
-      },
+      maxBytes: { get() { reads.maxBytes++; return 64; } },
+      rejectSymlink: { get() { reads.rejectSymlink++; return false; } },
+      rejectHardlinks: { get() { reads.rejectHardlinks++; return true; } },
     });
 
     const value = kind === "async"
@@ -53,12 +44,7 @@ it.each(["async", "sync"] as const)(
   "preserves a missing-file result before the %s hardlink policy is read",
   async (kind) => {
     const root = await tempRoot(`fs-safe-secret-policy-missing-${kind}-`);
-    const options = Object.defineProperty({} as SecretFileReadOptions, "rejectHardlinks", {
-      get: () => {
-        throw new Error("must not be read");
-      },
-    });
-
+    const options = forbidHardlinkLookup({});
     const value = kind === "async"
       ? await tryReadSecretFile(path.join(root, "missing"), "token", options)
       : tryReadSecretFileSync(path.join(root, "missing"), "token", options);
@@ -75,16 +61,7 @@ itPosix.each(["async", "sync"] as const)(
     const filePath = path.join(root, "secret");
     await fs.writeFile(targetPath, "secret", { mode: 0o600 });
     fsSync.symlinkSync(targetPath, filePath);
-    const options = Object.defineProperty(
-      { rejectSymlink: true } as SecretFileReadOptions,
-      "rejectHardlinks",
-      {
-        get: () => {
-          throw new Error("must not be read");
-        },
-      },
-    );
-
+    const options = forbidHardlinkLookup({ rejectSymlink: true });
     const read = kind === "async"
       ? readSecretFile(filePath, "token", options)
       : Promise.resolve().then(() => readSecretFileSync(filePath, "token", options));
