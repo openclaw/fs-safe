@@ -60,6 +60,13 @@ creating parents or staging entries. There is no system-command fallback for
 Darwin private creation. Operations without `private: true` keep their existing
 native-mode behavior.
 
+In `auto`, the error names the selected platform package if it is missing or
+failed to load. If the first install used an unsupported Node.js version,
+reinstall the application with optional dependencies on Node.js 22 or newer.
+For a cached `npx` install, use a fresh install so npm selects the package again.
+If the package is installed but [fails to load](native-helper.md), check the
+runtime architecture, dependencies and OS code-integrity policy.
+
 Private Darwin directories must retain owner-read or owner-search permission
 after applying the umask so their ACL can be inspected. Modes `0000` and `0200`
 reject with `helper-unavailable` before directory creation. Existing private

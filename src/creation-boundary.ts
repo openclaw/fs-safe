@@ -11,7 +11,7 @@ import { nodeDarwinDirectoryMetadataFlags, nodeDirectorySearchOnlyFlags } from "
 import { FsSafeError } from "./errors.js";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
 import { assertSynchronousCallbackResult } from "./mutation-authority.js";
-import { getNativeBinding, type NativeBinding } from "./native.js";
+import { getNativeBinding, nativeRequirementError, type NativeBinding } from "./native.js";
 import { getFsSafeNativeConfig } from "./native-config.js";
 import { warnNativeFallback } from "./native-fallback-warning.js";
 import { assertNoNulPathInput } from "./path.js";
@@ -151,7 +151,7 @@ export async function verifyCreatedFile(
 function inspector() {
   const native = getNativeBinding();
   if (typeof native?.inspectDarwinAcl !== "function") {
-    throw new FsSafeError("helper-unavailable", "private Darwin creation requires native descriptor ACL inspection");
+    throw nativeRequirementError("private Darwin creation requires native descriptor ACL inspection");
   }
   return native.inspectDarwinAcl.bind(native);
 }
