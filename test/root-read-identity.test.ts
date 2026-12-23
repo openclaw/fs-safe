@@ -1,11 +1,12 @@
 import fsSync, { Stats } from "node:fs";
-import fs from "node:fs/promises";
+import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { root } from "../src/root.js";
 import { realpathSync } from "../src/realpath.js";
 import * as realpathOwner from "../src/realpath.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
+import { observeOpenedHandle } from "./helpers/root-read-observer.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -17,6 +18,22 @@ afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", originalPlatform);
 });
+
+function mockDescriptorInode(handle: FileHandle, ino: bigint | undefined) {
+  function project(stat: fsSync.Stats | fsSync.BigIntStats) {
+    if (ino === undefined) return stat;
+    if (typeof stat.ino === "bigint") stat.ino = ino;
+    else if (ino !== 0n) stat.ino = Number(ino);
+    return stat;
+  }
+  const stat = handle.stat.bind(handle);
+  vi.spyOn(handle, "stat").mockImplementation(async options => project(await stat(options)));
+  const fstat = fsSync.fstatSync.bind(fsSync);
+  vi.spyOn(fsSync, "fstatSync").mockImplementation((fd, options) => {
+    const result = fstat(fd, options);
+    return fd === handle.fd ? project(result) : result;
+  });
+}
 
 describe("root read exact identity", () => {
   it.each(["reject", "follow-within-root"] as const)(
@@ -33,29 +50,21 @@ describe("root read exact identity", () => {
       await fs.writeFile(filePath, "original");
       await fs.writeFile(path.join(replacement, "value"), "replacement");
       let swapped = false;
-      let close: ReturnType<typeof vi.spyOn> | undefined;
-      let read: ReturnType<typeof vi.spyOn> | undefined;
+      const observed = observeOpenedHandle(filePath);
+      function pathIdentity(candidate: fsSync.PathLike, stat: fsSync.Stats | fsSync.BigIntStats) {
+        if (String(candidate) === filePath) {
+          const ino = swapped ? originalIno + 1n : originalIno;
+          stat.ino = typeof stat.ino === "bigint" ? ino : Number(ino);
+        }
+        return stat;
+      }
       for (const operation of ["lstatSync", "statSync"] as const) {
         const actual = fsSync[operation].bind(fsSync);
-        vi.spyOn(fsSync, operation).mockImplementation((...args) => {
-          const stat = actual(...args);
-          if (String(args[0]) === filePath) {
-            const ino = originalIno + (swapped ? 1n : 0n);
-            stat.ino = args[1]?.bigint ? ino : Number(ino);
-          }
-          return stat;
-        });
+        vi.spyOn(fsSync, operation).mockImplementation((...args) => pathIdentity(args[0], actual(...args)));
       }
       for (const operation of ["lstat", "stat"] as const) {
         const actual = fs[operation].bind(fs);
-        vi.spyOn(fs, operation).mockImplementation(async (...args) => {
-          const stat = await actual(...args);
-          if (String(args[0]) === filePath) {
-            const ino = originalIno + (swapped ? 1n : 0n);
-            stat.ino = args[1]?.bigint ? ino : Number(ino);
-          }
-          return stat;
-        });
+        vi.spyOn(fs, operation).mockImplementation(async (...args) => pathIdentity(args[0], await actual(...args)));
       }
       __setFsSafeTestHooksForTest({
         async afterPreOpenLstat(candidate) {
@@ -66,29 +75,16 @@ describe("root read exact identity", () => {
         },
         afterOpen(candidate, handle) {
           if (candidate !== filePath) return;
-          close = vi.spyOn(handle, "close");
-          read = vi.spyOn(handle, "read");
-          const actualHandleStat = handle.stat.bind(handle);
-          vi.spyOn(handle, "stat").mockImplementation(async options => {
-            const stat = await actualHandleStat(options);
-            stat.ino = options?.bigint ? originalIno + 1n : Number(originalIno + 1n);
-            return stat;
-          });
-          const actual = fsSync.fstatSync.bind(fsSync);
-          vi.spyOn(fsSync, "fstatSync").mockImplementation((fd, options) => {
-            if (fd !== handle.fd) return actual(fd, options);
-            const stat = actual(fd, options);
-            stat.ino = options?.bigint ? originalIno + 1n : Number(originalIno + 1n);
-            return stat;
-          });
+          observed.hook(candidate, handle);
+          mockDescriptorInode(handle, originalIno + 1n);
         },
       });
 
       expect(Number(originalIno)).toBe(Number(originalIno + 1n));
       await expect(scoped.readText("parent/value", { symlinks })).rejects.toMatchObject({ code: "path-mismatch" });
       expect(swapped).toBe(true);
-      expect(close).toHaveBeenCalledTimes(1);
-      expect(read).not.toHaveBeenCalled();
+      expect(observed.close).toHaveBeenCalledTimes(1);
+      expect(observed.read).not.toHaveBeenCalled();
       await expect(fs.readFile(path.join(displaced, "value"), "utf8")).resolves.toBe("original");
       await expect(fs.readFile(filePath, "utf8")).resolves.toBe("replacement");
     },
@@ -103,26 +99,17 @@ describe("root read exact identity", () => {
       await fs.writeFile(filePath, "original");
       let opened = false;
       let canonical = false;
-      let close: ReturnType<typeof vi.spyOn> | undefined;
-      let read: ReturnType<typeof vi.spyOn> | undefined;
+      const observed = observeOpenedHandle(filePath);
+      function unknownPath(candidate: fsSync.PathLike, stat: fsSync.Stats | fsSync.BigIntStats) {
+        const atBoundary = (boundary === "preview" && !opened) || (boundary === "pathname" && opened) ||
+          (boundary === "realpath" && canonical);
+        if (String(candidate) === filePath && typeof stat.ino === "bigint" && atBoundary) stat.ino = 0n;
+        return stat;
+      }
       const lstat = fsSync.lstatSync.bind(fsSync);
-      vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
-        const stat = lstat(...args);
-        if (String(args[0]) === filePath && args[1]?.bigint &&
-          ((boundary === "preview" && !opened) || (boundary === "pathname" && opened) ||
-            (boundary === "realpath" && canonical))) {
-          stat.ino = 0n;
-        }
-        return stat;
-      });
+      vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => unknownPath(args[0], lstat(...args)));
       const lstatAsync = fs.lstat.bind(fs);
-      vi.spyOn(fs, "lstat").mockImplementation(async (...args) => {
-        const stat = await lstatAsync(...args);
-        if (String(args[0]) === filePath && args[1]?.bigint &&
-          ((boundary === "preview" && !opened) || (boundary === "pathname" && opened) ||
-            (boundary === "realpath" && canonical))) stat.ino = 0n;
-        return stat;
-      });
+      vi.spyOn(fs, "lstat").mockImplementation(async (...args) => unknownPath(args[0], await lstatAsync(...args)));
       const resolveAsync = realpathOwner.realpathNative;
       vi.spyOn(realpathOwner, "realpathNative").mockImplementation(async candidate => {
         const result = await resolveAsync(candidate);
@@ -139,21 +126,8 @@ describe("root read exact identity", () => {
         afterOpen(candidate, handle) {
           if (candidate !== filePath) return;
           opened = true;
-          const stat = handle.stat.bind(handle);
-          vi.spyOn(handle, "stat").mockImplementation(async options => {
-            const result = await stat(options);
-            if (options?.bigint && boundary === "descriptor") result.ino = 0n;
-            return result;
-          });
-          close = vi.spyOn(handle, "close");
-          read = vi.spyOn(handle, "read");
-          const actual = fsSync.fstatSync.bind(fsSync);
-          vi.spyOn(fsSync, "fstatSync").mockImplementation((fd, options) => {
-            if (fd !== handle.fd) return actual(fd, options);
-            const result = actual(fd, options);
-            if (options?.bigint && boundary === "descriptor") result.ino = 0n;
-            return result;
-          });
+          observed.hook(candidate, handle);
+          mockDescriptorInode(handle, boundary === "descriptor" ? 0n : undefined);
         },
       });
 
@@ -161,8 +135,8 @@ describe("root read exact identity", () => {
       if (boundary === "preview" && process.platform === "win32") {
         expect(opened).toBe(false);
       } else {
-        expect(close).toHaveBeenCalledTimes(1);
-        expect(read).not.toHaveBeenCalled();
+        expect(observed.close).toHaveBeenCalledTimes(1);
+        expect(observed.read).not.toHaveBeenCalled();
       }
     },
   );
