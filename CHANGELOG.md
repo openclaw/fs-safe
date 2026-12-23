@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reduce event-loop delays when verifying large asynchronous atomic replacements with `verify-content-with-lock`.
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
 
 ## 0.30.0 - 2026-12-23

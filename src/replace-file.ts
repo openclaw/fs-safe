@@ -1,7 +1,8 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import syncFs, { type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { RenameIdentityPolicy } from "./pinned-write-types.js";
 import { recursiveMkdirPath } from "./recursive-mkdir-path.js";
 import { assertDestinationHardlinkPolicy, copyFallbackReplace } from "./replace-file-copy-fallback.js";
@@ -203,6 +204,18 @@ function replaceSync(
     filePath, renameIdentity, mutation, allowDrvfsRenameRecovery));
 }
 
+function* hashExpectedBytes(content: string | Uint8Array): Procedure<string> {
+  // Snapshot caller-owned bytes before the first yield.
+  const bytes = Buffer.from(content);
+  const hash = createHash("sha256");
+  const chunk = 1024 * 1024;
+  for (let offset = 0; offset < bytes.length; offset += chunk) {
+    if (offset > 0) yield yieldToEventLoop();
+    hash.update(bytes.subarray(offset, offset + chunk));
+  }
+  return hash.digest("hex");
+}
+
 function* replace(
   io: AtomicIo,
   options: ReplaceFileAtomicOptions | ReplaceFileAtomicSyncOptions,
@@ -215,7 +228,10 @@ function* replace(
   const dir = path.dirname(filePath);
   const dirMode = options.dirMode ?? 0o700;
   const mode = yield* resolveMode(io, options, filePath);
-  const expectedHash = atomicExpectedContentHash(renameIdentity, options.content);
+  const content = options.content;
+  const expectedHash = io.asynchronous && renameIdentity === "verify-content-with-lock"
+    ? yield* hashExpectedBytes(content)
+    : atomicExpectedContentHash(renameIdentity, content);
   if (!io.asynchronous) {
     const syncOptions = options as ReplaceFileAtomicSyncOptions;
     io.fchmodSync = syncOptions.fileSystem?.fchmodSync ?? (

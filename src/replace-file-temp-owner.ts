@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import syncFs, { type BigIntStats } from "node:fs";
-import fs from "node:fs/promises";
+import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { createAsyncDirectoryGuard } from "./directory-guard.js";
 import { hasErrorCode } from "./file-cleanup.js";
@@ -15,6 +16,16 @@ import { retainDrvfsParent } from "./drvfs-parent.js";
 const PUBLISHED_READ_FLAGS = resolveReadOpenFlags();
 
 export type AtomicTempFailure = Readonly<{ error: unknown }>;
+
+async function hashPublishedFile(handle: FileHandle): Promise<string> {
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(1024 * 1024);
+  for (;;) {
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+    if (bytesRead === 0) return hash.digest("hex");
+    hash.update(buffer.subarray(0, bytesRead));
+  }
+}
 
 function describeFailure(error: unknown): string {
   try {
@@ -247,9 +258,15 @@ export class AtomicTempOwner {
       const identity = (this.io.asynchronous ? (yield openedInspection) : openedInspection) as BigIntStats;
       const currentInspection = this.inspectOwned(() => this.io.lstatExact(pathname), pathname, true, identity);
       if (this.io.asynchronous) yield currentInspection;
-      if (sha256Hex(yield* published.readFile()) !== expectedHash) {
+      const { resource } = published;
+      const stream = typeof resource !== "number" && identity.size > 1024n * 1024n;
+      const actualHash = stream
+        ? yield* wait(hashPublishedFile(resource))
+        : sha256Hex(yield* published.readFile());
+      if (actualHash !== expectedHash) {
         throw new FsSafeError("path-mismatch", `Atomic replace published content changed: ${pathname}`);
       }
+      if (stream) yield* wait(this.inspectOwned(() => this.io.lstatExact(pathname), pathname, true, identity));
       onVerified?.(identity);
       const previous = this.takeResource();
       const closing = previous?.close();

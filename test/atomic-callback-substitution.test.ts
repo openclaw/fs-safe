@@ -336,3 +336,56 @@ describe("atomic beforeRename ownership (async policy validation)", () => {
   });
 
 });
+
+it.each(["unchanged", "tampered", "swapped"])("streams locked replacement verification (%s)", async scenario => {
+  const directory = await tempRoot("fs-safe-large-rename-");
+  const filePath = path.join(directory, "target");
+  const content = Buffer.alloc(3 * 1024 * 1024 + 1, 97);
+  let started = false, yielded = false, beforeTemp = false, atEof = false, largestRead = 0;
+  const operation = replaceFileAtomic({
+    filePath, renameIdentity: "verify-content-with-lock",
+    get content() {
+      if (!started) {
+        started = true;
+        setImmediate(() => {
+          yielded = true;
+          if (scenario === "tampered") content[content.length - 1] = 98;
+        });
+      }
+      return content;
+    },
+    get tempPrefix() { beforeTemp = yielded; return undefined; },
+    fileSystem: { promises: {
+      ...fs,
+      async rename(from, to) { await fs.copyFile(from, to); await fs.unlink(from); },
+      async lstat(...args) {
+        if (scenario === "tampered" && atEof && args[0] === filePath) throw new Error("late lookup");
+        return Reflect.apply(fs.lstat, fs, args);
+      },
+      async open(...args) {
+        const handle = await fs.open(...args);
+        if (args[0] === filePath) {
+          const read = handle.read.bind(handle);
+          vi.spyOn(handle, "read").mockImplementation(async (buffer, offset, length, position) => {
+            largestRead = Math.max(largestRead, length);
+            const result = await read(buffer, offset, Math.min(length, 150_000), position);
+            atEof = result.bytesRead === 0;
+            if (scenario === "swapped" && atEof) {
+              await fs.rename(filePath, filePath + ".saved");
+              await fs.writeFile(filePath, "successor");
+            }
+            return result;
+          });
+        }
+        return handle;
+      },
+    } },
+  });
+  if (scenario !== "unchanged") await expect(operation).rejects.toMatchObject({ code: "path-mismatch" });
+  else await expect(operation).resolves.toEqual({ method: "rename" });
+  expect(beforeTemp).toBe(true);
+  expect(largestRead).toBeGreaterThan(0);
+  expect(largestRead).toBeLessThanOrEqual(1024 * 1024);
+  if (scenario === "swapped") expect(await fs.readFile(filePath, "utf8")).toBe("successor");
+  else expect(await fs.readdir(directory)).toEqual(["target"]);
+});
