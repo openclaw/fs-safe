@@ -20,84 +20,48 @@ import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
 const ENV = { SystemRoot: "C:\\Windows" };
 const { tempRoot } = useRealTempDirs();
 
-type HostileFailure = {
-  name: string;
-  create(): { value: unknown; untouched?(): void };
-};
-
 const trapCounter = () => createTrapCounter("hostile diagnostic hook executed");
 
-const HOSTILE_FAILURES: HostileFailure[] = [
+function hostileProxy(error: Error, trap: () => never) {
+  return new Proxy(error, { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, has: trap, ownKeys: trap });
+}
+
+const HOSTILE_FAILURES: { name: string; create(trap: () => never): unknown }[] = [
   {
     name: "coercion hooks",
-    create: () => {
-      const counter = trapCounter();
-      const value = Object.create(null);
-      Object.defineProperties(value, {
-        [Symbol.toPrimitive]: { value: counter.trap },
-        toString: { value: counter.trap },
-        valueOf: { value: counter.trap },
-      });
-      return { value, untouched: () => expect(counter.count()).toBe(0) };
-    },
+    create: trap => Object.create(null, {
+      [Symbol.toPrimitive]: { value: trap }, toString: { value: trap }, valueOf: { value: trap },
+    }),
   },
   {
     name: "throwing name and message accessors",
-    create: () => {
-      const counter = trapCounter();
-      const value = Object.create(Error.prototype);
-      Object.defineProperties(value, {
-        name: { get: counter.trap },
-        message: { get: counter.trap },
-      });
-      return { value, untouched: () => expect(counter.count()).toBe(0) };
-    },
+    create: trap => Object.create(Error.prototype, { name: { get: trap }, message: { get: trap } }),
   },
   {
     name: "object-valued message",
-    create: () => {
-      const counter = trapCounter();
-      const message = Object.create(null);
-      Object.defineProperty(message, Symbol.toPrimitive, { value: counter.trap });
-      const value = Object.create(null);
-      Object.defineProperty(value, "message", { value: message });
-      return { value, untouched: () => expect(counter.count()).toBe(0) };
-    },
+    create: trap => Object.create(null, {
+      message: { value: Object.create(null, { [Symbol.toPrimitive]: { value: trap } }) },
+    }),
   },
-  {
-    name: "null-prototype object",
-    create: () => ({ value: Object.create(null) }),
-  },
-  {
-    name: "function",
-    create: () => ({ value: function customDiagnosticFailure() {} }),
-  },
+  { name: "null-prototype object", create: () => Object.create(null) },
+  { name: "function", create: () => function customDiagnosticFailure() {} },
   {
     name: "ordinary proxy",
-    create: () => {
-      const counter = trapCounter();
-      const value = new Proxy(Object.assign(new Error("hidden"), {
-        code: 5,
-        stderr: "hidden stderr",
-      }), {
-        get: counter.trap,
-        getOwnPropertyDescriptor: counter.trap,
-        getPrototypeOf: counter.trap,
-        has: counter.trap,
-        ownKeys: counter.trap,
-      });
-      return { value, untouched: () => expect(counter.count()).toBe(0) };
-    },
+    create: trap => hostileProxy(Object.assign(new Error("hidden"), { code: 5, stderr: "hidden stderr" }), trap),
   },
   {
     name: "revoked proxy",
-    create: () => {
+    create() {
       const revocable = Proxy.revocable(new Error("hidden"), {});
       revocable.revoke();
-      return { value: revocable.proxy };
+      return revocable.proxy;
     },
   },
 ];
+
+function rejectedQuery(error: unknown) {
+  return inspectWindowsAcl("C:\\fixture", { env: ENV, exec: async () => { throw error; } });
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -120,60 +84,34 @@ function expectBoundedFailure(result: {
   expect(result.error).not.toMatch(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u);
 }
 
+async function checkPublicFailures(value: unknown) {
+  configureFsSafeNative({ mode: "off" });
+  const target = path.join(await tempRoot("fs-safe-owner-failure-"), "secret.json");
+  await fs.writeFile(target, "secret", { mode: 0o600 });
+  const { advanced, pathname, exec } = await inspectThroughBothPublicRoutes(target, value);
+  expect(advanced).toMatchObject({ ok: false, entries: [] });
+  expect(pathname).toMatchObject({ ok: true, source: "unknown" });
+  expectBoundedFailure(advanced, value);
+  expect(Object.hasOwn(pathname, "errorCause")).toBe(true);
+  expectBoundedFailure({ error: pathname.ownerError, errorCause: pathname.errorCause }, value);
+  expect(exec).toHaveBeenCalledTimes(2);
+  return { advanced, pathname };
+}
+
 describe("Windows owner caught-failure diagnostics", () => {
   it.each(HOSTILE_FAILURES)("fails closed without invoking $name", async ({ create }) => {
-    configureFsSafeNative({ mode: "off" });
-    const root = await tempRoot("fs-safe-owner-hostile-");
-    const target = path.join(root, "secret.json");
-    await fs.writeFile(target, "secret", { mode: 0o600 });
-    const { value, untouched } = create();
-
-    const { advanced, pathname, exec } = await inspectThroughBothPublicRoutes(target, value);
-
-    expect(advanced).toMatchObject({ ok: false, entries: [] });
-    expect(pathname).toMatchObject({ ok: true, source: "unknown" });
-    expectBoundedFailure(advanced, value);
-    expect(Object.hasOwn(pathname, "errorCause")).toBe(true);
-    expectBoundedFailure({
-      error: pathname.ownerError,
-      errorCause: pathname.errorCause,
-    }, value);
+    const counter = trapCounter();
+    const { advanced, pathname } = await checkPublicFailures(create(counter.trap));
     expect(advanced.errorDetail).toBeUndefined();
     expect(pathname.errorDetail).toBeUndefined();
-    expect(exec).toHaveBeenCalledTimes(2);
-    untouched?.();
+    expect(counter.count()).toBe(0);
   });
 
   it.each([
-    undefined,
-    null,
-    false,
-    true,
-    0,
-    -0,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-    12n,
-    "",
-    "plain rejection",
-    Symbol("symbolic rejection"),
+    undefined, null, false, true, 0, -0, Number.NaN, Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY, 12n, "", "plain rejection", Symbol("symbolic rejection"),
   ])("formats primitive rejection %s without escaping the public inspector", async (value) => {
-    configureFsSafeNative({ mode: "off" });
-    const root = await tempRoot("fs-safe-owner-primitive-");
-    const target = path.join(root, "secret.json");
-    await fs.writeFile(target, "secret", { mode: 0o600 });
-
-    const { advanced, pathname } = await inspectThroughBothPublicRoutes(target, value);
-
-    expect(advanced.ok).toBe(false);
-    expect(pathname.source).toBe("unknown");
-    expectBoundedFailure(advanced, value);
-    expect(Object.hasOwn(pathname, "errorCause")).toBe(true);
-    expectBoundedFailure({
-      error: pathname.ownerError,
-      errorCause: pathname.errorCause,
-    }, value);
+    await checkPublicFailures(value);
   });
 
   it("formats primitives without calling their mutable prototype methods", () => {
@@ -195,10 +133,7 @@ describe("Windows owner caught-failure diagnostics", () => {
     { error: new Error("ordinary failure"), display: "Error: ordinary failure" },
     { error: new SyntaxError("invalid descriptor"), display: "SyntaxError: invalid descriptor" },
   ])("retains ordinary $display diagnostics", async ({ error, display }) => {
-    const result = await inspectWindowsAcl("C:\\fixture", {
-      env: ENV,
-      exec: async () => { throw error; },
-    });
+    const result = await rejectedQuery(error);
 
     expect(result.error).toBe(display);
     expect(result.errorCause).toBe(error);
@@ -207,10 +142,7 @@ describe("Windows owner caught-failure diagnostics", () => {
 
   it("escapes and bounds ordinary error display text", async () => {
     const error = new Error(`denied\n\u001b[31m${"x".repeat(500)}`);
-    const result = await inspectWindowsAcl("C:\\fixture", {
-      env: ENV,
-      exec: async () => { throw error; },
-    });
+    const result = await rejectedQuery(error);
 
     expect(result.error).toHaveLength(400);
     expect(result.error).toMatch(/^Error: denied\\u000a\\u001b\[31m/u);
@@ -229,10 +161,7 @@ describe("Windows owner caught-failure diagnostics", () => {
       stderr,
       stdout: "PRIVATE_STDOUT",
     });
-    const result = await inspectWindowsAcl("C:\\fixture", {
-      env: ENV,
-      exec: async () => { throw error; },
-    });
+    const result = await rejectedQuery(error);
 
     expect(result).toMatchObject({
       ok: false,
@@ -292,10 +221,7 @@ describe("Windows owner caught-failure diagnostics", () => {
       stdout: { get: counter.trap },
     });
 
-    const result = await inspectWindowsAcl("C:\\fixture", {
-      env: ENV,
-      exec: async () => { throw error; },
-    });
+    const result = await rejectedQuery(error);
 
     expect(counter.count()).toBe(0);
     expect(result.error).toBe("Unknown object failure");
@@ -313,10 +239,7 @@ describe("Windows owner caught-failure diagnostics", () => {
       const properties = Object.create(null);
       Object.defineProperty(properties, field, { value: undefined });
       const error = inherited ? Object.create(properties) : properties;
-      const result = await inspectWindowsAcl("C:\\fixture", {
-        env: ENV,
-        exec: async () => { throw error; },
-      });
+      const result = await rejectedQuery(error);
       expect(result.errorCause).toBe(error);
       expect(result.errorDetail).toMatchObject({
         command: expect.stringContaining("windows-security-helper.exe"),
@@ -332,10 +255,7 @@ describe("Windows owner caught-failure diagnostics", () => {
       Object.defineProperty(wrapped, field, { configurable: true, get: counter.trap });
     }
 
-    const result = await inspectWindowsAcl("C:\\fixture", {
-      env: ENV,
-      exec: async () => { throw wrapped; },
-    });
+    const result = await rejectedQuery(wrapped);
 
     expect(counter.count()).toBe(0);
     expect(result.error).toBe(
@@ -352,13 +272,7 @@ describe("Windows owner caught-failure diagnostics", () => {
     const secret = "PRIVATE_FILE_CONTENT";
     await fs.writeFile(target, secret, { mode: 0o600 });
     const traps = trapCounter();
-    const cause = new Proxy(new Error("hidden"), {
-      get: traps.trap,
-      getOwnPropertyDescriptor: traps.trap,
-      getPrototypeOf: traps.trap,
-      has: traps.trap,
-      ownKeys: traps.trap,
-    });
+    const cause = hostileProxy(new Error("hidden"), traps.trap);
     await expectSecureReadRefusal(target, cause, secret);
     expect(traps.count()).toBe(0);
   });
