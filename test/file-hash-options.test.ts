@@ -6,21 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sha256File, sha256FileSync } from "../src/durability.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
-  type NativeBinding,
 } from "../src/native.js";
 import { useTempDirs } from "./helpers/vitest.js";
 import { deferred } from "./helpers/deferred.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch (error) {
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-}
-
+const native = loadTestNative("required-env");
 const { tempRoot } = useTempDirs();
 afterEach(() => {
   vi.restoreAllMocks();
@@ -36,7 +29,7 @@ async function fixture(contents: string | Buffer): Promise<string> {
 }
 
 it.each(["async", "sync"] as const)("retains the first cancellation signal for %s hashing", async (form) => {
-  const handle = await fs.open(await fixture("abc"), "r");
+  await using handle = await fs.open(await fixture("abc"), "r");
   const original = new AbortController();
   const replacement = new AbortController();
   const reason = new Error("hash cancelled during option normalization");
@@ -50,14 +43,10 @@ it.each(["async", "sync"] as const)("retains the first cancellation signal for %
       return 3;
     },
   };
-  try {
-    await expect(Promise.resolve().then(() => form === "async"
-      ? sha256File(handle, options)
-      : sha256FileSync(handle.fd, options))).rejects.toBe(reason);
-    expect(signal).toHaveBeenCalledTimes(1);
-  } finally {
-    await handle.close();
-  }
+  await expect(Promise.resolve().then(() => form === "async"
+    ? sha256File(handle, options)
+    : sha256FileSync(handle.fd, options))).rejects.toBe(reason);
+  expect(signal).toHaveBeenCalledTimes(1);
 });
 
 describe.runIf(Boolean(native))("direct native SHA-256 limits", () => {
@@ -86,19 +75,15 @@ describe.runIf(Boolean(native))("direct native SHA-256 limits", () => {
     ["abcdef", 6],
     ["abcdef", Number.MAX_SAFE_INTEGER],
   ] as const)("hashes %j with direct limit %s without moving the cursor", async (contents, maxBytes) => {
-    const handle = await fs.open(await fixture(contents), "r");
-    try {
-      await handle.read(Buffer.alloc(2), 0, 2, null);
-      await expect(native!.sha256File(handle.fd, maxBytes)).resolves.toEqual({
-        bytes: contents.length,
-        digest: createHash("sha256").update(contents).digest("hex"),
-      });
-      const next = Buffer.alloc(1);
-      const { bytesRead } = await handle.read(next, 0, 1, null);
-      expect(next.subarray(0, bytesRead).toString()).toBe(contents.slice(2, 3));
-    } finally {
-      await handle.close();
-    }
+    await using handle = await fs.open(await fixture(contents), "r");
+    await handle.read(Buffer.alloc(2), 0, 2, null);
+    await expect(native!.sha256File(handle.fd, maxBytes)).resolves.toEqual({
+      bytes: contents.length,
+      digest: createHash("sha256").update(contents).digest("hex"),
+    });
+    const next = Buffer.alloc(1);
+    const { bytesRead } = await handle.read(next, 0, 1, null);
+    expect(next.subarray(0, bytesRead).toString()).toBe(contents.slice(2, 3));
   });
 });
 
@@ -111,21 +96,17 @@ for (const mode of ["off", "require"] as const) {
 
     it.each([undefined, Infinity, 6])("hashes the complete file with limit %s", async (maxBytes) => {
       const file = await fixture("abcdef");
-      const handle = await fs.open(file, "r");
+      await using handle = await fs.open(file, "r");
       const expected = {
         bytes: 6,
         digest: createHash("sha256").update("abcdef").digest("hex"),
       };
-      try {
-        await handle.read(Buffer.alloc(2), 0, 2, null);
-        await expect(sha256File(handle, { maxBytes })).resolves.toEqual(expected);
-        await expect(sha256File(file, { maxBytes })).resolves.toEqual(expected);
-        const next = Buffer.alloc(1);
-        await handle.read(next, 0, 1, null);
-        expect(next.toString()).toBe("c");
-      } finally {
-        await handle.close();
-      }
+      await handle.read(Buffer.alloc(2), 0, 2, null);
+      await expect(sha256File(handle, { maxBytes })).resolves.toEqual(expected);
+      await expect(sha256File(file, { maxBytes })).resolves.toEqual(expected);
+      const next = Buffer.alloc(1);
+      await handle.read(next, 0, 1, null);
+      expect(next.toString()).toBe("c");
     });
 
     it.each([new Error("owned close failed"), undefined])("reports an owned close failure after hashing: %s", async (failure) => {
@@ -158,77 +139,53 @@ for (const mode of ["off", "require"] as const) {
         digest: createHash("sha256").digest("hex"),
       });
       await fs.writeFile(file, "abcdef");
-      const handle = await fs.open(file, "r");
-      try {
-        await handle.read(Buffer.alloc(2), 0, 2, null);
-        for (const maxBytes of [0, 5]) {
-          await expect(sha256File(file, { maxBytes })).rejects.toMatchObject({ code: "too-large" });
-          await expect(sha256File(handle, { maxBytes })).rejects.toMatchObject({ code: "too-large" });
-        }
-        const next = Buffer.alloc(1);
-        await handle.read(next, 0, 1, null);
-        expect(next.toString()).toBe("c");
-      } finally {
-        await handle.close();
+      await using handle = await fs.open(file, "r");
+      await handle.read(Buffer.alloc(2), 0, 2, null);
+      for (const maxBytes of [0, 5]) {
+        await expect(sha256File(file, { maxBytes })).rejects.toMatchObject({ code: "too-large" });
+        await expect(sha256File(handle, { maxBytes })).rejects.toMatchObject({ code: "too-large" });
       }
+      const next = Buffer.alloc(1);
+      await handle.read(next, 0, 1, null);
+      expect(next.toString()).toBe("c");
     });
   });
 }
 
-it.each([-1, -Infinity, NaN, 1.5, Number.MAX_SAFE_INTEGER + 1])(
-  "rejects invalid limit %s before I/O or native loading",
-  async (maxBytes) => {
-    const file = await fixture("abc");
-    const handle = await fs.open(file, "r");
-    const loader = vi.fn(() => { throw new Error("unexpected native loading"); });
-    configureFsSafeNative({ mode: "require" });
-    __setNativeLoaderForTest(loader);
-    const open = vi.spyOn(fs, "open");
-    const lstat = vi.spyOn(fsSync, "lstatSync");
-    const fstat = vi.spyOn(fsSync, "fstatSync");
-    const read = vi.spyOn(handle, "read");
-    try {
-      await expect(sha256File(file, { maxBytes })).rejects.toBeInstanceOf(RangeError);
-      await expect(sha256File(handle, { maxBytes })).rejects.toBeInstanceOf(RangeError);
-      expect(open).not.toHaveBeenCalled();
-      expect(lstat).not.toHaveBeenCalled();
-      expect(fstat).not.toHaveBeenCalled();
-      expect(read).not.toHaveBeenCalled();
-      expect(loader).not.toHaveBeenCalled();
-    } finally {
-      await handle.close();
-    }
-  },
-);
-
-it("preserves a pre-aborted reason without I/O or native loading", async () => {
+async function expectRejectedBeforeIO(
+  options: Parameters<typeof sha256File>[1],
+  abortReason?: object,
+) {
   const file = await fixture("abc");
-  const handle = await fs.open(file, "r");
-  const reason = { cancellation: "caller-owned reason" };
-  const signal = AbortSignal.abort(reason);
+  await using handle = await fs.open(file, "r");
   const loader = vi.fn(() => { throw new Error("unexpected native loading"); });
   configureFsSafeNative({ mode: "require" });
   __setNativeLoaderForTest(loader);
-  const open = vi.spyOn(fs, "open");
-  const lstat = vi.spyOn(fsSync, "lstatSync");
-  const fstat = vi.spyOn(fsSync, "fstatSync");
-  const read = vi.spyOn(handle, "read");
-  try {
-    await expect(sha256File(file, { signal })).rejects.toBe(reason);
-    await expect(sha256File(handle, { signal })).rejects.toBe(reason);
-    expect(open).not.toHaveBeenCalled();
-    expect(lstat).not.toHaveBeenCalled();
-    expect(fstat).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-    expect(loader).not.toHaveBeenCalled();
-  } finally {
-    await handle.close();
+  const operations = [
+    vi.spyOn(fs, "open"), vi.spyOn(fsSync, "lstatSync"), vi.spyOn(fsSync, "fstatSync"),
+    vi.spyOn(handle, "read"), loader,
+  ];
+  for (const input of [file, handle]) {
+    const rejection = expect(sha256File(input, options)).rejects;
+    if (abortReason) await rejection.toBe(abortReason);
+    else await rejection.toBeInstanceOf(RangeError);
   }
+  for (const operation of operations) expect(operation).not.toHaveBeenCalled();
+}
+
+it.each([-1, -Infinity, NaN, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+  "rejects invalid limit %s before I/O or native loading",
+  (maxBytes) => expectRejectedBeforeIO({ maxBytes }),
+);
+
+it("preserves a pre-aborted reason without I/O or native loading", async () => {
+  const reason = { cancellation: "caller-owned reason" };
+  await expectRejectedBeforeIO({ signal: AbortSignal.abort(reason) }, reason);
 });
 
 it.each([0, 3, 256 * 1024])("reads at most limit + 1 bytes when a file grows past %s", async (maxBytes) => {
   const file = await fixture(Buffer.alloc(maxBytes, 0x61));
-  const handle = await fs.open(file, "r");
+  await using handle = await fs.open(file, "r");
   configureFsSafeNative({ mode: "off" });
   const realRead = handle.read.bind(handle);
   let bytes = 0;
@@ -239,12 +196,8 @@ it.each([0, 3, 256 * 1024])("reads at most limit + 1 bytes when a file grows pas
     bytes += result.bytesRead;
     return result;
   });
-  try {
-    await expect(sha256File(handle, { maxBytes })).rejects.toMatchObject({ code: "too-large" });
-    expect(bytes).toBe(maxBytes + 1);
-  } finally {
-    await handle.close();
-  }
+  await expect(sha256File(handle, { maxBytes })).rejects.toMatchObject({ code: "too-large" });
+  expect(bytes).toBe(maxBytes + 1);
 });
 
 it.each(["path", "handle"] as const)("joins a pending fallback read before rejecting an aborted %s hash", async (input) => {
@@ -294,7 +247,7 @@ it.each(["path", "handle"] as const)("joins a pending fallback read before rejec
 
 it.runIf(Boolean(native))("rejects growth after admission in the native hasher", async () => {
   const file = await fixture("abc");
-  const handle = await fs.open(file, "r");
+  await using handle = await fs.open(file, "r");
   configureFsSafeNative({ mode: "require" });
   let entered = false;
   __setNativeLoaderForTest(() => ({
@@ -305,12 +258,8 @@ it.runIf(Boolean(native))("rejects growth after admission in the native hasher",
       return native!.sha256File(...args);
     },
   }));
-  try {
-    await expect(sha256File(handle, { maxBytes: 3 })).rejects.toMatchObject({ code: "too-large" });
-    expect(entered).toBe(true);
-  } finally {
-    await handle.close();
-  }
+  await expect(sha256File(handle, { maxBytes: 3 })).rejects.toMatchObject({ code: "too-large" });
+  expect(entered).toBe(true);
 });
 
 it.runIf(Boolean(native))("cancels concurrent native hashes after an earlier hash completed on the same parent signal", async () => {
