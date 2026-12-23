@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { failDirectoryClose, observeStreams, onDirectoryOpen } from "./root-directory-stream-fixture.js";
 import { root } from "../src/root.js";
 import { useSuiteFixture } from "./helpers/suite-fixture.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
@@ -32,24 +33,18 @@ function observeChildMetadata(directory: string, afterRead?: (name: string) => v
   return names;
 }
 
-function observeDirectoryStream(): { reads: number; closed: number } {
-  const calls = { reads: 0, closed: 0 };
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
-    const read = handle.read.bind(handle);
-    vi.spyOn(handle, "read").mockImplementation(async () => {
-      calls.reads += 1;
-      return await read();
-    });
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      calls.closed += 1;
-      await close();
-    });
-    return handle;
+for (const [starts, file, expected, title] of [
+  [["", ".", "./", "sub/..", "sub/../", "./sub/.."], "entry", ["entry", "sub"], "normalizes the starting spelling %j once"],
+  [["sub", "sub/", "sub///", "./sub", "sub/../sub"], "sub/entry", ["sub/entry"], "keeps children beneath %j"],
+] as const) {
+  it.each(starts)(title, async start => {
+    const directory = await tempRoot("fs-safe-walk-prefix-");
+    await fs.mkdir(path.join(directory, "sub"));
+    await fs.writeFile(path.join(directory, file), "x");
+    const capability = await root(directory);
+    const entries = await Array.fromAsync(capability.walk(start, { symlinkPolicy: "skip" }));
+    expect(entries.map(entry => entry.relativePath)).toEqual(expected);
   });
-  return calls;
 }
 
 it.each([0, 2, 5])("bounds metadata to %i examined entries without changing sorted truncation", async (maxEntries) => {
@@ -95,11 +90,11 @@ it.each([0, 2, 5])("reads only %i entries and one lookahead in filesystem order"
   const capability = await root(directory);
   const observed = observeChildMetadata(directory);
   const readdir = vi.spyOn(fs, "readdir");
-  const calls = observeDirectoryStream();
+  const calls = observeStreams();
   const entries = await Array.fromAsync(capability.walk("", { symlinkPolicy: "skip", order: "filesystem", maxEntries }));
   expect(readdir).not.toHaveBeenCalled();
-  expect(calls.reads).toBe(maxEntries + 1);
-  expect(calls.closed).toBe(1);
+  expect(calls.read).toBe(maxEntries + 1);
+  expect(calls.close).toBe(1);
   expect(observed).toHaveLength(maxEntries);
   expect(entries.filter(entry => entry.kind === "file").map(entry => entry.relativePath)).toEqual(observed);
   expect(entries.filter(entry => entry.kind === "truncated")).toHaveLength(maxEntries < names.length ? 1 : 0);
@@ -110,7 +105,7 @@ it.each(["break", "abort", "limit-error", "filter-error"] as const)("closes dire
   await fs.writeFile(path.join(directory, "a"), "a");
   await fs.writeFile(path.join(directory, "b"), "b");
   const capability = await root(directory);
-  const calls = observeDirectoryStream();
+  const calls = observeStreams();
   const controller = new AbortController();
   const observed: string[] = [];
   const consume = async () => {
@@ -134,9 +129,9 @@ it.each(["break", "abort", "limit-error", "filter-error"] as const)("closes dire
       : outcome === "limit-error" ? { code: "too-large" }
         : { message: "filter failed" },
   );
-  expect(calls.closed).toBe(1);
+  expect(calls.close).toBe(1);
   expect(observed).toHaveLength(outcome === "filter-error" ? 0 : 1);
-  expect(calls.reads).toBe(outcome === "limit-error" ? 2 : 1);
+  expect(calls.read).toBe(outcome === "limit-error" ? 2 : 1);
 });
 
 it("rejects a directory replaced across filesystem iterator yields", async () => {
@@ -328,6 +323,77 @@ it("counts failed metadata reads before reporting a skipped subtree", async () =
     { relativePath: "z", kind: "truncated" },
   ]);
 });
+
+it.each([
+  "setup-abort", "setup-error", "read-abort", "read-error", "filter-error", "filter-undefined",
+  "async-filter-error", "async-filter-undefined", "async-filter-abort",
+  "close-only", "iterator-return", "iterator-throw", "iterator-throw-undefined",
+] as const)(
+  "retains walk and close failures after %s",
+  async (phase) => {
+    const directory = await tempRoot("fs-safe-walk-close-failure-");
+    await fs.writeFile(path.join(directory, "entry"), "value");
+    const capability = await root(directory);
+    const controller = new AbortController();
+    const primaryFailure = phase.endsWith("undefined") ? undefined : new Error(`${phase} failed`);
+    const closeFailure = new Error("directory close failed");
+    let closeAttempts = 0;
+    onDirectoryOpen(handle => {
+      failDirectoryClose(handle, closeFailure, () => { closeAttempts += 1; });
+      if (phase === "setup-abort") controller.abort(primaryFailure);
+      if (phase === "setup-error") {
+        vi.spyOn(fsSync, "lstatSync").mockImplementationOnce(() => { throw primaryFailure; });
+      }
+      const read = handle.read.bind(handle);
+      vi.spyOn(handle, "read").mockImplementation(async () => {
+        if (phase === "read-error") throw primaryFailure;
+        const entry = await read();
+        if (phase === "read-abort") controller.abort(primaryFailure);
+        return entry;
+      });
+    });
+
+    const iterator = capability.walk("", {
+      order: "filesystem",
+      symlinkPolicy: "skip",
+      signal: controller.signal,
+      onDirectoryError: phase.endsWith("abort") || phase.startsWith("async-filter-") ? "skip-and-report" : "throw",
+      entryFilter: () => {
+        if (phase === "filter-error" || phase === "filter-undefined") throw primaryFailure;
+        if (phase.startsWith("async-filter-")) {
+          return Promise.resolve().then(() => {
+            if (phase === "async-filter-abort") {
+              controller.abort(primaryFailure);
+              return "include" as const;
+            }
+            throw primaryFailure;
+          });
+        }
+        return "include";
+      },
+    });
+    if (phase.startsWith("iterator-")) {
+      expect((await iterator.next()).value).toMatchObject({ kind: "file", size: 5 });
+      if (phase === "iterator-return") {
+        await expect(iterator.return()).rejects.toBe(closeFailure);
+      } else {
+        await expect(iterator.throw(primaryFailure)).rejects.toMatchObject({
+          name: "SuppressedError", error: closeFailure, suppressed: primaryFailure,
+        });
+      }
+    } else if (phase === "close-only") {
+      await expect(Array.fromAsync(iterator)).rejects.toBe(closeFailure);
+    } else {
+      await expect(Array.fromAsync(iterator)).rejects.toMatchObject({
+        name: "SuppressedError",
+        error: closeFailure,
+        suppressed: phase === "setup-error" ? { code: "path-mismatch", cause: primaryFailure } : primaryFailure,
+      });
+    }
+    await iterator.return();
+    expect(closeAttempts).toBe(1);
+  },
+);
 
 describe("budgeted walk event-loop cancellation", () => {
   let directory: string | undefined;

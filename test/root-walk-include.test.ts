@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { onDirectoryOpen, walkOrders } from "./root-directory-stream-fixture.js";
 import { root } from "../src/root.js";
 import type { RootWalkEntry, RootWalkOptions } from "../src/root-walk.js";
 import { realpathSync } from "../src/realpath.js";
@@ -10,13 +11,7 @@ import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
 const { tempRoot } = useRealTempDirs();
 afterEach(() => vi.restoreAllMocks());
 
-const orders = [
-  { name: "sorted snapshot", options: { order: "sorted" } },
-  { name: "sorted batches", options: { order: "sorted", maxEntries: 16 } },
-  { name: "filesystem", options: { order: "filesystem" } },
-] as const;
-
-it.each(orders)("includes link metadata without following targets in $name order", async ({ options }) => {
+it.each(walkOrders)("includes link metadata without following targets in $name order", async ({ options }) => {
   const container = await tempRoot("fs-safe-walk-include-");
   const directory = path.join(container, "root");
   await fs.mkdir(path.join(directory, "nested"), { recursive: true });
@@ -46,7 +41,7 @@ it.each(orders)("includes link metadata without following targets in $name order
   }
 });
 
-it.each(orders)("preserves a starting alias and literal descendants in $name order", async ({ options }) => {
+it.each(walkOrders)("preserves a starting alias and literal descendants in $name order", async ({ options }) => {
   const directory = await tempRoot("fs-safe-walk-include-alias-");
   const target = path.join(directory, "target");
   await fs.mkdir(path.join(target, "~", "nested"), { recursive: true });
@@ -114,13 +109,10 @@ it("fails closed on a substituted directory and closes its streamed iterator", a
   const directory = path.join(container, "root");
   await fs.mkdir(path.join(directory, "child"), { recursive: true });
   const capability = await root(directory);
-  const opendir = fs.opendir.bind(fs);
   const close = vi.fn();
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
+  onDirectoryOpen(handle => {
     const original = handle.close.bind(handle);
     vi.spyOn(handle, "close").mockImplementation(async () => { close(); await original(); });
-    return handle;
   });
   const iterator = capability.walk("", { symlinkPolicy: "include", order: "filesystem" });
   expect((await iterator.next()).value).toMatchObject({ kind: "directory", relativePath: "child" });
@@ -131,7 +123,7 @@ it("fails closed on a substituted directory and closes its streamed iterator", a
   expect(close).toHaveBeenCalledOnce();
 });
 
-it.each(orders.flatMap(mode => ["different", "original"].flatMap(target =>
+it.each(walkOrders.flatMap(mode => ["different", "original"].flatMap(target =>
   [false, true].map(report => ({ ...mode, target, report })),
 )))("binds child admission to listing in $name order ($target target, report=$report)", async ({ options, target, report }) => {
   const directory = await tempRoot("fs-safe-walk-admission-");
@@ -187,7 +179,7 @@ it.each(orders.flatMap(mode => ["different", "original"].flatMap(target =>
   }
 });
 
-it.each(orders)("rejects ancestor substitution during child admission in $name order", async ({ options }) => {
+it.each(walkOrders)("rejects ancestor substitution during child admission in $name order", async ({ options }) => {
   const directory = await tempRoot("fs-safe-walk-ancestor-admission-");
   const ancestor = path.join(directory, "ancestor");
   const moved = path.join(directory, "moved");
@@ -200,26 +192,23 @@ it.each(orders)("rejects ancestor substitution during child admission in $name o
   expect((await iterator.next()).value).toMatchObject({ relativePath: "ancestor", kind: "directory" });
   expect((await iterator.next()).value).toMatchObject({ relativePath: "ancestor/child", kind: "directory" });
 
-  const lstat = fsSync.lstatSync.bind(fsSync);
   let swapped = false;
+  function swapAncestor() {
+    fsSync.renameSync(ancestor, moved);
+    fsSync.symlinkSync(moved, ancestor, process.platform === "win32" ? "junction" : "dir");
+    swapped = true;
+  }
+  const lstat = fsSync.lstatSync.bind(fsSync);
   vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
     const stat = lstat(...args);
-    if (!swapped && String(args[0]) === ancestor && stat?.isDirectory()) {
-      fsSync.renameSync(ancestor, moved);
-      fsSync.symlinkSync(moved, ancestor, process.platform === "win32" ? "junction" : "dir");
-      swapped = true;
-    }
+    if (!swapped && String(args[0]) === ancestor && stat?.isDirectory()) swapAncestor();
     return stat;
   });
 
   const asyncLstat = fs.lstat.bind(fs);
   vi.spyOn(fs, "lstat").mockImplementation((async (...args: Parameters<typeof fs.lstat>) => {
     const stat = await asyncLstat(...args);
-    if (!swapped && String(args[0]) === ancestor && stat.isDirectory()) {
-      fsSync.renameSync(ancestor, moved);
-      fsSync.symlinkSync(moved, ancestor, process.platform === "win32" ? "junction" : "dir");
-      swapped = true;
-    }
+    if (!swapped && String(args[0]) === ancestor && stat.isDirectory()) swapAncestor();
     return stat;
   }) as typeof fs.lstat);
 
