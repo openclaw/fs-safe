@@ -23,8 +23,8 @@ function settleIntentionallyFailedRelease(owner: ReturnType<typeof acquireFileLo
   owner.release();
 }
 
-async function acquireOriginal(directory: string, parent = directory) {
-  return acquireFileLockSync(path.join(parent, "state.json"), {
+async function acquireOriginal(directory: string, target = path.join(directory, "state.json")) {
+  return acquireFileLockSync(target, {
     lockRoot: await root(directory),
     payload: () => ({ owner: "original" }),
   });
@@ -125,7 +125,7 @@ describe("synchronous Root-backed file-lock lifecycle", () => {
     const nested = path.join(directory, "nested");
     const moved = path.join(directory, "moved");
     fs.mkdirSync(nested);
-    const owner = await acquireOriginal(directory, nested);
+    const owner = await acquireOriginal(directory, path.join(nested, "state.json"));
     const ownedIdentity = fs.lstatSync(owner.lockPath, { bigint: true });
     const replacementRaw = serializeSidecarLockPayload({ owner: "replacement-parent" }).raw;
     const realLstat = fs.lstatSync.bind(fs);
@@ -164,3 +164,38 @@ describe("synchronous Root-backed file-lock lifecycle", () => {
     }
   });
 });
+
+it.each(["missing", "directory", "io"] as const)(
+  "retains release failure and permits retry after an unlink %s race",
+  async fault => {
+    const directory = await tempRoot("fs-safe-root-unlink-");
+    const owner = await acquireOriginal(directory, path.join(directory, "state"));
+    const saved = `${owner.lockPath}.saved`;
+    const unlink = fs.unlinkSync.bind(fs);
+    const failure = Object.assign(new Error("unlink failed"), { code: "EIO" });
+    const remove = vi.spyOn(fs, "unlinkSync").mockImplementationOnce(name => {
+      expect(String(name)).toBe(owner.lockPath);
+      if (fault === "io") throw failure;
+      fs.renameSync(owner.lockPath, saved);
+      if (fault === "directory") fs.mkdirSync(owner.lockPath);
+      unlink(name);
+    });
+    try {
+      if (fault === "io") expect(() => owner.release()).toThrow(failure);
+      else expect(() => owner.release()).toThrow();
+      expect(remove).toHaveBeenCalledOnce();
+      if (fault === "directory") {
+        expect(fs.lstatSync(owner.lockPath).isDirectory()).toBe(true);
+        fs.rmdirSync(owner.lockPath);
+      }
+      if (fault !== "io") fs.renameSync(saved, owner.lockPath);
+      remove.mockRestore();
+      expect(owner.verifyStillHeld()).toBe(true);
+      owner.release();
+      expect(fs.existsSync(owner.lockPath)).toBe(false);
+    } finally {
+      remove.mockRestore();
+      owner.release();
+    }
+  },
+);

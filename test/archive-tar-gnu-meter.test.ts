@@ -1,20 +1,11 @@
-import { Readable, Writable } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { describe, expect, it } from "vitest";
 import { resolveTarMeterLimits } from "../src/archive-limits.js";
-import { TarParserStream } from "../src/archive-tar-wasm.js";
 import { gnu, gnuFixture, invalidGnu, validGnu } from "./helpers/archive-gnu.js";
 import { tarFixture } from "./helpers/archive-fuzz.js";
+import { meterTar } from "./helpers/archive-meter.js";
 
-async function meter(bytes: Buffer, chunkSize: number, maxMetaEntryBytes = 1024): Promise<Buffer> {
-  function* chunks() {
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) yield bytes.subarray(offset, offset + chunkSize);
-  }
-  const output: Buffer[] = [];
-  await pipeline(Readable.from(chunks()), new TarParserStream(resolveTarMeterLimits({ maxMetaEntryBytes })), new Writable({
-    write(chunk: Buffer, _encoding, callback) { output.push(chunk); callback(); },
-  }));
-  return Buffer.concat(output);
+function meter(bytes: Buffer, chunkSize: number, maxMetaEntryBytes = 1024) {
+  return meterTar(bytes, chunkSize, resolveTarMeterLimits({ maxMetaEntryBytes }));
 }
 
 describe.each([1, 511, 513, 4096])("GNU raw admission chunks=%i", (chunkSize) => {

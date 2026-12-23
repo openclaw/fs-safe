@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
-import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
+import { ownFileDescriptorSync } from "./create-owned-file.js";
 import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
+import type { ExactFileIdentity } from "./exact-identity.js";
 import { getNativeBinding } from "./native.js";
 import { hasNodeErrorCode } from "./path.js";
 import { snapshotPinnedMutationPolicy } from "./pinned-mutation-admission.js";
+import { validatePinnedRelativePath } from "./pinned-operation.js";
 import { assertRootIdentityCurrentSync, resolvePathInRoot, type RootContext } from "./root-context.js";
 import { throwFsSafeReadError } from "./root-errors.js";
 import { openRootFileSync } from "./root-file.js";
@@ -27,18 +29,10 @@ function openDirectory(root: RootContext, pathname: string) {
     if (opened.error === undefined) throw new FsSafeError("not-file", "access source must be a directory");
     throwFsSafeReadError(opened.error, "directory access");
   }
-  const identity = fs.fstatSync(opened.fd, { bigint: true });
-  let live = true;
-  const close = () => {
-    if (!live) return;
-    live = false;
-    if (opened.close) opened.close();
-    else fs.closeSync(opened.fd);
-  };
-  return { fd: opened.fd, identity, close, [Symbol.dispose]: close };
+  return { ...ownFileDescriptorSync(opened.fd, opened.close), identity: opened.exactIdentity };
 }
 
-function assertRoute(root: RootContext, pathname: string, identity: BigIntStats): void {
+function assertRoute(root: RootContext, pathname: string, identity: ExactFileIdentity): void {
   assertRootIdentityCurrentSync(root);
   const resolved = resolveRootPathSync({
     absolutePath: pathname, rootPath: root.rootReal, rootCanonicalPath: root.rootReal,
@@ -74,7 +68,8 @@ export async function mkdirWithAccessFrom(
   allowRoot = false,
 ): Promise<void> {
   const accessFrom = options.accessFrom;
-  if (!accessFrom || typeof accessFrom.path !== "string" || accessFrom.exclusiveAccess !== true) {
+  const sourceRelative = accessFrom?.path;
+  if (typeof sourceRelative !== "string" || accessFrom.exclusiveAccess !== true) {
     throw new TypeError("accessFrom requires a relative path and caller-held exclusiveAccess");
   }
   if (options.private) throw new TypeError("accessFrom cannot be combined with private creation");
@@ -82,6 +77,8 @@ export async function mkdirWithAccessFrom(
     throw new TypeError("accessFrom ownership must be exact or caller-observed");
   }
   const observed = accessFrom.ownership === "caller-observed";
+  validatePinnedRelativePath(relativePath);
+  validatePinnedRelativePath(sourceRelative);
   const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "renameNoReplace", "rootRemovalStat", "rootRemovalUnlink");
   if (!binding || (observed && typeof binding.preserveObservedDirectoryAccess !== "function")) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
@@ -90,7 +87,7 @@ export async function mkdirWithAccessFrom(
     ? binding.preserveObservedDirectoryAccess!(sourceFd, targetFd, true)
     : binding.directoryAccessEquals!(sourceFd, targetFd);
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
-  const sourcePath = (await resolvePathInRoot(root, accessFrom.path, { rejectSymlinks: true, resolveCanonical: true })).resolved;
+  const sourcePath = (await resolvePathInRoot(root, sourceRelative, { rejectSymlinks: true, resolveCanonical: true })).resolved;
   using source = openDirectory(root, sourcePath);
   const mutation = { ...policy, mutationSymlinks: "reject" as const, assertBeforeMutation: options.assertBeforeMutation };
   const targetPath = (await resolveGuardedWritePathInRoot(root, {
@@ -115,11 +112,11 @@ export async function mkdirWithAccessFrom(
   };
   if (checkExisting()) return;
   const parentPath = path.dirname(targetPath);
-  if (parentPath !== root.rootReal) await operations.mkdir(path.relative(root.rootReal, parentPath), mutation);
+  if (parentPath !== root.rootReal) await operations.mkdir(`./${path.relative(root.rootReal, parentPath)}`, mutation);
   const parentIdentity = inspectDirectoryIdentitySync(parentPath);
   const stagePath = path.join(parentPath, `.fs-safe-directory-${randomUUID()}`);
   await resolveGuardedWritePathInRoot(root, {
-    ...mutation, relativePath: path.relative(root.rootReal, stagePath), protectDeniedAncestors: true,
+    ...mutation, relativePath: `./${path.relative(root.rootReal, stagePath)}`, protectDeniedAncestors: true,
   });
   const assertCleanupParent = () => {
     options.assertBeforeMutation?.();
@@ -165,7 +162,7 @@ export async function mkdirWithAccessFrom(
         ...mutation, requireNative: true, assertBeforeMutation: assertStage,
       }, {
         sourcePath: stagePath, sourceParentPath: parentPath,
-        targetPath, targetParentPath: parentPath, expectedSourceIdentity: held.identity,
+        targetPath, targetParentPath: parentPath, expectedSourceIdentity: stage.stat,
       });
       published = true;
     } catch (error) {

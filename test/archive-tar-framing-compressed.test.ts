@@ -7,6 +7,7 @@ import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/nat
 import { compressedTarFraming } from "./helpers/archive-tar-framing-compressed.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
 import { resolveExtractLimits, resolveTarMeterLimits } from "../src/archive-limits.js";
+import { archiveWithSentinel, expectUnpublished, writeArchive } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -33,12 +34,16 @@ describe.each(backends)("compressed TAR framing backend=$label", (backend) => {
       });
     });
 
+    const complete = Buffer.from(compressedTarFraming[0][kind], "base64");
+    async function setup(bytes = complete) {
+      return writeArchive(await tempRoot("fs-safe-tar-compressed-"), "fixture.bin", bytes);
+    }
+    async function seeded(bytes = complete) {
+      return archiveWithSentinel(await tempRoot("fs-safe-tar-compressed-"), "fixture.bin", bytes);
+    }
+
     it("accepts effectively unbounded finite limits with compressed metadata", async () => {
-      const root = await tempRoot("fs-safe-tar-compressed-large-limits-");
-      const archivePath = path.join(root, "fixture.bin");
-      const destDir = path.join(root, "out");
-      await fs.mkdir(destDir);
-      await fs.writeFile(archivePath, Buffer.from(compressedTarFraming[0][kind], "base64"));
+      const { archivePath, destDir } = await setup();
       const limits = { maxEntries: Number.MAX_VALUE, maxEntryBytes: Number.MAX_VALUE, maxExtractedBytes: Number.MAX_VALUE, maxMetaEntryBytes: Number.MAX_VALUE };
       await extractArchive({ archivePath, destDir, kind, limits, timeoutMs: 10_000 });
       expect(await fs.readFile(path.join(destDir, "value"), "utf8")).toBe("payload");
@@ -50,11 +55,7 @@ describe.each(backends)("compressed TAR framing backend=$label", (backend) => {
       [{ maxEntries: 0 }, "archive-entry-count-exceeds-limit"],
       [{ maxArchiveBytes: 2048, maxExtractedBytes: 10 }, "archive-decoded-size-exceeds-limit"],
     ] as const)("enforces %j before entry policy or publication", async (overrides, code) => {
-      const root = await tempRoot("fs-safe-tar-compressed-budget-");
-      const archivePath = path.join(root, "fixture.bin");
-      const destDir = path.join(root, "out");
-      await fs.mkdir(destDir);
-      await fs.writeFile(archivePath, Buffer.from(compressedTarFraming[0][kind], "base64"));
+      const { archivePath, destDir } = await setup();
       const entryFilter = vi.fn(() => "skip" as const);
       const limits = resolveExtractLimits(overrides);
       await expect(extractArchive({ archivePath, destDir, kind, limits, timeoutMs: 10_000, entryFilter, onFiltered: "skip-entry" }))
@@ -75,7 +76,7 @@ describe.each(backends)("compressed TAR framing backend=$label", (backend) => {
     it("reads a small compressed member despite larger unrelated members", async () => {
       const root = await tempRoot("fs-safe-tar-compressed-read-budget-");
       const archivePath = path.join(root, "fixture.bin");
-      await fs.writeFile(archivePath, Buffer.from(compressedTarFraming[0][kind], "base64"));
+      await fs.writeFile(archivePath, complete);
       const requested = "directory/" + "x".repeat(120);
       expect(await readArchiveEntry(archivePath, requested, { kind, maxBytes: 3 })).toEqual(Buffer.from("gnu"));
       if (backend.native) {
@@ -89,12 +90,7 @@ describe.each(backends)("compressed TAR framing backend=$label", (backend) => {
     });
 
     it.each(["reject-archive", "skip-entry"] as const)("retains %s policy and accepted-member budgets", async (onFiltered) => {
-      const root = await tempRoot("fs-safe-compressed-filter-");
-      const archivePath = path.join(root, "fixture.bin");
-      const destDir = path.join(root, "out");
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      await fs.writeFile(archivePath, Buffer.from(compressedTarFraming[0][kind], "base64"));
+      const { archivePath, destDir } = await seeded();
       const entryFilter = vi.fn((entry: { path: string }) => entry.path === "value" ? "extract" as const : "skip" as const);
       const extraction = extractArchive({
         archivePath, destDir, kind, timeoutMs: 10_000, entryFilter, onFiltered,
@@ -114,36 +110,24 @@ describe.each(backends)("compressed TAR framing backend=$label", (backend) => {
     });
 
     if (!backend.native) {
-      const complete = Buffer.from(compressedTarFraming[0][kind], "base64");
       it.each([
         { name: "truncated container", bytes: complete.subarray(0, complete.length - 1) },
         { name: "trailing garbage", bytes: Buffer.concat([complete, Buffer.from("garbage")]) },
         { name: "incomplete concatenated member", bytes: Buffer.concat([complete, complete.subarray(0, 3)]) },
         { name: "second TAR after EOF", bytes: Buffer.concat([complete, complete]) },
       ])("rejects $name before entry policy, publication, or returning selected bytes", async ({ bytes }) => {
-        const root = await tempRoot("fs-safe-compressed-container-");
-        const archivePath = path.join(root, "fixture.bin");
-        const destDir = path.join(root, "out");
-        await fs.mkdir(destDir);
-        await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-        await fs.writeFile(archivePath, bytes);
+        const { archivePath, destDir } = await seeded(bytes);
         const entryFilter = vi.fn(() => "extract" as const);
         const invalid = { name: "ArchiveFormatError", code: "archive-header-invalid" };
         await expect(extractArchive({ archivePath, destDir, kind, timeoutMs: 10_000, entryFilter })).rejects.toMatchObject(invalid);
         expect(entryFilter).not.toHaveBeenCalled();
-        expect(await fs.readdir(destDir)).toEqual(["sentinel"]);
-        expect(await fs.readFile(path.join(destDir, "sentinel"), "utf8")).toBe("unchanged");
+        await expectUnpublished(destDir);
         await expect(readArchiveEntry(archivePath, "value", { kind, maxBytes: 7 })).rejects.toMatchObject(invalid);
       });
     }
 
     it.each(compressedTarFraming)("$name", async (fixture) => {
-      const root = await tempRoot("fs-safe-tar-framing-compressed-");
-      const archivePath = path.join(root, "fixture.bin");
-      const destDir = path.join(root, "out");
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      await fs.writeFile(archivePath, Buffer.from(fixture[kind], "base64"));
+      const { archivePath, destDir } = await seeded(Buffer.from(fixture[kind], "base64"));
       const entryFilter = vi.fn(() => "extract" as const);
       const extract = extractArchive({ archivePath, destDir, kind, timeoutMs: 10_000, entryFilter });
       if (fixture.accepted) {

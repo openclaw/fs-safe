@@ -23,6 +23,19 @@ afterEach(() => {
   __resetNativeLoaderForTest();
 });
 
+function prepareRoute(
+  context: Pick<Parameters<typeof preparePinnedWriteMutationAdmission>[0], "rootReal" | "rootIdentity">,
+  originalPath: string,
+  resolvedTargetPath: string,
+  defaultRelativeParentPath: string,
+) {
+  return preparePinnedWriteMutationAdmission({
+    ...context, originalPath, resolvedTargetPath, defaultRelativeParentPath,
+    policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
+    resolveCurrent: async () => ({ resolved: resolvedTargetPath }),
+  });
+}
+
 function directoryObservation(pathname: string) {
   return checkedMutationDirectory(
     pathname,
@@ -53,14 +66,7 @@ describe.runIf(process.platform === "win32" && !process.versions.bun)(
         /^[A-Za-z]:/.test(originalPath)
         ? safeTarget
         : path.resolve(directory, originalPath);
-      const prepared = await preparePinnedWriteMutationAdmission({
-        ...context,
-        originalPath,
-        resolvedTargetPath,
-        defaultRelativeParentPath: "safe",
-        policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
-        resolveCurrent: async () => ({ resolved: resolvedTargetPath }),
-      });
+      const prepared = await prepareRoute(context, originalPath, resolvedTargetPath, "safe");
 
       expect(prepared.mutationAdmission?.beginSharedParentWalk?.()).toBeUndefined();
     });
@@ -75,15 +81,7 @@ describe.runIf(process.platform === "win32" && !process.versions.bun)(
         { dev: 0n, ino: context.rootIdentity.ino as bigint },
         { dev: Number(context.rootIdentity.dev), ino: Number(context.rootIdentity.ino) },
       ]) {
-        const prepared = await preparePinnedWriteMutationAdmission({
-          ...context,
-          rootIdentity,
-          originalPath,
-          resolvedTargetPath,
-          defaultRelativeParentPath: "one",
-          policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
-          resolveCurrent: async () => ({ resolved: resolvedTargetPath }),
-        });
+        const prepared = await prepareRoute({ ...context, rootIdentity }, originalPath, resolvedTargetPath, "one");
         expect(prepared.mutationAdmission?.beginSharedParentWalk?.()).toBeUndefined();
       }
     });
@@ -94,14 +92,7 @@ describe.runIf(process.platform === "win32" && !process.versions.bun)(
       const selectedParent = path.join(directory, "CaseParent");
       await fs.mkdir(selectedParent);
       const resolvedTargetPath = path.join(selectedParent, "value");
-      const prepared = await preparePinnedWriteMutationAdmission({
-        ...context,
-        originalPath: String.raw`caseparent\value`,
-        resolvedTargetPath,
-        defaultRelativeParentPath: "CaseParent",
-        policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
-        resolveCurrent: async () => ({ resolved: resolvedTargetPath }),
-      });
+      const prepared = await prepareRoute(context, String.raw`caseparent\value`, resolvedTargetPath, "CaseParent");
       expect(prepared.mutationAdmission?.beginSharedParentWalk?.()).toBeUndefined();
     });
 
@@ -111,14 +102,7 @@ describe.runIf(process.platform === "win32" && !process.versions.bun)(
       const context = await resolveRootContext(directory);
       const originalPath = String.raw`one\value`;
       const target = path.join(directory, originalPath);
-      const prepared = await preparePinnedWriteMutationAdmission({
-        ...context,
-        originalPath,
-        resolvedTargetPath: target,
-        defaultRelativeParentPath: "one",
-        policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
-        resolveCurrent: async () => ({ resolved: target }),
-      });
+      const prepared = await prepareRoute(context, originalPath, target, "one");
       const request = Object.freeze({
         targetPath: target,
         mutationPath: path.join(directory, "one"),
@@ -160,14 +144,9 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
       const directory = await tempRoot("fs-safe-shared-posix-route-deopt-");
       const context = await resolveRootContext(directory);
       const resolvedTargetPath = path.resolve(directory, originalPath);
-      const prepared = await preparePinnedWriteMutationAdmission({
-        ...context,
-        originalPath,
-        resolvedTargetPath,
-        defaultRelativeParentPath: path.relative(directory, path.dirname(resolvedTargetPath)),
-        policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
-        resolveCurrent: async () => ({ resolved: resolvedTargetPath }),
-      });
+      const prepared = await prepareRoute(
+        context, originalPath, resolvedTargetPath, path.relative(directory, path.dirname(resolvedTargetPath)),
+      );
 
       expect(prepared.mutationAdmission?.beginSharedParentWalk?.()).toBeUndefined();
     });
@@ -234,11 +213,7 @@ it.runIf(process.platform === "win32" && !process.versions.bun)(
     for (const [originalPath, allowed] of [["one/value", true], ["one/two\\value", true],
       ["one//value", false], ["one/../value", false], ["one/CON.txt", false]] as const) {
       const target = path.resolve(directory, originalPath);
-      const prepared = await preparePinnedWriteMutationAdmission({
-        ...context, originalPath, resolvedTargetPath: target, defaultRelativeParentPath: "one",
-        policy: snapshotPinnedMutationPolicy(undefined, "reject")!,
-        resolveCurrent: async () => ({ resolved: target }),
-      });
+      const prepared = await prepareRoute(context, originalPath, target, "one");
       expect(prepared.mutationAdmission?.beginSharedParentWalk?.()).toBeUndefined();
       const session = prepared.mutationAdmission?.beginNativeParentWalk?.();
       expect(session !== undefined).toBe(allowed);

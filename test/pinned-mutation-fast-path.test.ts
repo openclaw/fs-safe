@@ -28,18 +28,12 @@ import {
 } from "../src/staged-directory.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import type { PinnedWriteMutationAdmission } from "../src/pinned-write-types.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
-let nativeAvailable = false;
-if (process.platform !== "win32" && !process.versions.bun) {
-  try {
-    __loadBundledNativeForTest();
-    nativeAvailable = true;
-  } catch (error) {
-    if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-  }
-}
+const nativeAvailable = process.platform !== "win32" && !process.versions.bun &&
+  Boolean(loadTestNative("required-env"));
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -47,6 +41,16 @@ afterEach(() => {
   __resetFsSafeNativeConfigForTest();
   __resetNativeLoaderForTest();
 });
+
+function observeMetadata() {
+  const originalNative = fsSync.realpathSync.native;
+  const jsRealpath = vi.spyOn(fsSync, "realpathSync");
+  const nativeRealpath = vi.spyOn(realpathSync, "native")
+    .mockImplementation((input) => originalNative(input));
+  const lstat = vi.spyOn(fsSync, "lstatSync");
+  const fstat = vi.spyOn(fsSync, "fstatSync");
+  return { jsRealpath, nativeRealpath, lstat, fstat };
+}
 
 function directoryObservation(pathname: string) {
   return checkedMutationDirectory(
@@ -56,11 +60,7 @@ function directoryObservation(pathname: string) {
   );
 }
 
-async function prepareAdmission(directory: string, originalPath: string): Promise<{
-  admission: PinnedWriteMutationAdmission;
-  resolveCurrent: ReturnType<typeof vi.fn>;
-  target: string;
-}> {
+async function prepareAdmission(directory: string, originalPath: string) {
   const context = await resolveRootContext(directory);
   const policy = snapshotPinnedMutationPolicy(undefined, "reject")!;
   const resolveCurrent = vi.fn(async () => {
@@ -83,7 +83,11 @@ async function prepareAdmission(directory: string, originalPath: string): Promis
   });
   prepared.mutationAdmission!.beginParentWalk?.();
   resolveCurrent.mockClear();
-  return { admission: prepared.mutationAdmission!, resolveCurrent, target: initial.resolved };
+  const target = initial.resolved;
+  return {
+    admission: prepared.mutationAdmission!, resolveCurrent, target,
+    parentRequest: { targetPath: target, mutationPath: target, phase: "parent" as const },
+  };
 }
 
 describe.runIf(process.platform !== "win32" && !process.versions.bun)(
@@ -95,21 +99,12 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
         const directory = await tempRoot(`fs-safe-policy-budget-${depth}-`);
         const parts = Array.from({ length: depth }, (_, index) => `level-${index}`);
         const prepared = await prepareAdmission(directory, [...parts, "value"].join("/"));
-        await prepared.admission.authorize(Object.freeze({
-          targetPath: prepared.target,
-          mutationPath: prepared.target,
-          phase: "parent" as const,
-        }));
+        await prepared.admission.authorize(Object.freeze(prepared.parentRequest));
         expect(prepared.resolveCurrent).toHaveBeenCalledTimes(1);
 
         let parentPath = directory;
         let parent = directoryObservation(parentPath);
-        const originalNative = fsSync.realpathSync.native;
-        const jsRealpath = vi.spyOn(fsSync, "realpathSync");
-        const nativeRealpath = vi.spyOn(realpathSync, "native")
-          .mockImplementation((input) => originalNative(input));
-        const lstat = vi.spyOn(fsSync, "lstatSync");
-        const fstat = vi.spyOn(fsSync, "fstatSync");
+        const { jsRealpath, nativeRealpath, lstat, fstat } = observeMetadata();
 
         for (const part of parts) {
           const childPath = path.join(parentPath, part);
@@ -171,12 +166,7 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
         const directoryObservations = candidate.observeDirectoryFd
           ? vi.spyOn(candidate, "observeDirectoryFd") : undefined;
 
-        const originalNative = fsSync.realpathSync.native;
-        const jsRealpath = vi.spyOn(fsSync, "realpathSync");
-        const nativeRealpath = vi.spyOn(realpathSync, "native")
-          .mockImplementation((input) => originalNative(input));
-        const lstat = vi.spyOn(fsSync, "lstatSync");
-        const fstat = vi.spyOn(fsSync, "fstatSync");
+        const { jsRealpath, nativeRealpath, lstat, fstat } = observeMetadata();
         let admissionReset = false;
         const admission: PinnedWriteMutationAdmission = Object.freeze({
           rejectParentSymlinks: prepared.admission.rejectParentSymlinks,
@@ -224,11 +214,7 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
       const other = path.join(directory, "other");
       await fs.mkdir(other);
       const prepared = await prepareAdmission(directory, "one/two/value");
-      await prepared.admission.authorize({
-        targetPath: prepared.target,
-        mutationPath: prepared.target,
-        phase: "parent",
-      });
+      await prepared.admission.authorize(prepared.parentRequest);
       const next = path.join(directory, "one");
       expect(prepared.admission.tryAuthorizeAtParent?.({
         targetPath: prepared.target,
@@ -250,11 +236,7 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
       configureFsSafeNative({ mode: "off" });
       const directory = await tempRoot("fs-safe-policy-current-deopt-");
       const prepared = await prepareAdmission(directory, "one/value");
-      await prepared.admission.authorize({
-        targetPath: prepared.target,
-        mutationPath: prepared.target,
-        phase: "parent",
-      });
+      await prepared.admission.authorize(prepared.parentRequest);
       const parent = directoryObservation(directory);
       await fs.mkdir(path.join(directory, "unrelated"));
       expect(prepared.admission.tryAuthorizeAtParent?.({
@@ -279,11 +261,7 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
         const saved = path.join(base, "saved");
         await fs.mkdir(directory);
         const prepared = await prepareAdmission(directory, "one/value");
-        await prepared.admission.authorize({
-          targetPath: prepared.target,
-          mutationPath: prepared.target,
-          phase: "parent",
-        });
+        await prepared.admission.authorize(prepared.parentRequest);
         const parent = directoryObservation(directory);
         await fs.rename(directory, saved);
         if (replacement === "directory") await fs.mkdir(directory);
@@ -310,12 +288,7 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)(
         fsSync.constants.O_RDONLY | (fsSync.constants.O_DIRECTORY ?? 0),
       );
       try {
-        const originalNative = fsSync.realpathSync.native;
-        const jsRealpath = vi.spyOn(fsSync, "realpathSync");
-        const nativeRealpath = vi.spyOn(realpathSync, "native")
-          .mockImplementation((input) => originalNative(input));
-        const lstat = vi.spyOn(fsSync, "lstatSync");
-        const fstat = vi.spyOn(fsSync, "fstatSync");
+        const { jsRealpath, nativeRealpath, lstat, fstat } = observeMetadata();
         const captured = describePolicyStagedDirectory(fd, directory);
         assertPolicyStagedDirectoryCurrent(captured);
         expect(fstat).toHaveBeenCalledTimes(1);

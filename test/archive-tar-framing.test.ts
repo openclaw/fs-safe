@@ -10,6 +10,7 @@ import { malformedTarFraming, numericTarFraming, tarCountCases } from "./helpers
 import { paxArchive, paxHeader } from "./helpers/archive-pax.js";
 import { DEFAULT_MAX_ENTRY_BYTES, resolveTarMeterLimits } from "../src/archive-limits.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -48,12 +49,7 @@ for (const backend of ["off", "auto-missing", "auto", "require"] as const) {
 
     async function setup(bytes: Buffer, gzip: boolean) {
       const root = await tempRoot("fs-safe-tar-framing-");
-      const archivePath = path.join(root, gzip ? "fixture.tar.gz" : "fixture.tar");
-      const destDir = path.join(root, "out");
-      await fs.writeFile(archivePath, gzip ? gzipSync(bytes) : bytes);
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      return { archivePath, destDir, timeoutMs: 10_000 };
+      return { ...await archiveWithSentinel(root, gzip ? "fixture.tar.gz" : "fixture.tar", gzip ? gzipSync(bytes) : bytes), timeoutMs: 10_000 };
     }
 
     it("rejects an earlier raw checksum before invalid trailing data", async () => {
@@ -194,8 +190,7 @@ for (const backend of ["off", "auto-missing", "auto", "require"] as const) {
           name: code === "archive-header-invalid" ? "ArchiveFormatError" : "ArchiveLimitError", code,
         });
         expect(extract).toHaveBeenCalledTimes(1);
-        expect(await fs.readdir(fixture.destDir)).toEqual(["sentinel"]);
-        expect(await fs.readFile(path.join(fixture.destDir, "sentinel"), "utf8")).toBe("unchanged");
+        await expectUnpublished(fixture.destDir);
         await expect(fs.stat(stagedPath!)).rejects.toMatchObject({ code: "ENOENT" });
         expect((await fs.readdir(path.dirname(fixture.destDir))).sort()).toEqual([path.basename(fixture.archivePath), "out"]);
 
@@ -323,8 +318,7 @@ for (const backend of ["off", "auto-missing", "auto", "require"] as const) {
         const entryFilter = vi.fn(() => "skip" as const);
         await expect(extractArchive({ ...fixture, entryFilter, onFiltered: "skip-entry" })).rejects.toMatchObject(invalid);
         expect(entryFilter).not.toHaveBeenCalled();
-        expect(await fs.readdir(fixture.destDir)).toEqual(["sentinel"]);
-        expect(await fs.readFile(path.join(fixture.destDir, "sentinel"), "utf8")).toBe("unchanged");
+        await expectUnpublished(fixture.destDir);
         await expect(readArchiveEntry(fixture.archivePath, "value", { maxBytes: 7 })).rejects.toMatchObject(invalid);
         if (backend === "auto" || backend === "require") {
           expect(inspect).toHaveBeenCalledTimes(1);

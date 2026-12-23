@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertMutationNotDenied, type DenyMutationPolicy } from "../src/deny-mutations.js";
+import * as caseProbe from "../src/path-case.js";
 import { FsSafeError } from "../src/errors.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import * as native from "../src/native.js";
@@ -301,3 +302,29 @@ describe.runIf(process.platform !== "win32" && !process.versions.bun)("operation
     expect(receipt.resolveCurrent).toHaveBeenCalledTimes(2);
   });
 });
+
+it.skipIf(process.platform === "win32" || !!process.versions.bun)(
+  "cached parent admission rechecks prospective aliases when sensitivity becomes unknown", async () => {
+    const directory = await tempRoot("fs-safe-cached-prospective-");
+    const context = await resolveRootContext(directory);
+    const target = path.join(directory, "case");
+    const resolveCurrent = vi.fn(async () => ({ resolved: target }));
+    const probe = vi.spyOn(caseProbe, "probePathCaseInsensitiveSync").mockReturnValue(false);
+    const prepared = await preparePinnedWriteMutationAdmission({
+      ...context,
+      originalPath: "case",
+      resolvedTargetPath: target,
+      defaultRelativeParentPath: ".",
+      policy: snapshotPinnedMutationPolicy({ paths: [path.join(directory, "Case")] }, "reject"),
+      resolveCurrent,
+    });
+    const admission = prepared.mutationAdmission!;
+    admission.beginParentWalk?.();
+    const request = { targetPath: target, mutationPath: target, phase: "parent" as const };
+    await admission.authorize(request);
+    expect(resolveCurrent).toHaveBeenCalledTimes(1);
+    probe.mockReturnValue(undefined);
+    await expect(admission.authorize(request)).rejects.toMatchObject({ code: "denied-path" });
+    expect(resolveCurrent).toHaveBeenCalledTimes(1);
+  },
+);

@@ -5,6 +5,7 @@ import { extractArchive, type ArchiveEntryFilter } from "../src/archive.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -42,12 +43,7 @@ describe.skipIf(!paxNative).each(["tar-zstd", "tar-bzip2"] as const)("canonical 
 
   async function setup(bytes: string = aliases[kind]) {
     const root = await tempRoot("fs-safe-filter-compressed-");
-    const archivePath = path.join(root, "fixture.bin");
-    const destDir = path.join(root, "out");
-    await fs.writeFile(archivePath, Buffer.from(bytes, "base64"));
-    await fs.mkdir(destDir);
-    await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-    return { archivePath, destDir, kind, timeoutMs: 10_000 };
+    return { ...await archiveWithSentinel(root, "fixture.bin", Buffer.from(bytes, "base64")), kind, timeoutMs: 10_000 };
   }
 
   it.each([0, 1])("skips excluded aliases and effective PAX/GNU paths (strip=%s)", async (stripComponents) => {

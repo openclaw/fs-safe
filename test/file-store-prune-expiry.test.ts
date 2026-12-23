@@ -37,6 +37,24 @@ it("does not read the private removal marker from public options", async () => {
   await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+async function pruneDuringChange(
+  store: ReturnType<typeof fileStore>,
+  target: string,
+  change: () => Promise<void>,
+  options: { recursive?: boolean; pruneEmptyDirs?: boolean } = {},
+) {
+  let changed = false;
+  __setFsSafeTestHooksForTest({
+    async beforeRootFallbackMutation(operation, targetPath) {
+      if (operation !== "remove" || targetPath !== target || changed) return;
+      await change();
+      changed = true;
+    },
+  });
+  await store.pruneExpired({ ttlMs, ...options });
+  expect(changed).toBe(true);
+}
+
 async function fixture(privateMode = false) {
   const rootDir = await tempRoot("fs-safe-prune-expiry-");
   const store = fileStore({ rootDir, private: privateMode });
@@ -54,26 +72,17 @@ it.each([false, true].flatMap(privateMode => ["replacement", "in-place update"].
     await fs.writeFile(sibling, "expired sibling");
     await fs.utimes(sibling, new Date(0), new Date(0));
     const original = await fs.stat(target, { bigint: true });
-    let changed = false;
-    __setFsSafeTestHooksForTest({
-      async beforeRootFallbackMutation(operation, targetPath) {
-        if (operation !== "remove" || targetPath !== target || changed) return;
-        if (change === "replacement") {
-          const replacement = path.join(rootDir, "replacement.txt");
-          await fs.writeFile(replacement, "fresh");
-          await fs.utimes(replacement, new Date(now), new Date(now));
-          await fs.rename(replacement, target);
-        } else {
-          await fs.writeFile(target, "fresh");
-          await fs.utimes(target, new Date(now), new Date(now));
-        }
-        changed = true;
-      },
+    await pruneDuringChange(store, target, async () => {
+      if (change === "replacement") {
+        const replacement = path.join(rootDir, "replacement.txt");
+        await fs.writeFile(replacement, "fresh");
+        await fs.utimes(replacement, new Date(now), new Date(now));
+        await fs.rename(replacement, target);
+      } else {
+        await fs.writeFile(target, "fresh");
+        await fs.utimes(target, new Date(now), new Date(now));
+      }
     });
-
-    await store.pruneExpired({ ttlMs });
-
-    expect(changed).toBe(true);
     expect(await fs.readFile(target, "utf8")).toBe("fresh");
     if (change === "in-place update") {
       expect((await fs.stat(target, { bigint: true })).ino).toBe(original.ino);
@@ -84,40 +93,22 @@ it.each([false, true].flatMap(privateMode => ["replacement", "in-place update"].
 
 it("still prunes a replacement whose own timestamp is expired", async () => {
   const { rootDir, store, target } = await fixture();
-  let changed = false;
-  __setFsSafeTestHooksForTest({
-    async beforeRootFallbackMutation(operation, targetPath) {
-      if (operation !== "remove" || targetPath !== target || changed) return;
-      const replacement = path.join(rootDir, "replacement.txt");
-      await fs.writeFile(replacement, "also expired");
-      await fs.utimes(replacement, new Date(now - 60_000), new Date(now - 60_000));
-      await fs.rename(replacement, target);
-      changed = true;
-    },
+  await pruneDuringChange(store, target, async () => {
+    const replacement = path.join(rootDir, "replacement.txt");
+    await fs.writeFile(replacement, "also expired");
+    await fs.utimes(replacement, new Date(now - 60_000), new Date(now - 60_000));
+    await fs.rename(replacement, target);
   });
-
-  await store.pruneExpired({ ttlMs });
-
-  expect(changed).toBe(true);
   await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("keeps a directory substituted for an expired file", async () => {
   const { store, target } = await fixture();
-  let changed = false;
-  __setFsSafeTestHooksForTest({
-    async beforeRootFallbackMutation(operation, targetPath) {
-      if (operation !== "remove" || targetPath !== target || changed) return;
-      await fs.unlink(target);
-      await fs.mkdir(target);
-      await fs.utimes(target, new Date(0), new Date(0));
-      changed = true;
-    },
+  await pruneDuringChange(store, target, async () => {
+    await fs.unlink(target);
+    await fs.mkdir(target);
+    await fs.utimes(target, new Date(0), new Date(0));
   });
-
-  await store.pruneExpired({ ttlMs });
-
-  expect(changed).toBe(true);
   expect((await fs.lstat(target)).isDirectory()).toBe(true);
 });
 
@@ -126,19 +117,10 @@ itPosix("keeps a symlink substituted for an expired file", async () => {
   const fresh = path.join(rootDir, "fresh.txt");
   await fs.writeFile(fresh, "fresh");
   await fs.utimes(fresh, new Date(now), new Date(now));
-  let changed = false;
-  __setFsSafeTestHooksForTest({
-    async beforeRootFallbackMutation(operation, targetPath) {
-      if (operation !== "remove" || targetPath !== target || changed) return;
-      await fs.unlink(target);
-      await fs.symlink(fresh, target);
-      changed = true;
-    },
+  await pruneDuringChange(store, target, async () => {
+    await fs.unlink(target);
+    await fs.symlink(fresh, target);
   });
-
-  await store.pruneExpired({ ttlMs });
-
-  expect(changed).toBe(true);
   expect((await fs.lstat(target)).isSymbolicLink()).toBe(true);
   expect(await fs.readFile(fresh, "utf8")).toBe("fresh");
 });
@@ -162,7 +144,7 @@ it("keeps fractional-millisecond expiry comparisons at the removal boundary", as
   const lstat = fsSync.lstatSync.bind(fsSync);
   let refreshed = false;
   vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
-    const stat = lstat(...args);
+    const stat = lstat(...args)!;
     if (String(args[0]) === target && refreshed && typeof stat.mtimeMs === "number") {
       stat.mtimeMs = now - ttlMs + 0.25;
     }
@@ -191,19 +173,10 @@ it.each([false, true])(
     await fs.writeFile(sibling, "expired");
     await fs.utimes(sibling, new Date(0), new Date(0));
     vi.spyOn(Date, "now").mockReturnValue(now);
-    let replaced = false;
-    __setFsSafeTestHooksForTest({
-      async beforeRootFallbackMutation(operation, targetPath) {
-        if (operation !== "remove" || targetPath !== target || replaced) return;
-        await fs.rmdir(target);
-        await fs.writeFile(target, "fresh replacement");
-        replaced = true;
-      },
-    });
-
-    await store.pruneExpired({ ttlMs, recursive: true, pruneEmptyDirs: true });
-
-    expect(replaced).toBe(true);
+    await pruneDuringChange(store, target, async () => {
+      await fs.rmdir(target);
+      await fs.writeFile(target, "fresh replacement");
+    }, { recursive: true, pruneEmptyDirs: true });
     expect(await fs.readFile(target, "utf8")).toBe("fresh replacement");
     await expect(fs.lstat(sibling)).rejects.toMatchObject({ code: "ENOENT" });
   },
@@ -217,18 +190,9 @@ it.each([false, true])(
     const target = path.join(rootDir, "empty");
     const child = path.join(target, "fresh.txt");
     await fs.mkdir(target);
-    let populated = false;
-    __setFsSafeTestHooksForTest({
-      async beforeRootFallbackMutation(operation, targetPath) {
-        if (operation !== "remove" || targetPath !== target || populated) return;
-        await fs.writeFile(child, "fresh");
-        populated = true;
-      },
-    });
-
-    await store.pruneExpired({ ttlMs, recursive: true, pruneEmptyDirs: true });
-
-    expect(populated).toBe(true);
+    await pruneDuringChange(store, target, async () => {
+      await fs.writeFile(child, "fresh");
+    }, { recursive: true, pruneEmptyDirs: true });
     expect(await fs.readFile(child, "utf8")).toBe("fresh");
   },
 );
@@ -244,19 +208,10 @@ itPosix.each([false, true])(
     await fs.mkdir(target);
     await fs.mkdir(referent);
     await fs.writeFile(child, "fresh");
-    let replaced = false;
-    __setFsSafeTestHooksForTest({
-      async beforeRootFallbackMutation(operation, targetPath) {
-        if (operation !== "remove" || targetPath !== target || replaced) return;
-        await fs.rmdir(target);
-        await fs.symlink(referent, target);
-        replaced = true;
-      },
-    });
-
-    await store.pruneExpired({ ttlMs, recursive: true, pruneEmptyDirs: true });
-
-    expect(replaced).toBe(true);
+    await pruneDuringChange(store, target, async () => {
+      await fs.rmdir(target);
+      await fs.symlink(referent, target);
+    }, { recursive: true, pruneEmptyDirs: true });
     expect((await fs.lstat(target)).isSymbolicLink()).toBe(true);
     expect(await fs.readFile(child, "utf8")).toBe("fresh");
   },
@@ -273,11 +228,11 @@ it("preserves a directory whose identity changes below numeric precision during 
   expect(Number(before)).toBe(Number(after));
   let listed = false;
   const readdir = fs.readdir.bind(fs);
-  vi.spyOn(fs, "readdir").mockImplementation((async (...args) => {
+  vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
     const entries = await readdir(...args);
     if (String(args[0]) === nested) listed = true;
     return entries;
-  }) as typeof fs.readdir);
+  });
   const lstat = fsSync.lstatSync.bind(fsSync);
   vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
     const stat = lstat(...args);
