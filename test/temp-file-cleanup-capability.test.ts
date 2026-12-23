@@ -160,10 +160,10 @@ describe("temp file cleanup capability", () => {
       const target = await tempFile({ rootDir, prefix: "download", onCleanupError });
       const failure = Object.assign(new Error("injected observation failure"), { code });
       const actualLstat = fsSync.lstatSync.bind(fsSync);
-      vi.spyOn(fsSync, "lstatSync").mockImplementation(((name, ...args) => {
-        if (name === target.dir) throw failure;
-        return actualLstat(name, ...args);
-      }) as typeof fsSync.lstatSync);
+      vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
+        if (args[0] === target.dir) throw failure;
+        return actualLstat(...args);
+      });
       const remove = vi.spyOn(fs, "rm");
 
       await expect(target.cleanup()).rejects.toBe(callbackFailure);
@@ -253,17 +253,19 @@ describe("temp file cleanup capability", () => {
     },
   );
 
-  it("uses one bounded owner for async and process-exit cleanup", async () => {
+  async function boundedFile() {
     const rootDir = await tempRoot("fs-safe-temp-file-bounded-");
     configureFsSafeNative({ mode: "auto" });
     const binding = cleanupBinding(rootDir);
     __setNativeLoaderForTest(() => binding as unknown as NativeBinding);
+    const options = { rootDir, prefix: "download", cleanupSafety: "require-bounded" as const };
+    return { rootDir, binding, options };
+  }
+
+  it("uses one bounded owner for async and process-exit cleanup", async () => {
+    const { binding, options } = await boundedFile();
     const register = vi.spyOn(cleanup, "registerTempPathForExit");
-    const target = await tempFile({
-      rootDir,
-      prefix: "download",
-      cleanupSafety: "require-bounded",
-    });
+    const target = await tempFile(options);
     expect(Object.keys(register.mock.calls[0]?.[1] ?? {})).toEqual(["cleanupSync"]);
     expect(target[Symbol.asyncDispose]).toBe(target.cleanup);
     await fs.mkdir(path.join(target.dir, "nested"));
@@ -275,9 +277,7 @@ describe("temp file cleanup capability", () => {
     expect(binding.removeOwnedTreeSync).not.toHaveBeenCalled();
 
     const exitTarget = await tempFile({
-      rootDir,
-      prefix: "exit",
-      cleanupSafety: "require-bounded",
+      ...options, prefix: "exit",
     });
     await fs.writeFile(exitTarget.path, "owned");
     cleanup.__cleanupRegisteredTempPathForTest(exitTarget.dir);
@@ -287,16 +287,9 @@ describe("temp file cleanup capability", () => {
   });
 
   it("uses bounded cleanup after a scoped callback", async () => {
-    const rootDir = await tempRoot("fs-safe-temp-file-bounded-scoped-");
-    configureFsSafeNative({ mode: "auto" });
-    const binding = cleanupBinding(rootDir);
-    __setNativeLoaderForTest(() => binding as unknown as NativeBinding);
+    const { binding, options } = await boundedFile();
     let callbackPath = "";
-    const result = await withTempFile({
-      rootDir,
-      prefix: "download",
-      cleanupSafety: "require-bounded",
-    }, async (tempPath) => {
+    const result = await withTempFile(options, async (tempPath) => {
       callbackPath = tempPath;
       await fs.writeFile(tempPath, "owned");
       return "done";
@@ -307,17 +300,12 @@ describe("temp file cleanup capability", () => {
   });
 
   it("reports bounded cleanup failures through onCleanupError and still resolves void", async () => {
-    const rootDir = await tempRoot("fs-safe-temp-file-cleanup-error-");
-    configureFsSafeNative({ mode: "auto" });
-    const binding = cleanupBinding(rootDir);
+    const { binding, options } = await boundedFile();
     const failure = { errorCode: "EACCES", errorMessage: "injected removal denial" };
     binding.removeOwnedTree.mockResolvedValue(failure);
-    __setNativeLoaderForTest(() => binding as unknown as NativeBinding);
     const onCleanupError = vi.fn();
     const target = await tempFile({
-      rootDir,
-      prefix: "download",
-      cleanupSafety: "require-bounded",
+      ...options,
       onCleanupError,
     });
     expect(await target.cleanup()).toBeUndefined();
@@ -329,19 +317,14 @@ describe("temp file cleanup capability", () => {
 
     const callbackFailure = new Error("cleanup observer failed");
     const throwingTarget = await tempFile({
-      rootDir,
-      prefix: "throwing",
-      cleanupSafety: "require-bounded",
+      ...options, prefix: "throwing",
       onCleanupError: () => { throw callbackFailure; },
     });
     await expect(throwingTarget.cleanup()).rejects.toBe(callbackFailure);
   });
 
   it("closes retained parent and child descriptors when final child admission fstat throws", async () => {
-    const rootDir = await tempRoot("fs-safe-temp-file-owner-admission-");
-    configureFsSafeNative({ mode: "auto" });
-    const binding = cleanupBinding(rootDir);
-    __setNativeLoaderForTest(() => binding as unknown as NativeBinding);
+    const { rootDir, options } = await boundedFile();
     const actualOpen = fsSync.openSync.bind(fsSync);
     const actualFstat = fsSync.fstatSync.bind(fsSync);
     let childFd: number | undefined;
@@ -357,11 +340,7 @@ describe("temp file cleanup capability", () => {
       if (fd === childFd) throw failure;
       return actualFstat(fd, ...args);
     });
-    await expect(tempFile({
-      rootDir,
-      prefix: "download",
-      cleanupSafety: "require-bounded",
-    })).rejects.toBe(failure);
+    await expect(tempFile(options)).rejects.toBe(failure);
     expect(opened.length).toBeGreaterThanOrEqual(2);
     for (const fd of opened) {
       expect(() => actualFstat(fd)).toThrowError(expect.objectContaining({ code: "EBADF" }));
