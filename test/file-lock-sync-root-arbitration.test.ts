@@ -20,73 +20,39 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function captureThrown(operation: () => void): { error: unknown; threw: boolean } {
-  let error: unknown;
-  let threw = false;
-  try {
-    operation();
-  } catch (caught) {
-    error = caught;
-    threw = true;
-  }
-  return { error, threw };
-}
-
 describe("synchronous Root unpublished-lock cleanup", () => {
-  it.each([
+  for (const [name, failure] of [
     ["an Error", new Error("timer cleanup failed")],
     ["undefined", undefined],
-  ] as const)("finishes file cleanup and preserves a timer throwing %s", (
-    _failureKind,
-    timerCleanupFailure,
-  ) => {
-    const close = vi.spyOn(fs, "closeSync").mockImplementation(() => undefined);
-    const clear = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => {
-      throw timerCleanupFailure;
-    });
-    mutation.removeFileLockSyncRootFile.mockReturnValue(true);
+  ] as const) {
+    function cleanup(fd: number) {
+      const close = vi.spyOn(fs, "closeSync").mockImplementation(() => undefined);
+      const clear = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => { throw failure; });
+      try {
+        cleanupCreatedRootSyncLock(lockRootPath, fd, receipt, timer);
+      } catch (error) {
+        expect(clear).toHaveBeenCalledExactlyOnceWith(timer);
+        expect(close).toHaveBeenCalledExactlyOnceWith(fd);
+        expect(mutation.removeFileLockSyncRootFile).toHaveBeenCalledExactlyOnceWith(lockRootPath, receipt);
+        return error;
+      }
+      throw new Error("expected timer cleanup to throw");
+    }
 
-    const thrown = captureThrown(() => {
-      cleanupCreatedRootSyncLock(lockRootPath, 41, receipt, timer);
-    });
-
-    expect(thrown.threw).toBe(true);
-    expect(thrown.error).toBe(timerCleanupFailure);
-    expect(clear).toHaveBeenCalledExactlyOnceWith(timer);
-    expect(close).toHaveBeenCalledExactlyOnceWith(41);
-    expect(mutation.removeFileLockSyncRootFile)
-      .toHaveBeenCalledExactlyOnceWith(lockRootPath, receipt);
-  });
-
-  it.each([
-    ["an Error", new Error("timer cleanup failed")],
-    ["undefined", undefined],
-  ] as const)("preserves paired file cleanup failure after a timer throws %s", (
-    _failureKind,
-    timerCleanupFailure,
-  ) => {
-    const fileCleanupFailure = new Error("file cleanup failed");
-    const close = vi.spyOn(fs, "closeSync").mockImplementation(() => undefined);
-    const clear = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => {
-      throw timerCleanupFailure;
-    });
-    mutation.removeFileLockSyncRootFile.mockImplementation(() => {
-      throw fileCleanupFailure;
+    it(`finishes file cleanup and preserves a timer throwing ${name}`, () => {
+      mutation.removeFileLockSyncRootFile.mockReturnValue(true);
+      expect(cleanup(41)).toBe(failure);
     });
 
-    const thrown = captureThrown(() => {
-      cleanupCreatedRootSyncLock(lockRootPath, 42, receipt, timer);
+    it(`preserves paired file cleanup failure after a timer throws ${name}`, () => {
+      const fileFailure = new Error("file cleanup failed");
+      mutation.removeFileLockSyncRootFile.mockImplementation(() => { throw fileFailure; });
+      const thrown = cleanup(42) as SuppressedError;
+      expect(thrown).toMatchObject({ name: "SuppressedError" });
+      expect(Object.hasOwn(thrown, "error")).toBe(true);
+      expect(thrown.error).toBe(failure);
+      expect(Object.hasOwn(thrown, "suppressed")).toBe(true);
+      expect(thrown.suppressed).toBe(fileFailure);
     });
-
-    expect(thrown.threw).toBe(true);
-    expect(thrown.error).toMatchObject({ name: "SuppressedError" });
-    expect(Object.hasOwn(thrown.error as object, "error")).toBe(true);
-    expect((thrown.error as { error: unknown }).error).toBe(timerCleanupFailure);
-    expect(Object.hasOwn(thrown.error as object, "suppressed")).toBe(true);
-    expect((thrown.error as { suppressed: unknown }).suppressed).toBe(fileCleanupFailure);
-    expect(clear).toHaveBeenCalledExactlyOnceWith(timer);
-    expect(close).toHaveBeenCalledExactlyOnceWith(42);
-    expect(mutation.removeFileLockSyncRootFile)
-      .toHaveBeenCalledExactlyOnceWith(lockRootPath, receipt);
-  });
+  }
 });
