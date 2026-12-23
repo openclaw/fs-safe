@@ -40,19 +40,10 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.15.0
-          run_install: false
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: ${{ matrix.node }}
           architecture: x64
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
       - name: Add portable TAR parser target
         run: rustup target add wasm32-unknown-unknown
@@ -156,7 +147,6 @@ jobs:
             'Stable controls must hash original bytes. The unscoped injection is a controlled hazard, not a coverage attribution.',
             'Original historical event remains unattributed. Companion stats are separate, non-atomic observations.',
             'Raw V8 module presence is distinct from focused Vitest threshold evidence.',
-            'Focused coverage: src/file-hash.ts only; lines 85, functions 84.9, statements 85, branches 76.',
             'Mock-native tests prove dispatch only; no real native-binding proof is claimed.',
             'General CI and coverage workflows provide the separate full-suite proof.', ''
           )
@@ -175,6 +165,8 @@ jobs:
             $auditPath = Join-Path $env:HASH_PROOF_ROOT 'receipts/diagnostics/focused-coverage-audit.json'
             if (Test-Path -LiteralPath $auditPath) {
               $audit = Get-Content -LiteralPath $auditPath -Raw | ConvertFrom-Json
+              $floor = $audit.required
+              $lines += "Focused coverage for src/file-hash.ts requires $($floor.lines)% lines, $($floor.functions)% functions, $($floor.statements)% statements and $($floor.branches)% branches."
               $lines += "Focused Vitest coverage audit passed = $($audit.passed)"
             } else { $lines += 'Focused Vitest coverage: incomplete; no audit receipt.' }
           }

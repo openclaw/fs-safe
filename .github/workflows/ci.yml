@@ -82,18 +82,9 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.15.0
-          run_install: false
-
-      - name: Set up exact Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: ${{ matrix.node }}
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
       - name: Set up portable archive LLVM
         uses: ./.github/actions/setup-archive-llvm
@@ -998,19 +989,10 @@ jobs:
       - name: Add portable TAR parser target
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Cache Rust build dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-cached-archive-llvm
         with:
-          # LLVM setup exports temporary paths; key its pinned toolchain source instead.
-          key: ${{ matrix.os }}-${{ hashFiles('.github/actions/setup-archive-llvm/**', 'scripts/archive-wasm-build-tools.mjs', 'scripts/build-archive-wasm.mjs') }}
-          env-vars: CARGO CC AR CFLAGS CXX CMAKE RUST
-          workspaces: |
-            . -> target
-            . -> target/archive-wasm-allocator-tests
+          cache-platform: ${{ matrix.os }}
           save-if: ${{ matrix.node == 24 }}
-
-      - name: Set up portable archive LLVM
-        uses: ./.github/actions/setup-archive-llvm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -1100,18 +1082,9 @@ jobs:
       - name: Add portable TAR parser target
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Cache Rust build dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-cached-archive-llvm
         with:
-          # LLVM setup exports temporary paths; key its pinned toolchain source instead.
-          key: ${{ matrix.label || matrix.os }}-${{ hashFiles('.github/actions/setup-archive-llvm/**', 'scripts/archive-wasm-build-tools.mjs', 'scripts/build-archive-wasm.mjs') }}
-          env-vars: CARGO CC AR CFLAGS CXX CMAKE RUST
-          workspaces: |
-            . -> target
-            . -> target/archive-wasm-allocator-tests
-
-      - name: Set up portable archive LLVM
-        uses: ./.github/actions/setup-archive-llvm
+          cache-platform: ${{ matrix.label || matrix.os }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -1864,18 +1837,9 @@ jobs:
       - name: Add portable TAR parser target
         run: rustup target add wasm32-unknown-unknown
 
-      - name: Cache Rust build dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: ./.github/actions/setup-cached-archive-llvm
         with:
-          # LLVM setup exports temporary paths; key its pinned toolchain source instead.
-          key: ${{ matrix.os }}-${{ hashFiles('.github/actions/setup-archive-llvm/**', 'scripts/archive-wasm-build-tools.mjs', 'scripts/build-archive-wasm.mjs') }}
-          env-vars: CARGO CC AR CFLAGS CXX CMAKE RUST
-          workspaces: |
-            . -> target
-            . -> target/archive-wasm-allocator-tests
-
-      - name: Set up portable archive LLVM
-        uses: ./.github/actions/setup-archive-llvm
+          cache-platform: ${{ matrix.os }}
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

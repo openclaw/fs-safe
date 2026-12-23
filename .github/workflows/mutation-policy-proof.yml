@@ -82,22 +82,9 @@ jobs:
           MUTATION_POLICY_RECEIPT: ${{ runner.temp }}/mutation-policy-proof-${{ runner.os }}.json
         run: node scripts/mutation-policy-proof.mjs --initialize --receipt "$MUTATION_POLICY_RECEIPT"
 
-      - uses: ./.github/actions/setup-macos-runtime
-
-      - name: Set up pnpm
-        id: pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          version: 12.15.0
-          run_install: false
-
-      - name: Set up Node 24
-        id: node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: 24
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
       - name: Add portable TAR parser target
         id: wasm
