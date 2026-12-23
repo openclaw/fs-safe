@@ -43,6 +43,27 @@ function access(pathname: string) {
   return { uid, gid, mode: mode & 0o7777 };
 }
 
+it.each(["mkdir", "ensureRoot"] as const)("%s snapshots accessFrom and checks inherited private creation", async operation => {
+  configureFsSafeNative({ mode: "off" });
+  const directory = await tempRoot("fs-safe-directory-access-options-");
+  const scoped = await root(directory);
+  const run = (options: Parameters<typeof scoped.ensureRoot>[0]) =>
+    operation === "mkdir" ? scoped.mkdir("parent/target", options) : scoped.ensureRoot(options);
+  let reads = 0;
+  await expect(run({
+    get accessFrom() {
+      if (++reads > 1) throw new Error("accessFrom read again");
+      return accessFrom(".");
+    },
+  })).rejects.toMatchObject({ code: "helper-unavailable" });
+  class PrivateMigration {
+    get private() { return true; }
+    accessFrom = accessFrom(".");
+  }
+  await expect(run(new PrivateMigration())).rejects.toThrow(TypeError);
+  expect(fs.readdirSync(directory)).toEqual([]);
+});
+
 it("fails before creation when access preservation is unavailable", async () => {
   configureFsSafeNative({ mode: "off" });
   const directory = await tempRoot("fs-safe-directory-access-off-");

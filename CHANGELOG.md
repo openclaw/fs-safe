@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the selected `accessFrom` policy in `mkdir` and `ensureRoot`, and reject conflicting `private: true` even when inherited.
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
 
 ## 0.30.0 - 2026-12-23
