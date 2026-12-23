@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Keep the event loop responsive while asynchronous file locks flush their private staging files.
 - Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
 
 ## 0.30.0 - 2026-12-23
