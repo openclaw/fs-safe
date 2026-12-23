@@ -39,4 +39,5 @@ test.runIf(process.platform === "win32")("resolves real Cargo member-local flags
     expect(flags).toContain("fs_safe_root_flags");
     expect(flags).toContain("fs_safe_member_flags");
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30_000);
+  // Cargo compiles a helper crate here; a loaded Windows runner has taken 36 s.
+}, 120_000);
