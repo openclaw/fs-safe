@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
+import { ownFileDescriptorSync } from "./create-owned-file.js";
 import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
+import type { ExactFileIdentity } from "./exact-identity.js";
 import { getNativeBinding } from "./native.js";
 import { hasNodeErrorCode } from "./path.js";
 import { snapshotPinnedMutationPolicy } from "./pinned-mutation-admission.js";
@@ -27,18 +28,10 @@ function openDirectory(root: RootContext, pathname: string) {
     if (opened.error === undefined) throw new FsSafeError("not-file", "access source must be a directory");
     throwFsSafeReadError(opened.error, "directory access");
   }
-  const identity = fs.fstatSync(opened.fd, { bigint: true });
-  let live = true;
-  const close = () => {
-    if (!live) return;
-    live = false;
-    if (opened.close) opened.close();
-    else fs.closeSync(opened.fd);
-  };
-  return { fd: opened.fd, identity, close, [Symbol.dispose]: close };
+  return { ...ownFileDescriptorSync(opened.fd, opened.close), identity: opened.exactIdentity };
 }
 
-function assertRoute(root: RootContext, pathname: string, identity: BigIntStats): void {
+function assertRoute(root: RootContext, pathname: string, identity: ExactFileIdentity): void {
   assertRootIdentityCurrentSync(root);
   const resolved = resolveRootPathSync({
     absolutePath: pathname, rootPath: root.rootReal, rootCanonicalPath: root.rootReal,
@@ -155,7 +148,7 @@ export async function mkdirWithAccessFrom(
         ...mutation, requireNative: true, assertBeforeMutation: assertStage,
       }, {
         sourcePath: stagePath, sourceParentPath: parentPath,
-        targetPath, targetParentPath: parentPath, expectedSourceIdentity: held.identity,
+        targetPath, targetParentPath: parentPath, expectedSourceIdentity: stage.stat,
       });
       published = true;
     } catch (error) {

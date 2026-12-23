@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
+- Prevent `accessFrom` from leaking an open directory descriptor if a metadata read fails.
 
 ## 0.30.0 - 2026-12-23
 
