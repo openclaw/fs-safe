@@ -20,6 +20,13 @@ afterEach(() => {
 
 for (const mode of ["async", "Root async", "sync", "Root sync"] as const) {
   describe(`${mode} independent lock budgets`, () => {
+    let cleanup: (() => Promise<void>) | undefined;
+    afterEach(async () => {
+      const release = cleanup;
+      cleanup = undefined;
+      await release?.();
+    });
+
     async function fixture(releaseAfterWaits: number, wallClockStep = 0) {
       const directory = await tempRoot("fs-safe-lock-budget-");
       const lockRoot = mode.startsWith("Root") ? await root(directory) : undefined;
@@ -56,129 +63,90 @@ for (const mode of ["async", "Root async", "sync", "Root sync"] as const) {
         acquired.push(lock);
         return lock;
       };
-      const cleanup = async () => {
+      cleanup = async () => {
         holder.release();
         for (const lock of acquired) await lock.release();
         await manager.drain();
       };
-      return { holder, original, lockPath, manager, payload, waits, acquire, cleanup };
+      return { holder, original, lockPath, manager, payload, waits, acquire };
     }
 
     it.each([0, 2])("honors %s retries with an infinite deadline", async (retries) => {
-      const { holder, original, lockPath, manager, payload, waits, acquire, cleanup } = await fixture(retries + 1);
-      try {
-        await expect(acquire({ retries, minTimeout: 0, maxTimeout: 0 }, Infinity))
-          .rejects.toMatchObject({ code: "file_lock_timeout", lockPath });
-        expect(payload).toHaveBeenCalledTimes(retries + 1);
-        expect(waits).toEqual(Array(retries).fill(0));
-        expect(holder.verifyStillHeld()).toBe(true);
-        expect(fs.readFileSync(lockPath, "utf8")).toBe(original);
-        expect(manager.heldEntries()).toEqual([]);
-      } finally {
-        await cleanup();
-      }
+      const { holder, original, lockPath, manager, payload, waits, acquire } = await fixture(retries + 1);
+      await expect(acquire({ retries, minTimeout: 0, maxTimeout: 0 }, Infinity))
+        .rejects.toMatchObject({ code: "file_lock_timeout", lockPath });
+      expect(payload).toHaveBeenCalledTimes(retries + 1);
+      expect(waits).toEqual(Array(retries).fill(0));
+      expect(holder.verifyStillHeld()).toBe(true);
+      expect(fs.readFileSync(lockPath, "utf8")).toBe(original);
+      expect(manager.heldEntries()).toEqual([]);
     });
 
     it.each([1, 3])("acquires on the final allowed retry (%s)", async (retries) => {
-      const { lockPath, payload, waits, acquire, cleanup } = await fixture(retries);
-      try {
-        const lock = await acquire({ retries, minTimeout: 10, maxTimeout: 10 }, Infinity);
-        try {
-          expect(payload).toHaveBeenCalledTimes(retries + 1);
-          expect(waits).toEqual(Array(retries).fill(10));
-          expect(await lock.verifyStillHeld()).toBe(true);
-          expect(JSON.parse(fs.readFileSync(lockPath, "utf8"))).toEqual({ owner: "waiter" });
-        } finally {
-          await lock.release();
-        }
-        expect(fs.existsSync(lockPath)).toBe(false);
-      } finally {
-        await cleanup();
-      }
+      const { lockPath, payload, waits, acquire } = await fixture(retries);
+      const lock = await acquire({ retries, minTimeout: 10, maxTimeout: 10 }, Infinity);
+      expect(payload).toHaveBeenCalledTimes(retries + 1);
+      expect(waits).toEqual(Array(retries).fill(10));
+      expect(await lock.verifyStillHeld()).toBe(true);
+      expect(JSON.parse(fs.readFileSync(lockPath, "utf8"))).toEqual({ owner: "waiter" });
+      await lock.release();
+      expect(fs.existsSync(lockPath)).toBe(false);
     });
 
     it.each([false, true])("keeps zero delays finite when exponential backoff overflows (randomize=%s)", async (randomize) => {
-      const { holder, original, lockPath, payload, waits, acquire, cleanup } = await fixture(4);
-      try {
-        await expect(acquire({
-          retries: 3, minTimeout: 0, maxTimeout: 1000, factor: Number.MAX_VALUE, randomize,
-        }, 100)).rejects.toMatchObject({ code: "file_lock_timeout", lockPath });
-        expect(waits).toEqual([0, 0, 0]);
-        expect(payload).toHaveBeenCalledTimes(4);
-        expect(holder.verifyStillHeld()).toBe(true);
-        expect(fs.readFileSync(lockPath, "utf8")).toBe(original);
-      } finally {
-        await cleanup();
-      }
+      const { holder, original, lockPath, payload, waits, acquire } = await fixture(4);
+      await expect(acquire({
+        retries: 3, minTimeout: 0, maxTimeout: 1000, factor: Number.MAX_VALUE, randomize,
+      }, 100)).rejects.toMatchObject({ code: "file_lock_timeout", lockPath });
+      expect(waits).toEqual([0, 0, 0]);
+      expect(payload).toHaveBeenCalledTimes(4);
+      expect(holder.verifyStillHeld()).toBe(true);
+      expect(fs.readFileSync(lockPath, "utf8")).toBe(original);
     });
 
     it.each([
       { retry: undefined, timeoutMs: undefined }, { retry: {}, timeoutMs: undefined },
       { retry: undefined, timeoutMs: Infinity }, { retry: {}, timeoutMs: Infinity },
     ])("keeps omitted counts unbounded (retry $retry, timeout $timeoutMs)", async ({ retry, timeoutMs }) => {
-      const { payload, waits, acquire, cleanup } = await fixture(12);
-      try {
-        const lock = await acquire(retry, timeoutMs);
-        try {
-          expect(payload).toHaveBeenCalledTimes(13);
-          expect(waits).toEqual(Array(12).fill(50));
-          expect(await lock.verifyStillHeld()).toBe(true);
-        } finally {
-          await lock.release();
-        }
-      } finally {
-        await cleanup();
-      }
+      const { payload, waits, acquire } = await fixture(12);
+      const lock = await acquire(retry, timeoutMs);
+      expect(payload).toHaveBeenCalledTimes(13);
+      expect(waits).toEqual(Array(12).fill(50));
+      expect(await lock.verifyStillHeld()).toBe(true);
     });
 
     it("stops at the finite deadline before exhausting retries", async () => {
-      const { holder, payload, waits, acquire, cleanup } = await fixture(4);
-      try {
-        await expect(acquire({ retries: 3, minTimeout: 10, maxTimeout: 10 }, 15))
-          .rejects.toMatchObject({ code: "file_lock_timeout" });
-        expect(payload).toHaveBeenCalledTimes(3);
-        expect(waits).toEqual([10, 5]);
-        expect(holder.verifyStillHeld()).toBe(true);
-      } finally {
-        await cleanup();
-      }
+      const { holder, payload, waits, acquire } = await fixture(4);
+      await expect(acquire({ retries: 3, minTimeout: 10, maxTimeout: 10 }, 15))
+        .rejects.toMatchObject({ code: "file_lock_timeout" });
+      expect(payload).toHaveBeenCalledTimes(3);
+      expect(waits).toEqual([10, 5]);
+      expect(holder.verifyStillHeld()).toBe(true);
     });
 
     it.each([-60_000, 60_000])("keeps the finite retry deadline when wall time steps by %s ms", async (wallClockStep) => {
-      const { holder, original, lockPath, manager, payload, waits, acquire, cleanup } = await fixture(3, wallClockStep);
-      try {
-        await expect(acquire({ minTimeout: 10, maxTimeout: 10 }, 15))
-          .rejects.toMatchObject({
-            code: "file_lock_timeout", lockPath, normalizedTargetPath: holder.normalizedTargetPath,
-          });
-        expect(waits).toEqual([10, 5]);
-        expect(payload).toHaveBeenCalledTimes(3);
-        expect(holder.verifyStillHeld()).toBe(true);
-        expect(fs.readFileSync(lockPath, "utf8")).toBe(original);
-        expect(manager.heldEntries()).toEqual([]);
-      } finally {
-        await cleanup();
-      }
+      const { holder, original, lockPath, manager, payload, waits, acquire } = await fixture(3, wallClockStep);
+      await expect(acquire({ minTimeout: 10, maxTimeout: 10 }, 15))
+        .rejects.toMatchObject({
+          code: "file_lock_timeout", lockPath, normalizedTargetPath: holder.normalizedTargetPath,
+        });
+      expect(waits).toEqual([10, 5]);
+      expect(payload).toHaveBeenCalledTimes(3);
+      expect(holder.verifyStillHeld()).toBe(true);
+      expect(fs.readFileSync(lockPath, "utf8")).toBe(original);
+      expect(manager.heldEntries()).toEqual([]);
     });
 
     it("honors configured counts and replaces them with a per-call retry object", async () => {
-      const { payload, waits, acquire, cleanup } = await fixture(3);
+      const { payload, waits, acquire } = await fixture(3);
       configureFsSafeLocks({ timeoutMs: Infinity, retry: { retries: 0 } });
-      try {
-        await expect(acquire()).rejects.toMatchObject({ code: "file_lock_timeout" });
-        expect(payload).toHaveBeenCalledTimes(1);
-        expect(waits).toEqual([]);
-        const lock = await acquire({ minTimeout: 5, maxTimeout: 5 });
-        try {
-          expect(payload).toHaveBeenCalledTimes(5);
-          expect(waits).toEqual([5, 5, 5]);
-          expect(await lock.verifyStillHeld()).toBe(true);
-        } finally {
-          await lock.release();
-        }
-      } finally {
-        await cleanup();
-      }
+      await expect(acquire()).rejects.toMatchObject({ code: "file_lock_timeout" });
+      expect(payload).toHaveBeenCalledTimes(1);
+      expect(waits).toEqual([]);
+      const lock = await acquire({ minTimeout: 5, maxTimeout: 5 });
+      expect(payload).toHaveBeenCalledTimes(5);
+      expect(waits).toEqual([5, 5, 5]);
+      expect(await lock.verifyStillHeld()).toBe(true);
     });
   });
 }

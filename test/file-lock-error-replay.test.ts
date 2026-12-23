@@ -2,8 +2,8 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative } from "../src/native-config.js";
-import { acquireFileLockSync, createFileLockManager } from "../src/file-lock.js";
+import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { acquireFileLock, acquireFileLockSync, createFileLockManager } from "../src/file-lock.js";
 import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
@@ -14,10 +14,28 @@ const retry = { retries: 2, minTimeout: 0, maxTimeout: 0 };
 const denial = (pathname: string, code = "EPERM") =>
   Object.assign(new Error("synthetic open denial"), { code, syscall: "open", path: pathname });
 
+function interceptOpen(
+  mode: "sync" | "async" | "root",
+  intercept: (file: fs.PathLike, flags: string | number | undefined) => void,
+) {
+  if (mode === "sync") {
+    const open = fs.openSync.bind(fs);
+    return vi.spyOn(fs, "openSync").mockImplementation((file, flags, permissions) => {
+      intercept(file, flags);
+      return open(file, flags, permissions);
+    });
+  }
+  const open = fsp.open.bind(fsp);
+  return vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+    intercept(args[0], args[1]);
+    return await open(...args);
+  });
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);
-  configureFsSafeNative({ mode: "auto" });
+  __resetFsSafeNativeConfigForTest();
 });
 
 for (const { mode, timeoutMs } of (["sync", "async", "root"] as const).flatMap((mode) =>
@@ -37,20 +55,9 @@ for (const { mode, timeoutMs } of (["sync", "async", "root"] as const).flatMap((
       }) => mode === "sync"
         ? acquireFileLockSync(file, { retry, timeoutMs, ...options, lockRoot })
         : manager.acquire(file, { retry, timeoutMs, ...options, lockRoot });
-      const failOpen = (file: string, error: Error) => {
-        if (mode === "sync") {
-          const open = fs.openSync.bind(fs);
-          return vi.spyOn(fs, "openSync").mockImplementation((candidate, flags, permissions) => {
-            if (candidate === file && typeof flags === "number" && !(flags & fs.constants.O_EXCL)) throw error;
-            return open(candidate, flags, permissions);
-          });
-        }
-        const open = fsp.open.bind(fsp);
-        return vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
-          if (args[0] === file && typeof args[1] === "number" && !(args[1] & fs.constants.O_EXCL)) throw error;
-          return await open(...args);
-        });
-      };
+      const failOpen = (file: string, error: Error) => interceptOpen(mode, (candidate, flags) => {
+        if (candidate === file && typeof flags === "number" && !(flags & fs.constants.O_EXCL)) throw error;
+      });
       return { directory, target, lockPath, manager, acquire, failOpen };
     }
 
@@ -116,4 +123,47 @@ for (const { mode, timeoutMs } of (["sync", "async", "root"] as const).flatMap((
       expect(fs.readFileSync(lockPath, "utf8")).toBe(foreign);
     });
   });
+}
+
+for (const kind of ["sync", "async"] as const) {
+  for (const contention of ["existing sidecar", "Windows open denial"] as const) {
+    it.each([null, undefined])(`preserves a ${kind} retry getter throwing %s after ${contention}`, async rejection => {
+      configureFsSafeNative({ mode: "off" });
+      const directory = await tempRoot("fs-safe-lock-retry-error-");
+      const targetPath = path.join(directory, "state"), lockPath = `${targetPath}.lock`;
+      let denials = 0, getterCalls = 0;
+      if (contention === "existing sidecar") {
+        await fsp.writeFile(lockPath, JSON.stringify({ owner: "other", createdAt: new Date().toISOString() }));
+      } else {
+        // Simulate Windows denial classification on every host, retaining real local I/O elsewhere.
+        Object.defineProperty(process, "platform", { value: "win32" });
+        const error = denial(lockPath);
+        interceptOpen(kind, (file, flags) => {
+          if (typeof file === "string" && path.basename(file).startsWith(".fs-safe-lock-") &&
+              typeof flags === "number" && (flags & fs.constants.O_EXCL)) {
+            denials += 1;
+            error.path = file;
+            throw error;
+          }
+        });
+      }
+      const payload = vi.fn(() => ({ owner: "new" }));
+      // Real filesystem latency must not exhaust the deadline before the retry getter runs.
+      vi.spyOn(performance, "now").mockReturnValue(performance.now());
+      const options = {
+        managerKey: directory, payload, staleMs: 60_000, timeoutMs: 1000,
+        retry: {
+          retries: 1, minTimeout: 0, maxTimeout: 0,
+          get randomize(): boolean { getterCalls += 1; throw rejection; },
+        },
+      };
+      await expect(Promise.resolve().then(() => kind === "sync"
+        ? acquireFileLockSync(targetPath, options)
+        : acquireFileLock(targetPath, options))).rejects.toBe(rejection);
+      expect(getterCalls).toBe(1);
+      expect(payload).toHaveBeenCalledOnce();
+      expect(denials).toBe(contention === "Windows open denial" ? 1 : 0);
+      expect(await fsp.readdir(directory)).toEqual(contention === "existing sidecar" ? ["state.lock"] : []);
+    });
+  }
 }
