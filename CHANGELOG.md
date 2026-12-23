@@ -8,6 +8,7 @@
 - Prevent `accessFrom` from leaking an open directory descriptor if a metadata read fails.
 - Apply normal `mkdir` path checks to both `accessFrom` paths before creating parents and keep literal `./~/` directories intact.
 - Preserve directory creation, verification, and sync errors when closing a directory descriptor also fails.
+- Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
 
 ## 0.30.0 - 2026-12-23
 
