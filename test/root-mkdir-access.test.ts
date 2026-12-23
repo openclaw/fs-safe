@@ -51,6 +51,37 @@ it("fails before creation when access preservation is unavailable", async () => 
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
+it.each(["absolute", "parent"] as const)("rejects %s access paths before creating parents", async kind => {
+  const directory = await tempRoot("fs-safe-directory-access-path-");
+  const scoped = await root(directory);
+  fs.mkdirSync(path.join(directory, "source"));
+  const invalid = kind === "absolute" ? (process.platform === "win32" ? "/source" : directory) : "source/..";
+  const target = `${invalid}/nested/target`;
+  const refusal = { code: "invalid-path" };
+  await expect(scoped.mkdir(target)).rejects.toMatchObject(refusal);
+  await expect(scoped.mkdir(target, { accessFrom: accessFrom(".") })).rejects.toMatchObject(refusal);
+  await expect(scoped.mkdir("nested/target", { accessFrom: accessFrom(invalid) })).rejects.toMatchObject(refusal);
+  await expect(scoped.ensureRoot({ accessFrom: accessFrom(invalid) })).rejects.toMatchObject(refusal);
+  expect(fs.readdirSync(directory)).toEqual(["source"]);
+});
+
+it.runIf(hasAccessHelper)("keeps a literal tilde in both the parent and stage paths", async () => {
+  const directory = await tempRoot("fs-safe-directory-access-literal-");
+  const scoped = await root(directory);
+  const parent = path.join(directory, "~");
+  const stop = new Error("stop before copying access");
+  let staged = false;
+  await expect(scoped.mkdir("./~/target", {
+    accessFrom: accessFrom("."),
+    assertBeforeMutation() {
+      if (staged || !fs.existsSync(parent) || !fs.readdirSync(parent).length) return;
+      staged = true;
+      throw stop;
+    },
+  })).rejects.toBe(stop);
+  expect(fs.readdirSync(parent)).toEqual([]);
+});
+
 it("requires explicit caller-held exclusion before creating a directory", async () => {
   const directory = await tempRoot("fs-safe-directory-access-contract-");
   const scoped = await root(directory);
