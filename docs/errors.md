@@ -229,8 +229,12 @@ inspection has its own failure surface. Older fs-safe versions could report
 `EACCES` for the same root/open condition, so consumers spanning versions
 should accept both codes.
 
-Read-only filesystem failures retain `EROFS` on native I/O errors. Native
-`openBeneath` and `openCreateBeneath` failures include `path` (relative to the
+Native lock creation in a non-writable directory reports the attempted path
+and preserves the original `EACCES` or `EPERM` code. Native Unix errors carry
+the positive OS error number in `errno` when available. Node's own errors keep
+their original numbering. Read-only filesystem errors retain `EROFS`.
+
+Operating-system failures from native `openBeneath` and `openCreateBeneath` include `path` (relative to the
 supplied directory descriptor), `operation`, and the caller's numeric `flags`.
 Their messages escape control characters in the relative path. These fields
 describe the attempted open; they do not identify the absolute parent or claim

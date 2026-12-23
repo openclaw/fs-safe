@@ -18,13 +18,23 @@ pub struct OpenFailure {
 }
 
 impl NativeError {
+    #[cfg(unix)]
+    pub(crate) fn with_errno(mut self, errno: i32) -> Self {
+        self.errno = u32::try_from(errno).ok();
+        self
+    }
+
     pub(crate) fn with_open_context(mut self, path: &str, operation: &'static str, flags: i32) -> Self {
-        if self.status == "EROFS" {
+        if self.errno.is_some() || self.status == "EROFS" {
             let escaped: String = path.chars().map(|ch| match ch {
                 '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{2028}' | '\u{2029}' => format!("\\u{:04x}", ch as u32),
                 _ => ch.to_string(),
             }).collect();
-            self.reason = format!("EROFS: read-only filesystem, {operation} '{escaped}' (flags {flags})");
+            self.reason = if self.status == "EROFS" {
+                format!("EROFS: read-only filesystem, {operation} '{escaped}' (flags {flags})")
+            } else {
+                format!("{} ({operation} '{escaped}')", self.reason)
+            };
             self.open = Some(OpenFailure { path: path.into(), operation, flags });
         }
         self
@@ -73,7 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn other_open_errors_keep_their_original_diagnostics() {
+    fn policy_errors_keep_their_original_diagnostics() {
         let error = native_error("EPERM", "denied").with_open_context("state", "openBeneath", 193);
         assert_eq!(error.reason, "denied");
         assert!(error.open.is_none());

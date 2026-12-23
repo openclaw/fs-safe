@@ -1,13 +1,8 @@
+import { writeErrnoMessage } from "./file-open-error.js";
 import { FsSafeError, type FsSafeErrorDetails } from "./errors.js";
 import { hasNodeErrorCode, isNodeError, isNotFoundPathError } from "./path.js";
 
 const REMOVE_NOT_EMPTY_CODES = new Set(["ENOTEMPTY", "EEXIST"]);
-const PINNED_WRITE_ERRNO_MESSAGES = new Map([
-  ["EACCES", "permission denied"],
-  ["EPERM", "permission denied"],
-  ["EROFS", "read-only filesystem"],
-  ["ENOSPC", "no space left on device"],
-]);
 
 export function fileNotFoundError(cause?: unknown, details?: FsSafeErrorDetails): FsSafeError {
   return cause === undefined
@@ -71,7 +66,7 @@ function resourceExhaustion(error: unknown): FsSafeError | undefined {
   const cleanup = details?.cleanup as { status?: unknown } | undefined;
   const publication = details?.publication as { status?: unknown } | undefined;
   const preserved = cleanup?.status === "preserved" && publication?.status === "indeterminate";
-  const message = code === "ENOSPC" ? PINNED_WRITE_ERRNO_MESSAGES.get(code) : "filesystem write failed: too many open files";
+  const message = code === "ENOSPC" ? writeErrnoMessage(code) : "filesystem write failed: too many open files";
   return new FsSafeError(code === "ENOSPC" ? "invalid-path" : "helper-failed", `${message} (${code})${
     preserved ? "; publication outcome is indeterminate; staged file preserved" : ""
   }`, { cause: error, details });
@@ -101,7 +96,7 @@ export function normalizePinnedWriteError(error: unknown): Error {
   const code = isNodeError(error) && typeof error.code === "string" && /^E[A-Z0-9_]+$/.test(error.code)
     ? error.code : undefined;
   const message = code
-    ? `${PINNED_WRITE_ERRNO_MESSAGES.get(code) ?? "filesystem write failed"} (${code})`
+    ? `${writeErrnoMessage(code) ?? "filesystem write failed"} (${code})`
     : "path is not a regular file under root";
   return new FsSafeError("invalid-path", message, errorCauseOptions(error));
 }

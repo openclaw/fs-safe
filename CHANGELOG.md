@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Show the attempted path and preserve OS error numbers when native file opens and writes fail, including lock creation in a non-writable directory.
+
 ## 0.30.0 - 2026-12-23
 
 - Add rooted directory creation with `accessFrom` for migrations whose caller excludes untrusted writers. Preserve the source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.
