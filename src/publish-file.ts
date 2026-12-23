@@ -22,7 +22,7 @@ import {
   type FileIdentityInput,
   identityFromReceipt,
 } from "./file-identity.js";
-import { syncFileBestEffortSync } from "./file-sync.js";
+import { syncFileBestEffort } from "./file-sync.js";
 import { getNativeBinding, requireNativeBinding, selectNativeBinding, type NativeBinding } from "./native.js";
 import { captureNativeFdClose } from "./native-binding.js";
 import { resolveReadOpenFlags } from "./read-open-flags.js";
@@ -399,7 +399,7 @@ export async function publishFileExclusive(params: {
       );
       assertPublishedTargetCurrent(targetPath, sourceExactIdentity, "no-replace publication target changed");
       assertRenamedSourceAbsent(sourcePath);
-      syncFileBestEffortSync(sourceNativeParent!.handle.fd);
+      await syncFileBestEffort(sourceNativeParent!.handle);
       return await finishPublication("rename-noreplace", renamedTarget ?? source, sourceExactIdentity);
     }
 
