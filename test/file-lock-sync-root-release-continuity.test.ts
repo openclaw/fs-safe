@@ -3,11 +3,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acquireFileLockSync, withFileLockSync } from "../src/file-lock.js";
 import { root } from "../src/root.js";
+import { ROOT_SYNC_CLEANUP_HANDLER_KEY, ROOT_SYNC_HELD_LOCKS_KEY } from "./helpers/root-sync-registration-fixture.js";
 import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 const immediate = { timeoutMs: 0, retry: { retries: 0 } } as const;
-const ROOT_SYNC_HELD_LOCKS_KEY = Symbol.for("fsSafe.syncRootSidecarLocks.v1");
 
 type RootSyncHeldLockView = {
   deferredExitReleases?: Set<object>;
@@ -26,139 +26,62 @@ afterEach(() => {
 });
 
 describe("synchronous Root-backed release continuity", () => {
-  it("retries final cleanup after a balanced same-owner acquire and release", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-release-balanced-");
-    const target = path.join(directory, "state.json");
-    const owner = "balanced-owner";
-    const nestedPayload = vi.fn(() => ({ owner: "nested" }));
-    let armed = false;
-    let callbackActive = false;
-    let nestedReleases = 0;
-    const lockRoot = await root(directory, {
-      assertBeforeMutation: () => {
-        if (!armed || callbackActive) return;
-        armed = false;
-        callbackActive = true;
-        try {
-          const nested = acquireFileLockSync(target, {
-            lockRoot,
-            payload: nestedPayload,
-            reentrantOwner: owner,
-          });
-          nested.release();
-          nestedReleases += 1;
-        } finally {
-          callbackActive = false;
-        }
-      },
-    });
-    const outer = acquireFileLockSync(target, {
-      lockRoot,
-      payload: () => ({ owner: "outer" }),
-      reentrantOwner: owner,
-    });
-    try {
-      armed = true;
-      outer.release();
-      expect(nestedReleases).toBe(1);
-      expect(nestedPayload).not.toHaveBeenCalled();
-      expect(fs.existsSync(outer.lockPath)).toBe(false);
-
-      const freshPayload = vi.fn(() => ({ owner: "fresh" }));
-      const fresh = acquireFileLockSync(target, { lockRoot, payload: freshPayload });
+  it.each(["acquire and release", "withFileLockSync", "repeated reentry"] as const)(
+    "preserves final release continuity after same-owner %s", async (route) => {
+      const directory = await tempRoot("fs-safe-sync-root-release-balanced-");
+      const target = path.join(directory, "state.json");
+      const reentrantOwner = "balanced-owner";
+      const nestedPayload = vi.fn(() => ({ owner: "nested" }));
+      let armed = false;
+      let nestedReleases = 0;
+      let nestedResult: string | undefined;
+      const lockRoot = await root(directory, {
+        assertBeforeMutation: () => {
+          if (!armed) return;
+          armed = false;
+          const nested = { lockRoot, reentrantOwner, payload: nestedPayload };
+          if (route === "withFileLockSync") {
+            nestedResult = withFileLockSync(target, nested, () => "nested-result");
+          } else {
+            acquireFileLockSync(target, nested).release();
+            nestedReleases++;
+            armed = route === "repeated reentry";
+          }
+        },
+      });
+      const outer = acquireFileLockSync(target, {
+        lockRoot, reentrantOwner, payload: () => ({ owner: "outer" }),
+      });
       try {
-        expect(freshPayload).toHaveBeenCalledTimes(1);
-      } finally {
-        fresh.release();
-      }
-    } finally {
-      armed = false;
-      outer.release();
-      if (fs.existsSync(outer.lockPath)) fs.unlinkSync(outer.lockPath);
-    }
-  });
-
-  it("retries final cleanup after a nested same-owner withFileLockSync", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-release-with-balanced-");
-    const target = path.join(directory, "state.json");
-    const owner = "balanced-owner";
-    const nestedPayload = vi.fn(() => ({ owner: "nested" }));
-    let armed = false;
-    let nestedResult: string | undefined;
-    const lockRoot = await root(directory, {
-      assertBeforeMutation: () => {
-        if (!armed) return;
-        armed = false;
-        nestedResult = withFileLockSync(target, {
-          lockRoot,
-          payload: nestedPayload,
-          reentrantOwner: owner,
-        }, () => "nested-result");
-      },
-    });
-    const outer = acquireFileLockSync(target, {
-      lockRoot,
-      payload: () => ({ owner: "outer" }),
-      reentrantOwner: owner,
-    });
-    try {
-      armed = true;
-      outer.release();
-      expect(nestedResult).toBe("nested-result");
-      expect(nestedPayload).not.toHaveBeenCalled();
-      expect(fs.existsSync(outer.lockPath)).toBe(false);
-    } finally {
-      armed = false;
-      outer.release();
-      if (fs.existsSync(outer.lockPath)) fs.unlinkSync(outer.lockPath);
-    }
-  });
-
-  it("restores the outer reference when balanced reentry repeatedly interrupts cleanup", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-release-repeated-");
-    const target = path.join(directory, "state.json");
-    const owner = "balanced-owner";
-    let armed = false;
-    let callbackActive = false;
-    let interruptions = 0;
-    const lockRoot = await root(directory, {
-      assertBeforeMutation: () => {
-        if (!armed || callbackActive) return;
-        callbackActive = true;
-        try {
-          const nested = acquireFileLockSync(target, {
-            lockRoot,
-            payload: () => ({ owner: "nested" }),
-            reentrantOwner: owner,
-          });
-          nested.release();
-          interruptions += 1;
-        } finally {
-          callbackActive = false;
+        armed = true;
+        if (route === "repeated reentry") {
+          expect(() => outer.release()).toThrow(expect.objectContaining({ code: "path-mismatch" }));
+          expect(nestedReleases).toBe(2);
+          expect(outer.verifyStillHeld()).toBe(true);
+          expect(fs.existsSync(outer.lockPath)).toBe(true);
+          armed = false;
         }
-      },
-    });
-    const outer = acquireFileLockSync(target, {
-      lockRoot,
-      payload: () => ({ owner: "outer" }),
-      reentrantOwner: owner,
-    });
-    try {
-      armed = true;
-      expect(() => outer.release()).toThrow(expect.objectContaining({ code: "path-mismatch" }));
-      expect(interruptions).toBe(2);
-      expect(outer.verifyStillHeld()).toBe(true);
-      expect(fs.existsSync(outer.lockPath)).toBe(true);
-
-      armed = false;
-      outer.release();
-      expect(fs.existsSync(outer.lockPath)).toBe(false);
-    } finally {
-      armed = false;
-      outer.release();
-      if (fs.existsSync(outer.lockPath)) fs.unlinkSync(outer.lockPath);
-    }
-  });
+        outer.release();
+        expect(nestedPayload).not.toHaveBeenCalled();
+        expect(fs.existsSync(outer.lockPath)).toBe(false);
+        if (route === "withFileLockSync") expect(nestedResult).toBe("nested-result");
+        if (route === "acquire and release") {
+          expect(nestedReleases).toBe(1);
+          const payload = vi.fn(() => ({ owner: "fresh" }));
+          const fresh = acquireFileLockSync(target, { lockRoot, payload });
+          try {
+            expect(payload).toHaveBeenCalledTimes(1);
+          } finally {
+            fresh.release();
+          }
+        }
+      } finally {
+        armed = false;
+        outer.release();
+        if (fs.existsSync(outer.lockPath)) fs.unlinkSync(outer.lockPath);
+      }
+    },
+  );
 
   it("lets exit cleanup finish when its callback releases the original handle", async () => {
     const directory = await tempRoot("fs-safe-sync-root-exit-original-release-");
@@ -177,10 +100,7 @@ describe("synchronous Root-backed release continuity", () => {
       lockRoot,
       payload: () => ({ owner: "original" }),
     });
-    const cleanup = Reflect.get(
-      globalThis,
-      Symbol.for("fsSafe.syncRootSidecarLockCleanupHandler.v1"),
-    ) as () => void;
+    const cleanup = Reflect.get(globalThis, ROOT_SYNC_CLEANUP_HANDLER_KEY) as () => void;
     try {
       armed = true;
       cleanup();
@@ -247,10 +167,7 @@ describe("synchronous Root-backed release continuity", () => {
       payload: () => ({ owner: "original" }),
       reentrantOwner: owner,
     });
-    const cleanup = Reflect.get(
-      globalThis,
-      Symbol.for("fsSafe.syncRootSidecarLockCleanupHandler.v1"),
-    ) as () => void;
+    const cleanup = Reflect.get(globalThis, ROOT_SYNC_CLEANUP_HANDLER_KEY) as () => void;
     const heldLocks = rootSyncHeldLocks();
     const held = heldLocks.get(original.normalizedTargetPath);
     if (!held) throw new Error("expected held Root lock entry");
