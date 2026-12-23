@@ -130,6 +130,7 @@ describe.skipIf(!available || !darwin)("caller-observed directory access", () =>
     const target = path.join(directory, "target");
     fs.mkdirSync(source, { mode: 0o700 });
     fs.mkdirSync(target, { mode: 0o755 });
+    fs.chmodSync(target, 0o755);
     execFileSync("sudo", ["-n", "chown", "99:99", target]);
     const before = storedAccess(target);
     const scoped = await root(directory);

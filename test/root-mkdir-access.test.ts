@@ -149,6 +149,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     const directory = await tempRoot("fs-safe-directory-access-existing-");
     fs.mkdirSync(path.join(directory, "source"), { mode: 0o700 });
     fs.mkdirSync(path.join(directory, "target"), { mode: 0o755 });
+    fs.chmodSync(path.join(directory, "target"), 0o755);
     fs.writeFileSync(path.join(directory, "target", "sentinel"), "kept");
     const before = fs.statSync(path.join(directory, "target"));
     const scoped = await root(directory);
@@ -180,6 +181,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
         if (raced || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))) return;
         raced = true;
         fs.mkdirSync(path.join(directory, "target"), { mode: 0o755 });
+        fs.chmodSync(path.join(directory, "target"), 0o755);
         fs.writeFileSync(path.join(directory, "target", "sentinel"), "kept");
       },
     })).rejects.toMatchObject({ code: "permission-unverified" });
