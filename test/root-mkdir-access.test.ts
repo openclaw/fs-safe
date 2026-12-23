@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { getNativeBinding, __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { NATIVE_NOREPLACE_UNSUPPORTED } from "../src/native-noreplace.js";
@@ -56,6 +56,23 @@ it("requires explicit caller-held exclusion before creating a directory", async 
   const scoped = await root(directory);
   await expect(Reflect.apply(scoped.mkdir, scoped, ["target", { accessFrom: { path: "." } }])).rejects.toThrow(TypeError);
   expect(fs.readdirSync(directory)).toEqual([]);
+});
+
+it.runIf(hasAccessHelper)("releases the pinned access source when destination admission fails", async () => {
+  const directory = await tempRoot("fs-safe-directory-access-close-");
+  fs.writeFileSync(path.join(directory, "target"), "kept");
+  const scoped = await root(directory);
+  const stat = fs.fstatSync;
+  let source: number | undefined;
+  using spy = vi.spyOn(fs, "fstatSync").mockImplementation(((...args: Parameters<typeof stat>) => {
+    if (args[0] === source) throw Object.assign(new Error("second stat failed"), { code: "EIO" });
+    source ??= args[0];
+    return stat(...args);
+  }) as typeof stat);
+  const failure = await scoped.mkdir("target", { accessFrom: accessFrom(".") }).catch(error => error);
+  expect(source).toBeDefined();
+  expect(() => stat(source!)).toThrow(expect.objectContaining({ code: "EBADF" }));
+  expect(failure).toMatchObject({ code: "not-file" });
 });
 
 it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && nativeAvailable)("rejects ambiguous unprivileged Darwin ownership", async () => {
