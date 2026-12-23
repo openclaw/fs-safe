@@ -7,7 +7,7 @@ pub struct NativeError {
     pub status: String,
     pub reason: String,
     pub errno: Option<u32>,
-    pub open: Option<OpenFailure>,
+    pub open: Option<Box<OpenFailure>>,
 }
 
 #[derive(Clone, Debug)]
@@ -37,7 +37,7 @@ impl NativeError {
             } else {
                 format!("{native_message} ({operation} '{escaped}')")
             };
-            self.open = Some(OpenFailure { path: path.into(), native_message, operation, flags });
+            self.open = Some(Box::new(OpenFailure { path: path.into(), native_message, operation, flags }));
         }
         self
     }
