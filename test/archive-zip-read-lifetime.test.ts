@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import * as temp from "../src/temp-target.js";
 import type { Readable } from "node:stream";
 import JSZip from "jszip";
 import { afterEach, expect, it, vi } from "vitest";
@@ -49,4 +50,18 @@ it.each(["STORE", "DEFLATE"] as const)("joins the %s decoder source when a selec
   } finally {
     source?.destroy();
   }
+});
+
+it("reads a fallback ZIP directly from the admitted buffer without a disk snapshot", async () => {
+  const dir = await tempRoot("fs-safe-zip-memory-");
+  const archive = path.join(dir, "input.zip");
+  const zip = new JSZip();
+  zip.file("entry", "archive bytes");
+  await fs.writeFile(archive, await zip.generateAsync({ type: "nodebuffer" }));
+  configureFsSafeNative({ mode: "off" });
+  const staging = vi.spyOn(temp, "tempFile").mockRejectedValue(new Error("temporary storage unavailable"));
+  await expect(readArchiveEntry(archive, "entry", { maxBytes: 13 })).resolves.toEqual(Buffer.from("archive bytes"));
+  expect(staging).not.toHaveBeenCalled();
+  await expect(readArchiveEntry(archive, "entry", { maxBytes: 1 })).rejects.toThrow();
+  expect(staging).not.toHaveBeenCalled();
 });

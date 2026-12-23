@@ -6,6 +6,7 @@ import { TarParserStream } from "../src/archive-tar-wasm.js";
 import { resolveTarMeterLimits, type TarMeterLimits } from "../src/archive-limits.js";
 import { createTarEntryPreflightChecker, type TarEntryInfo } from "../src/archive-plan.js";
 import { tarFixture } from "./helpers/archive-fuzz.js";
+import { meterTar } from "./helpers/archive-meter.js";
 import { ignored, ignoredTypes, unsafeIgnoredPaths } from "./helpers/archive-ignored.js";
 
 const visible = [0, ...Buffer.from("01234567D")];
@@ -34,13 +35,9 @@ it("rejects raw linkname/type contradictions for all 256 flags before metadata o
 
 async function admit(bytes: Buffer, chunkSize: number, maxEntries = 50_000) {
   const entries: TarEntryInfo[] = [];
-  const chunks = function* () {
-    for (let offset = 0; offset < bytes.length; offset += chunkSize) yield bytes.subarray(offset, offset + chunkSize);
-  };
-  const output: Buffer[] = [];
-  await pipeline(Readable.from(chunks()), new TarParserStream(resolveTarMeterLimits({ maxEntries }), (entry) => entries.push({ path: entry.path, type: entry.type, size: entry.size })),
-    new Writable({ write(chunk, _encoding, callback) { output.push(chunk); callback(); } }));
-  expect(Buffer.concat(output)).toEqual(bytes);
+  const output = await meterTar(bytes, chunkSize, resolveTarMeterLimits({ maxEntries }),
+    ({ path, type, size }) => entries.push({ path, type, size }));
+  expect(output).toEqual(bytes);
   return entries;
 }
 

@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { extractArchive, readArchiveEntry } from "../src/archive.js";
@@ -8,20 +7,14 @@ import type { ZipDirectoryEntry } from "../src/archive-zip-directory.js";
 import { loadZipArchiveWithPreflight } from "../src/archive-zip-preflight.js";
 import { resolveExtractLimits } from "../src/archive-limits.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { unicodePath, zipRecords, type ZipRecord } from "./helpers/zip-records.js";
-import { useSuiteFixture } from "./helpers/suite-fixture.js";
+import { useSuiteTempDirs } from "./helpers/suite-fixture.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 
-let suiteDir: string | undefined;
-const runFixture = useSuiteFixture(async () => {
-  suiteDir = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-zip-kind-suite-"));
-  return await fs.realpath(suiteDir);
-}, async () => {
-  if (suiteDir) await fs.rm(suiteDir, { force: true, recursive: true });
-});
-let native: NativeBinding | undefined;
-try { native = __loadBundledNativeForTest(); }
-catch (error) { if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error; }
+const runFixture = useSuiteTempDirs(async ({ tempRoot }) =>
+  fs.realpath(await tempRoot("fs-safe-zip-kind-suite-")));
+const native = loadTestNative("required-env");
 
 function run(operation: (directory: string) => Promise<void>) {
   return runFixture(async (directory) => {

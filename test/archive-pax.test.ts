@@ -7,6 +7,7 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { tarFixture, type TarFixtureEntry } from "./helpers/archive-fuzz.js";
 import { paxArchive, paxHeader, paxRecord, publicMetadata } from "./helpers/archive-pax.js";
+import { writeArchive } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
 
@@ -35,11 +36,7 @@ for (const mode of ["off", "require"] as const) {
 
     async function createFixture(bytes: Buffer, gzip = false) {
       const root = await tempRoot("fs-safe-pax-");
-      const archivePath = path.join(root, gzip ? "fixture.tar.gz" : "fixture.tar");
-      const destDir = path.join(root, "out");
-      await fs.writeFile(archivePath, gzip ? gzipSync(bytes) : bytes);
-      await fs.mkdir(destDir);
-      return { archivePath, destDir };
+      return writeArchive(root, gzip ? "fixture.tar.gz" : "fixture.tar", gzip ? gzipSync(bytes) : bytes);
     }
 
     describe("bounded metadata", () => {

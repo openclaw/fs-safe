@@ -8,6 +8,7 @@ import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/nat
 import { tarFixture, type TarFixtureEntry } from "./helpers/archive-fuzz.js";
 import { paxHeader } from "./helpers/archive-pax.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { writeArchive } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -31,12 +32,8 @@ for (const mode of ["off", "require"] as const) {
 
     async function setup(entries: TarFixtureEntry[], gzip = false) {
       const root = await tempRoot("fs-safe-tar-strip-");
-      const archivePath = path.join(root, gzip ? "fixture.tar.gz" : "fixture.tar");
-      const destDir = path.join(root, "out");
       const bytes = tarFixture(entries);
-      await fs.writeFile(archivePath, gzip ? gzipSync(bytes) : bytes);
-      await fs.mkdir(destDir);
-      return { archivePath, destDir, timeoutMs: 10_000 };
+      return { ...await writeArchive(root, gzip ? "fixture.tar.gz" : "fixture.tar", gzip ? gzipSync(bytes) : bytes), timeoutMs: 10_000 };
     }
 
     async function expectOutput(destDir: string, name: string, bytes: string, expectedMode: number) {

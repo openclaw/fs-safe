@@ -12,6 +12,7 @@ import {
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { paxNative as native } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const payload = Buffer.from("0123456789ABCDEF");
@@ -87,12 +88,7 @@ for (const mode of ["off", "auto", "require"] as const) {
 
     async function fixture(bytes: Buffer) {
       const root = await tempRoot("fs-safe-zip-integrity-");
-      const archivePath = path.join(root, "fixture.zip");
-      const destDir = path.join(root, "output");
-      await fs.writeFile(archivePath, bytes);
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      return { archivePath, destDir, kind: "zip" as const, timeoutMs: 10_000 };
+      return { ...await archiveWithSentinel(root, "fixture.zip", bytes), kind: "zip" as const, timeoutMs: 10_000 };
     }
 
     async function expectUnpublished(destDir: string) {
