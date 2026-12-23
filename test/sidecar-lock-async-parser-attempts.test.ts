@@ -6,10 +6,19 @@ import { root } from "../src/root.js";
 import { createSidecarLockManager } from "../src/sidecar-lock.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
-import { managerState as state, requiredNativeMode } from "./helpers/sidecar-lock-admission.js";
+import { managerState as state, rejection, requiredNativeMode } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
 type Authority = "raw" | "root";
+
+async function parserFixture(authority: Authority) {
+  configureFsSafeNative({ mode: requiredNativeMode() });
+  const directory = await tempRoot(`fs-safe-parser-${authority}-`);
+  const targetPath = path.join(directory, "state.json");
+  const lockRoot = authority === "root" ? await root(directory) : undefined;
+  const manager = createSidecarLockManager(directory);
+  return { directory, targetPath, lockRoot, manager, key: directory };
+}
 
 function zeroDelay(): void {
   vi.spyOn(globalThis, "setTimeout").mockImplementation(((callback, _delay, ...args) => {
@@ -30,12 +39,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
       [false, true].map((explicitSame) => ({ authority, explicitSame }))),
   )("reads the byte-first $authority parser accessor on every retry (explicit same: $explicitSame)",
     async ({ authority, explicitSame }) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-parser-attempt-${authority}-`);
-      const targetPath = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `parser-attempt:${authority}:${explicitSame}:${directory}`;
-      const manager = createSidecarLockManager(key);
+      const { targetPath, lockRoot, manager, key } = await parserFixture(authority);
       const holder = await manager.acquire({
         targetPath, lockRoot, staleMs: 30_000,
         payload: async () => ({ owner: "holder" }),
@@ -48,24 +52,20 @@ describe("per-attempt asynchronous parser compatibility", () => {
         return { attempt: index };
       }));
       let accessorCalls = 0;
+      const observe = (candidate: string) => {
+        if (candidate === holder.lockPath) order.push("observe");
+      };
       __setFsSafeTestHooksForTest(authority === "raw"
-        ? { beforeSidecarLockSnapshotOpen: (candidate) => {
-            if (candidate === holder.lockPath) order.push("observe");
-          } }
-        : { beforeRootReadFinalFence: (candidate) => {
-            if (candidate === holder.lockPath) order.push("observe");
-          } });
+        ? { beforeSidecarLockSnapshotOpen: observe }
+        : { beforeRootReadFinalFence: observe });
       const options = {
         targetPath, lockRoot, staleMs: 30_000, timeoutMs: Number.POSITIVE_INFINITY,
         retry: { retries: 3, minTimeout: 0, maxTimeout: 0 },
-        payload: async () => ({
-          toJSON() { order.push("serialize"); return { owner: "candidate" }; },
-        }),
+        async payload() {
+          order.push("payload");
+          return { toJSON() { order.push("serialize"); return { owner: "candidate" }; } };
+        },
       };
-      Object.defineProperty(options, "payload", { value: async () => {
-        order.push("payload");
-        return { toJSON() { order.push("serialize"); return { owner: "candidate" }; } };
-      } });
       Object.defineProperty(options, "parsePayload", { get() {
         const index = accessorCalls++;
         order.push(`accessor:${index}`);
@@ -91,12 +91,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
   it.each(["raw", "root"] as const)(
     "preserves a second-attempt $authority parser accessor failure",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-parser-second-throw-${authority}-`);
-      const targetPath = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `parser-second-throw:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
+      const { targetPath, lockRoot, manager, key } = await parserFixture(authority);
       const holder = await manager.acquire({
         targetPath, lockRoot, staleMs: 30_000,
         payload: async () => ({ owner: "holder" }),
@@ -116,7 +111,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
       } });
       zeroDelay();
       try {
-        expect(await manager.acquire(options).then(() => undefined, (error) => error)).toBe(failure);
+        expect(await rejection(manager.acquire(options))).toBe(failure);
         expect(accesses).toBe(2);
         expect(parser).toHaveBeenCalledOnce();
         expect(options.payload).toHaveBeenCalledTimes(2);
@@ -130,12 +125,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
   it.each(["raw", "root"] as const)(
     "does not classify a fresh $authority parser accessor EEXIST as create contention",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-parser-eexist-${authority}-`);
-      const targetPath = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `parser-eexist:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
+      const { targetPath, lockRoot, manager, key } = await parserFixture(authority);
       const failure = Object.assign(new Error("parser accessor owns this EEXIST"), { code: "EEXIST" });
       const reclaim = vi.fn(async () => true);
       const options = {
@@ -146,7 +136,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
       let accesses = 0;
       Object.defineProperty(options, "parsePayload", { get() { accesses += 1; throw failure; } });
       const timer = vi.spyOn(globalThis, "setTimeout");
-      expect(await manager.acquire(options).then(() => undefined, (error) => error)).toBe(failure);
+      expect(await rejection(manager.acquire(options))).toBe(failure);
       expect(accesses).toBe(1);
       expect(reclaim).not.toHaveBeenCalled();
       expect(timer).not.toHaveBeenCalled();
@@ -168,7 +158,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
     };
     Object.defineProperty(options, "parsePayload", { get() { throw acquisition; } });
     const remove = vi.spyOn(fs, "rm").mockRejectedValueOnce(cleanup);
-    const error = await manager.acquire(options).then(() => undefined, (reason) => reason) as {
+    const error = await rejection(manager.acquire(options)) as {
       error: unknown; suppressed: unknown;
     };
     expect(error).toMatchObject({ name: "SuppressedError" });
@@ -183,12 +173,7 @@ describe("per-attempt asynchronous parser compatibility", () => {
     (["raw", "root"] as const).flatMap((authority) =>
       (["token", "holder"] as const).map((loss) => ({ authority, loss }))),
   )("uses receipt-only $authority cleanup after late $loss loss", async ({ authority, loss }) => {
-    configureFsSafeNative({ mode: requiredNativeMode() });
-    const directory = await tempRoot(`fs-safe-parser-cleanup-authority-${authority}-${loss}-`);
-    const targetPath = path.join(directory, "state.json");
-    const lockRoot = authority === "root" ? await root(directory) : undefined;
-    const key = `parser-cleanup-authority:${authority}:${loss}:${directory}`;
-    const manager = createSidecarLockManager(key);
+    const { directory, targetPath, lockRoot, manager, key } = await parserFixture(authority);
     const managerState = state(key);
     const normalized = path.join(await fs.realpath(directory), path.basename(targetPath));
     const replacement = { lockPath: "replacement" };

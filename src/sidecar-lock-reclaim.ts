@@ -148,14 +148,8 @@ export async function readSidecarLockRawSnapshot(
         await opened.handle.close().catch(() => undefined);
       }
     }
-    const before = lstatSidecarLockSync(lockPath);
+    const before = inspectSidecarBeforeOpen(lockPath, options);
     if (!before) return null;
-    if (!before.isFile() || before.isSymbolicLink()) {
-      if (options.rejectNonFile) {
-        throw new FsSafeError("not-file", `sidecar lock is not a regular file: ${lockPath}`);
-      }
-      return null;
-    }
     await getFsSafeTestHooks()?.beforeSidecarLockSnapshotOpen?.(lockPath);
     const noFollow =
       process.platform !== "win32" && typeof fsSync.constants.O_NOFOLLOW === "number"
@@ -179,12 +173,7 @@ export async function readSidecarLockRawSnapshot(
       throw error;
     }
     const opened = fsSync.fstatSync(handle.fd, { bigint: true });
-    if (!opened.isFile()) {
-      if (options.rejectNonFile) {
-        throw new FsSafeError("not-file", `sidecar lock is not a regular file: ${lockPath}`);
-      }
-      return null;
-    }
+    if (!opened.isFile()) return nonFileSidecar(lockPath, options);
     if (!options.allowDescriptorIdentityDrift && !sameFileIdentity(before, opened)) return null;
     const raw = (await readFileHandleBounded(handle, MAX_LOCK_PAYLOAD_BYTES)).toString("utf8");
     const after = lstatSidecarLockSync(lockPath);
@@ -193,6 +182,19 @@ export async function readSidecarLockRawSnapshot(
   } finally {
     await handle?.close().catch(() => undefined);
   }
+}
+
+function nonFileSidecar(lockPath: string, options: { rejectNonFile?: boolean }): null {
+  if (options.rejectNonFile) {
+    throw new FsSafeError("not-file", `sidecar lock is not a regular file: ${lockPath}`);
+  }
+  return null;
+}
+
+function inspectSidecarBeforeOpen(lockPath: string, options: { rejectNonFile?: boolean }): BigIntStats | null {
+  const before = lstatSidecarLockSync(lockPath);
+  if (!before) return null;
+  return before.isFile() && !before.isSymbolicLink() ? before : nonFileSidecar(lockPath, options);
 }
 
 function lstatSidecarLockSync(lockPath: string): BigIntStats | null {
@@ -218,14 +220,8 @@ export function readSidecarLockRawSnapshotSync(
 ): SidecarLockRawSnapshot | null {
   let fd: number | undefined;
   try {
-    const before = lstatSidecarLockSync(lockPath);
+    const before = inspectSidecarBeforeOpen(lockPath, options);
     if (!before) return null;
-    if (!before.isFile() || before.isSymbolicLink()) {
-      if (options.rejectNonFile) {
-        throw new FsSafeError("not-file", `sidecar lock is not a regular file: ${lockPath}`);
-      }
-      return null;
-    }
     try {
       fd = fsSync.openSync(lockPath, resolveReadOpenFlags());
     } catch (error) {
@@ -234,12 +230,7 @@ export function readSidecarLockRawSnapshotSync(
       throw error;
     }
     const opened = fsSync.fstatSync(fd, { bigint: true });
-    if (!opened.isFile()) {
-      if (options.rejectNonFile) {
-        throw new FsSafeError("not-file", `sidecar lock is not a regular file: ${lockPath}`);
-      }
-      return null;
-    }
+    if (!opened.isFile()) return nonFileSidecar(lockPath, options);
     const raw = readFileDescriptorBoundedSync(fd, MAX_LOCK_PAYLOAD_BYTES).toString("utf8");
     const after = lstatSidecarLockSync(lockPath);
     if (!after || !after.isFile() || after.isSymbolicLink() || !sameFileIdentity(before, after) ||

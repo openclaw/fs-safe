@@ -96,13 +96,8 @@ export function sidecarLockRetryDelay(
   return Math.min(computeSidecarLockDelayMs(retry, attempt), remaining);
 }
 
-// Windows denies access to a lock file while a just-unlinked directory entry
-// is still being torn down, so a contended acquire sees EPERM on a name that is
-// already gone -- both when creating it exclusively and when reading the
-// holder's snapshot. The next attempt succeeds, so this is contention rather
-// than a permission failure. The error must name the lock file itself: the
-// exclusive-create helper opens the parent directory first, and a denial from
-// that setup step carries no teardown evidence and has to reach the caller.
+// Windows can return EPERM during unlink teardown. Retry only denials naming
+// the lock itself, never a parent-directory permission failure.
 export const maxTransientLockDenials = 8;
 
 export function isTransientLockFileDenial(error: unknown, lockPath: string): boolean {

@@ -10,9 +10,27 @@ import {
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import { deferred } from "./helpers/deferred.js";
-import { managerState } from "./helpers/sidecar-lock-admission.js";
+import { managerState, rejection } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
+
+async function defaultHolder() {
+  configureFsSafeNative({ mode: "off" });
+  const directory = await tempRoot("fs-safe-async-holder-");
+  const target = path.join(directory, "state.json");
+  const manager = createSidecarLockManager(directory);
+  const holder = await manager.acquire({
+    targetPath: target, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
+  });
+  return { directory, target, manager, holder, key: directory };
+}
+
+function orderedPayload(order: string[]) {
+  return async () => {
+    order.push("payload");
+    return { toJSON() { order.push("serialize"); return { owner: "candidate" }; } };
+  };
+}
 
 afterEach(() => {
   configureFsSafeNative({ mode: "auto" });
@@ -96,15 +114,7 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   ] as const)(
     "preserves default-sidecar parser observations across $retries retries (explicit same: $explicitSame)",
     async ({ retries, explicitSame }) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot(`fs-safe-async-parser-budget-${retries}-`);
-      const target = path.join(directory, "state.json");
-      const key = `parser-budget:${retries}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const holder = await manager.acquire({
-        targetPath: target, staleMs: 30_000,
-        payload: async () => ({ owner: "holder" }),
-      });
+      const { target, manager, holder, key } = await defaultHolder();
       const holderRaw = await fs.readFile(holder.lockPath, "utf8");
       const order: string[] = [];
       __setFsSafeTestHooksForTest({
@@ -120,16 +130,8 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
       const options = {
         targetPath: target, staleMs: 30_000, timeoutMs: Number.POSITIVE_INFINITY,
         retry: { retries, minTimeout: 0, maxTimeout: 0 },
-        payload: async () => ({
-          toJSON() { order.push("serialize"); return { owner: "candidate" }; },
-        }),
+        payload: vi.fn(orderedPayload(order)),
       };
-      Object.defineProperty(options, "payload", {
-        value: vi.fn(async () => {
-          order.push("payload");
-          return { toJSON() { order.push("serialize"); return { owner: "candidate" }; } };
-        }),
-      });
       Object.defineProperty(options, "parsePayload", {
         get() { order.push("accessor"); return parsePayload; },
       });
@@ -157,28 +159,13 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   it.each(["accessor", "callback"] as const)(
     "preserves exact default-sidecar parser %s failure ordering",
     async (stage) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot(`fs-safe-async-parser-${stage}-`);
-      const target = path.join(directory, "state.json");
-      const key = `parser-${stage}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const holder = await manager.acquire({
-        targetPath: target, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
-      });
+      const { target, manager, holder, key } = await defaultHolder();
       const failure = new Error(`parser ${stage} failed`);
       const order: string[] = [];
       const options = {
         targetPath: target, staleMs: 30_000,
-        payload: async () => ({
-          toJSON() { order.push("serialize"); return { owner: "candidate" }; },
-        }),
+        payload: orderedPayload(order),
       };
-      Object.defineProperty(options, "payload", {
-        value: async () => {
-          order.push("payload");
-          return { toJSON() { order.push("serialize"); return { owner: "candidate" }; } };
-        },
-      });
       Object.defineProperty(options, "parsePayload", {
         get() {
           order.push("accessor");
@@ -187,7 +174,7 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
         },
       });
       try {
-        expect(await manager.acquire(options).then(() => undefined, (error) => error)).toBe(failure);
+        expect(await rejection(manager.acquire(options))).toBe(failure);
         expect(order).toEqual(stage === "accessor"
           ? ["payload", "serialize", "accessor"]
           : ["payload", "serialize", "accessor", "parse"]);
@@ -201,14 +188,7 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   );
 
   it("preserves raw-observation failure precedence over parser access", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-parser-observation-failure-");
-    const target = path.join(directory, "state.json");
-    const key = `parser-observation-failure:${directory}`;
-    const manager = createSidecarLockManager(key);
-    const holder = await manager.acquire({
-      targetPath: target, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
-    });
+    const { target, manager, holder, key } = await defaultHolder();
     const observationFailure = new Error("observation failed");
     const accessorFailure = new Error("parser accessor failed");
     let accessorCalls = 0;
@@ -225,10 +205,7 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
       get() { accessorCalls += 1; throw accessorFailure; },
     });
     try {
-      expect(await manager.acquire(options).then(
-        () => undefined,
-        (error: unknown) => error,
-      )).toBe(observationFailure);
+      expect(await rejection(manager.acquire(options))).toBe(observationFailure);
       expect(accessorCalls).toBe(0);
       expect(managerState(key).admissions.size).toBe(0);
     } finally {
@@ -239,15 +216,8 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   });
 
   it("does not observe a parser or open a distinct explicit sidecar for a foreign holder", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-parser-alternate-");
-    const target = path.join(directory, "state.json");
+    const { directory, target, manager, holder } = await defaultHolder();
     const alternate = path.join(directory, "alternate.lock");
-    const key = `parser-alternate:${directory}`;
-    const manager = createSidecarLockManager(key);
-    const holder = await manager.acquire({
-      targetPath: target, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
-    });
     const parser = vi.fn((raw: string) => raw);
     let accessorCalls = 0;
     const payload = vi.fn(async () => ({ owner: "candidate" }));
@@ -326,17 +296,8 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   );
 
   it("joins a release interleaved with an awaited payload without spending a retry", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-release-interleaved-");
-    const target = path.join(directory, "state.json");
+    const { directory, target, manager, holder, key } = await defaultHolder();
     const candidatePath = path.join(directory, "candidate.lock");
-    const key = `release-interleaved:${directory}`;
-    const manager = createSidecarLockManager(key);
-    const holder = await manager.acquire({
-      targetPath: target,
-      staleMs: 30_000,
-      payload: async () => ({ owner: "holder" }),
-    });
     const entered = deferred();
     const resume = deferred();
     const payload = vi.fn(async () => {

@@ -16,6 +16,18 @@ import { managerState, requiredNativeMode, rejection, freshProbe } from "./helpe
 const { tempRoot } = useRealTempDirs();
 type Authority = "raw" | "root";
 
+async function heldFixture(authority: Authority) {
+  configureFsSafeNative({ mode: requiredNativeMode() });
+  const directory = await tempRoot(`fs-safe-held-token-${authority}-`);
+  const targetPath = path.join(directory, "state.json");
+  const lockRoot = authority === "root" ? await root(directory) : undefined;
+  const manager = createSidecarLockManager(directory);
+  const holder = await manager.acquire({
+    targetPath, lockRoot, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
+  });
+  return { directory, targetPath, lockRoot, manager, holder, state: managerState<HeldSidecarLock>(directory) };
+}
+
 function pauseRawObservation(
   authority: Authority,
   lockPath: string,
@@ -43,17 +55,7 @@ describe("async sidecar admission token currentness", () => {
   it.each(["raw", "root"] as const)(
     "rejects token loss after a suspended retained-holder observation for $authority",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-held-observation-token-${authority}-`);
-      const targetPath = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `held-observation-token:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const holder = await manager.acquire({
-        targetPath, lockRoot, staleMs: 30_000,
-        payload: async () => ({ owner: "holder" }),
-      });
-      const state = managerState<HeldSidecarLock>(key);
+      const { targetPath, lockRoot, manager, holder, state } = await heldFixture(authority);
       const originalHeld = state.held.get(holder.normalizedTargetPath)!;
       const originalRaw = await fs.readFile(holder.lockPath, "utf8");
       const entered = deferred(), resume = deferred();
@@ -95,18 +97,8 @@ describe("async sidecar admission token currentness", () => {
       (["raw", "root"] as const).map((authority) => ({ authority, stage }))),
   )("rejects retained-holder $stage token loss and preserves replacements for $authority",
     async ({ authority, stage }) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-held-parser-token-${stage}-${authority}-`);
-      const targetPath = path.join(directory, "state.json");
+      const { directory, targetPath, lockRoot, manager, holder, state } = await heldFixture(authority);
       const unrelatedTarget = path.join(directory, "unrelated.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `held-parser-token:${stage}:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const holder = await manager.acquire({
-        targetPath, lockRoot, staleMs: 30_000,
-        payload: async () => ({ owner: "holder" }),
-      });
-      const state = managerState<HeldSidecarLock>(key);
       const normalized = holder.normalizedTargetPath;
       const originalHeld = state.held.get(normalized)!;
       const replacement = { lockPath: "replacement" } as HeldSidecarLock;
@@ -152,16 +144,7 @@ describe("async sidecar admission token currentness", () => {
   it.each(["raw", "root"] as const)(
     "rechecks a retained holder released by its parser accessor for $authority",
     async (authority) => {
-      configureFsSafeNative({ mode: requiredNativeMode() });
-      const directory = await tempRoot(`fs-safe-held-parser-release-${authority}-`);
-      const targetPath = path.join(directory, "state.json");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `held-parser-release:${authority}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const holder = await manager.acquire({
-        targetPath, lockRoot, staleMs: 30_000,
-        payload: async () => ({ owner: "holder" }),
-      });
+      const { targetPath, lockRoot, manager, holder, state } = await heldFixture(authority);
       let release: Promise<void> | undefined;
       const parser = vi.fn((raw: string) => JSON.parse(raw) as unknown);
       const options: SidecarLockAcquireOptions<Record<string, unknown>> = {
@@ -175,8 +158,8 @@ describe("async sidecar admission token currentness", () => {
         expect(await rejection(manager.acquire(options))).toMatchObject({ code: "file_lock_timeout" });
         await release;
         expect(parser).not.toHaveBeenCalled();
-        expect(managerState<HeldSidecarLock>(key).held.size).toBe(0);
-        expect(managerState<HeldSidecarLock>(key).admissions.size).toBe(0);
+        expect(state.held.size).toBe(0);
+        expect(state.admissions.size).toBe(0);
       } finally {
         await release?.catch(() => undefined);
         await holder.release().catch(() => undefined);

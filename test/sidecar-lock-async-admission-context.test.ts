@@ -9,20 +9,10 @@ import {
 } from "../src/sidecar-lock.js";
 import type { HeldSidecarLock } from "../src/sidecar-lock-acquire.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import { deferred } from "./helpers/deferred.js";
 import { managerState, rejection } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
-
-type LockSettlement =
-  | { status: "fulfilled"; handle: SidecarLockHandle }
-  | { status: "rejected"; reason: unknown };
-
-function deferred(): { promise: Promise<void>; reject(error: unknown): void; resolve(): void } {
-  let reject!: (error: unknown) => void;
-  let resolve!: () => void;
-  const promise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
-  return { promise, reject, resolve };
-}
 
 function expectedTarget(directory: string, targetPath: string): string {
   return path.join(fsSync.realpathSync.native(directory), path.basename(targetPath));
@@ -98,19 +88,16 @@ describe("async sidecar admission callback ancestry", () => {
       const key = `getter-cycle:${stage}:${directory}`;
       const manager = createSidecarLockManager(key);
       const nestedPayload = vi.fn(async () => ({ owner: "nested" }));
-      let nested: Promise<LockSettlement> | undefined;
+      let nested: Promise<PromiseSettledResult<SidecarLockHandle>[]> | undefined;
       const launch = () => {
-        nested ??= manager.acquire({
+        nested ??= Promise.allSettled([manager.acquire({
           targetPath,
           lockPath: nestedLockPath,
           staleMs: 30_000,
           timeoutMs: Number.POSITIVE_INFINITY,
           retry: {},
           payload: nestedPayload,
-        }).then<LockSettlement, LockSettlement>(
-          (handle) => ({ status: "fulfilled", handle }),
-          (reason: unknown) => ({ status: "rejected", reason }),
-        );
+        })]);
       };
       const options = {
         targetPath,
@@ -136,22 +123,21 @@ describe("async sidecar admission callback ancestry", () => {
       try {
         outer = await manager.acquire(options);
         expect(nested).toBeDefined();
-        const nestedSettlement = await nested!;
-        expect(nestedSettlement.status).toBe("rejected");
-        if (nestedSettlement.status === "rejected") {
-          expect(nestedSettlement.reason).toMatchObject({
+        expect(await nested).toMatchObject([{
+          status: "rejected",
+          reason: {
             code: "file_lock_timeout",
             lockPath: nestedLockPath,
             normalizedTargetPath: expectedTarget(directory, targetPath),
-          });
-        }
+          },
+        }]);
         expect(nestedPayload).not.toHaveBeenCalled();
         expect(managerState<HeldSidecarLock>(key).admissions.size).toBe(0);
         expect(managerState<HeldSidecarLock>(key).held.size).toBe(1);
       } finally {
-        const nestedSettlement = nested === undefined ? undefined : await nested;
+        const nestedSettlement = (await nested)?.[0];
         if (nestedSettlement?.status === "fulfilled") {
-          await nestedSettlement.handle.release().catch(() => undefined);
+          await nestedSettlement.value.release().catch(() => undefined);
         }
         await outer?.release().catch(() => undefined);
         await manager.drain();
