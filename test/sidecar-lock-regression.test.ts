@@ -1,6 +1,7 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "./helpers/deferred.js";
 import { expectFsSafeError } from "./helpers/security.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import { fileStore } from "../src/file-store.js";
@@ -10,9 +11,24 @@ import { createSidecarLockManager } from "../src/sidecar-lock.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 
 const { tempRoot } = useTempDirs();
+const staleRaw = JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" });
 
+async function sidecar() {
+  const targetPath = path.join(await tempRoot("fs-safe-sidecar-"), "state.json");
+  const lockPath = `${targetPath}.lock`;
+  return { targetPath, lockPath, options: { targetPath, lockPath, staleMs: 1 } };
+}
 
-afterEach(async () => {
+async function managedSidecar() {
+  const fixture = await sidecar();
+  return { ...fixture, manager: createSidecarLockManager(fixture.targetPath) };
+}
+
+function singleAttempt() {
+  return { timeoutMs: 1, retry: { retries: 0 }, payload: async () => ({ createdAt: new Date().toISOString() }) };
+}
+
+afterEach(() => {
   __setFsSafeTestHooksForTest();
   vi.restoreAllMocks();
   configureFsSafeLocks({
@@ -25,14 +41,9 @@ afterEach(async () => {
 
 describe("sidecar lock regressions", () => {
   it("does not delete a fresh sidecar lock during stale reclaim or old release", async () => {
-    const base = await tempRoot("fs-safe-sidecar-token-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-test-${Date.now()}`);
+    const { manager, lockPath, options } = await managedSidecar();
     const held = await manager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       payload: async () => ({ createdAt: "2000-01-01T00:00:00.000Z" }),
     });
 
@@ -43,12 +54,7 @@ describe("sidecar lock regressions", () => {
     let replaced = false;
     await expect(
       manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
-        timeoutMs: 1,
-        retry: { retries: 0 },
-        payload: async () => ({ createdAt: new Date().toISOString() }),
+        ...options, ...singleAttempt(),
         shouldReclaim: async () => {
           if (!replaced) {
             replaced = true;
@@ -66,14 +72,9 @@ describe("sidecar lock regressions", () => {
   });
 
   it("keeps internal sidecar lock identity out of user payloads", async () => {
-    const base = await tempRoot("fs-safe-sidecar-payload-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-payload-test-${Date.now()}`);
+    const { manager, lockPath, options } = await managedSidecar();
     const lock = await manager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       payload: async () => ({ createdAt: "2999-01-01T00:00:00.000Z", owner: "caller" }),
     });
     const raw = await fsp.readFile(lockPath, "utf8");
@@ -87,12 +88,7 @@ describe("sidecar lock regressions", () => {
     await fsp.writeFile(lockPath, raw, "utf8");
     await expect(
       manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
-        timeoutMs: 1,
-        retry: { retries: 0 },
-        payload: async () => ({ createdAt: new Date().toISOString() }),
+        ...options, ...singleAttempt(),
         shouldReclaim: async ({ payload }) => {
           payloads.push(payload);
           return false;
@@ -103,16 +99,11 @@ describe("sidecar lock regressions", () => {
   });
 
   it("retries when a contended sidecar disappears during stale detection", async () => {
-    const base = await tempRoot("fs-safe-sidecar-vanish-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-vanish-test-${Date.now()}`);
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    const { manager, lockPath, options } = await managedSidecar();
+    await fsp.writeFile(lockPath, staleRaw);
 
     const lock = await manager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       timeoutMs: 1_000,
       retry: { retries: 3, minTimeout: 1, maxTimeout: 1 },
       payload: async () => ({ createdAt: new Date().toISOString(), owner: "next" }),
@@ -129,17 +120,12 @@ describe("sidecar lock regressions", () => {
   });
 
   it("removes a stale sidecar only after caller approval under the reclaim guard", async () => {
-    const base = await tempRoot("fs-safe-sidecar-remove-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-remove-test-${Date.now()}`);
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    const { manager, lockPath, options } = await managedSidecar();
+    await fsp.writeFile(lockPath, staleRaw);
 
     const seen: Array<Record<string, unknown> | null> = [];
     const lock = await manager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       staleRecovery: "remove-if-unchanged",
       payload: async () => ({ createdAt: new Date().toISOString(), owner: "next" }),
       shouldReclaim: async () => true,
@@ -160,17 +146,12 @@ describe("sidecar lock regressions", () => {
   });
 
   it("fails closed when stale removal is not explicitly approved", async () => {
-    const base = await tempRoot("fs-safe-sidecar-refuse-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-refuse-test-${Date.now()}`);
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    const { manager, lockPath, options } = await managedSidecar();
+    await fsp.writeFile(lockPath, staleRaw);
 
     await expect(
       manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
+        ...options,
         retry: { retries: 0 },
         staleRecovery: "remove-if-unchanged",
         payload: async () => ({ createdAt: new Date().toISOString() }),
@@ -182,42 +163,30 @@ describe("sidecar lock regressions", () => {
   });
 
   it("serializes stale reclaimers so a replacement lock cannot be deleted", async () => {
-    const base = await tempRoot("fs-safe-sidecar-reclaim-guard-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    const { lockPath, options } = await sidecar();
+    await fsp.writeFile(lockPath, staleRaw);
 
-    let approveFirst!: () => void;
-    const firstApproval = new Promise<void>((resolve) => {
-      approveFirst = resolve;
-    });
-    let firstEnteredApproval!: () => void;
-    const firstApprovalEntered = new Promise<void>((resolve) => {
-      firstEnteredApproval = resolve;
-    });
+    const firstApproval = deferred();
+    const firstApprovalEntered = deferred();
     const firstManager = createSidecarLockManager(`fs-safe-first-reclaimer-${Date.now()}`);
     const secondManager = createSidecarLockManager(`fs-safe-second-reclaimer-${Date.now()}`);
     const secondRemoval = vi.fn(async () => true);
 
     const firstAcquire = firstManager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       staleRecovery: "remove-if-unchanged",
       payload: async () => ({ createdAt: "2999-01-01T00:00:00.000Z", owner: "first" }),
       shouldReclaim: async ({ payload }) => payload?.createdAt === "2000-01-01T00:00:00.000Z",
       shouldRemoveStaleLock: async () => {
-        firstEnteredApproval();
-        await firstApproval;
+        firstApprovalEntered.resolve();
+        await firstApproval.promise;
         return true;
       },
     });
-    await firstApprovalEntered;
+    await firstApprovalEntered.promise;
 
     const secondAcquire = secondManager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       timeoutMs: 50,
       retry: { retries: 20, minTimeout: 1, maxTimeout: 2 },
       staleRecovery: "remove-if-unchanged",
@@ -229,7 +198,7 @@ describe("sidecar lock regressions", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(secondRemoval).not.toHaveBeenCalled();
-    approveFirst();
+    firstApproval.resolve();
     const firstLock = await firstAcquire;
     await secondAcquireResult;
     expect(secondRemoval).not.toHaveBeenCalled();
@@ -238,18 +207,13 @@ describe("sidecar lock regressions", () => {
   });
 
   it("fails closed when a crashed reclaimer leaves its guard behind", async () => {
-    const base = await tempRoot("fs-safe-sidecar-reclaim-guard-stale-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { manager, lockPath, options } = await managedSidecar();
     const reclaimGuardPath = `${lockPath}.reclaim`;
     await fsp.mkdir(reclaimGuardPath);
 
-    const manager = createSidecarLockManager(`fs-safe-stale-reclaim-guard-${Date.now()}`);
     await expect(
       manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
+        ...options,
         timeoutMs: 5,
         retry: { retries: 1, minTimeout: 1, maxTimeout: 1 },
         staleRecovery: "remove-if-unchanged",
@@ -263,11 +227,9 @@ describe("sidecar lock regressions", () => {
   });
 
   it("does not remove a reclaim guard owned by another synchronous acquirer", async () => {
-    const base = await tempRoot("fs-safe-sidecar-sync-reclaim-guard-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { targetPath, lockPath } = await sidecar();
     const reclaimGuardPath = `${lockPath}.reclaim`;
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    await fsp.writeFile(lockPath, staleRaw);
     await fsp.mkdir(reclaimGuardPath);
 
     expect(() =>
@@ -300,10 +262,8 @@ describe("sidecar lock regressions", () => {
   });
 
   it("backfills reclaim state created by an older package copy", async () => {
-    const base = await tempRoot("fs-safe-sidecar-legacy-manager-state-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    const { lockPath, options } = await sidecar();
+    await fsp.writeFile(lockPath, staleRaw);
 
     const managerKey = `fs-safe-legacy-manager-state-${Date.now()}`;
     const managers = Reflect.get(globalThis, Symbol.for("fsSafe.sidecarLockManagers")) as Map<
@@ -314,9 +274,7 @@ describe("sidecar lock regressions", () => {
 
     const manager = createSidecarLockManager(managerKey);
     const lock = await manager.acquire({
-      targetPath,
-      lockPath,
-      staleMs: 1,
+      ...options,
       staleRecovery: "remove-if-unchanged",
       payload: async () => ({ createdAt: new Date().toISOString(), owner: "next" }),
       shouldReclaim: async () => true,
@@ -328,16 +286,11 @@ describe("sidecar lock regressions", () => {
   });
 
   it("cleans failed sidecar locks and preserves stale corrupt locks", async () => {
-    const base = await tempRoot("fs-safe-sidecar-corrupt-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-corrupt-test-${Date.now()}`);
+    const { manager, lockPath, options } = await managedSidecar();
 
     await expect(
       manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
+        ...options,
         payload: async () => {
           throw new Error("payload failed");
         },
@@ -347,35 +300,21 @@ describe("sidecar lock regressions", () => {
 
     await fsp.writeFile(lockPath, "{", "utf8");
     await fsp.utimes(lockPath, new Date(0), new Date(0));
-    await expect(
-      manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
-        timeoutMs: 1,
-        retry: { retries: 0 },
-        payload: async () => ({ createdAt: new Date().toISOString() }),
-      }),
-    ).rejects.toMatchObject({ code: "file_lock_timeout" });
+    await expect(manager.acquire({ ...options, ...singleAttempt() })).rejects.toMatchObject({ code: "file_lock_timeout" });
     await expect(fsp.readFile(lockPath, "utf8")).resolves.toBe("{");
   });
 
   it("does not override a valid future createdAt with a skewed old mtime", async () => {
-    const base = await tempRoot("fs-safe-sidecar-clock-skew-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { manager, targetPath, lockPath, options } = await managedSidecar();
     await fsp.writeFile(
       lockPath,
       JSON.stringify({ createdAt: "2999-01-01T00:00:00.000Z", owner: "future-clock" }),
     );
     await fsp.utimes(lockPath, new Date(0), new Date(0));
 
-    const manager = createSidecarLockManager(`fs-safe-clock-skew-${Date.now()}`);
     await expect(
       manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
+        ...options,
         timeoutMs: 0,
         retry: { retries: 0 },
         payload: async () => ({ createdAt: new Date().toISOString() }),
@@ -394,11 +333,8 @@ describe("sidecar lock regressions", () => {
   });
 
   it("fails closed when an existing sidecar cannot be read", async () => {
-    const base = await tempRoot("fs-safe-sidecar-unreadable-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const manager = createSidecarLockManager(`fs-safe-unreadable-test-${Date.now()}`);
-    await fsp.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
+    const { manager, lockPath, options } = await managedSidecar();
+    await fsp.writeFile(lockPath, staleRaw);
     const realOpen = fsp.open.bind(fsp);
     vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
       if (String(args[0]) === lockPath && typeof args[1] === "number") {
@@ -407,24 +343,13 @@ describe("sidecar lock regressions", () => {
       return await realOpen(...args);
     });
 
-    await expect(
-      manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
-        timeoutMs: 1,
-        retry: { retries: 0 },
-        payload: async () => ({ createdAt: new Date().toISOString() }),
-      }),
-    ).rejects.toMatchObject({ code: "EACCES" });
+    await expect(manager.acquire({ ...options, ...singleAttempt() })).rejects.toMatchObject({ code: "EACCES" });
   });
 
   itPosix("does not follow a sidecar replaced with a symlink during inspection", async () => {
-    const base = await tempRoot("fs-safe-sidecar-snapshot-symlink-");
-    const targetPath = path.join(base, "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { manager, targetPath, lockPath, options } = await managedSidecar();
     const oldLockPath = `${lockPath}.old`;
-    const secretPath = path.join(base, "secret.json");
+    const secretPath = path.join(path.dirname(targetPath), "secret.json");
     await fsp.writeFile(
       lockPath,
       JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z", owner: "original" }),
@@ -444,20 +369,14 @@ describe("sidecar lock regressions", () => {
       },
     });
     const observedPayloads: unknown[] = [];
-    const manager = createSidecarLockManager(`fs-safe-snapshot-symlink-${Date.now()}`);
 
     await expectFsSafeError(manager.acquire({
-        targetPath,
-        lockPath,
-        staleMs: 1,
-        timeoutMs: 1,
-        retry: { retries: 0 },
-        payload: async () => ({ createdAt: new Date().toISOString() }),
-        shouldReclaim: async ({ payload }) => {
-          observedPayloads.push(payload);
-          return false;
-        },
-      }), "not-file");
+      ...options, ...singleAttempt(),
+      shouldReclaim: async ({ payload }) => {
+        observedPayloads.push(payload);
+        return false;
+      },
+    }), "not-file");
     expect(observedPayloads).toEqual([]);
   });
 
