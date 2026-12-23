@@ -3,15 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { getNativeBinding } from "../src/native.js";
+import { getNativeBinding, __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
+import { NATIVE_NOREPLACE_UNSUPPORTED } from "../src/native-noreplace.js";
 import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
-const supported = ["linux", "android", "darwin"].includes(process.platform) &&
-  (getFsSafeNativeConfig().mode === "require" || typeof getNativeBinding()?.copyDirectoryAccess === "function");
-afterEach(() => __resetFsSafeNativeConfigForTest());
+const nativeAvailable = getFsSafeNativeConfig().mode === "require" || typeof getNativeBinding()?.copyDirectoryAccess === "function";
+const supported = (["linux", "android"].includes(process.platform) ||
+  (process.platform === "darwin" && process.geteuid?.() === 0)) && nativeAvailable;
+afterEach(() => { __resetFsSafeNativeConfigForTest(); __resetNativeLoaderForTest(); });
 
 function access(pathname: string) {
   const { uid, gid, mode } = fs.statSync(pathname);
@@ -33,7 +35,30 @@ it("requires explicit caller-held exclusion before creating a directory", async 
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
+it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && nativeAvailable)("rejects ambiguous unprivileged Darwin ownership", async () => {
+  const directory = await tempRoot("fs-safe-directory-access-darwin-");
+  const scoped = await root(directory);
+  await expect(scoped.mkdir("target", { accessFrom: accessFrom(".") })).rejects.toMatchObject({ code: "helper-unavailable" });
+  expect(fs.readdirSync(directory)).toEqual([]);
+});
+
 describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
+  it("requires atomic no-replace publication even in automatic native mode", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-noreplace-");
+    fs.mkdirSync(path.join(directory, "source"));
+    const binding = getNativeBinding()!;
+    configureFsSafeNative({ mode: "auto" });
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      renameNoReplace() {
+        throw Object.assign(new Error("renameat2 RENAME_NOREPLACE: EINVAL"), { code: NATIVE_NOREPLACE_UNSUPPORTED });
+      },
+    }));
+    const scoped = await root(directory);
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({ code: "helper-unavailable" });
+    expect(fs.readdirSync(directory)).toEqual(["source"]);
+  });
+
   it.each([".", "source"])("preserves directory access from %s without moving its contents", async source => {
     const directory = await tempRoot("fs-safe-directory-access-");
     const sourcePath = path.join(directory, source);

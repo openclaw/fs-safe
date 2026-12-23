@@ -11,6 +11,7 @@ import { assertRootIdentityCurrentSync, resolvePathInRoot, type RootContext } fr
 import { throwFsSafeReadError } from "./root-errors.js";
 import { openRootFileSync } from "./root-file.js";
 import type { Root } from "./root-impl.js";
+import { movePathNative } from "./root-move-noreplace.js";
 import type { RootMkdirOptions } from "./root-options.js";
 import { resolveRootPathSync } from "./root-path.js";
 import { removePathInRootNative } from "./root-remove-native.js";
@@ -67,7 +68,7 @@ function preserveAccess<T>(operation: () => T): T {
 
 export async function mkdirWithAccessFrom(
   root: RootContext,
-  operations: Pick<Root, "mkdir" | "move">,
+  operations: Pick<Root, "mkdir">,
   relativePath: string,
   options: RootMkdirOptions & { accessFrom: NonNullable<RootMkdirOptions["accessFrom"]> },
   allowRoot = false,
@@ -77,7 +78,7 @@ export async function mkdirWithAccessFrom(
     throw new TypeError("accessFrom requires a relative path and caller-held exclusiveAccess");
   }
   if (options.private) throw new TypeError("accessFrom cannot be combined with private creation");
-  const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "rootRemovalStat", "rootRemovalUnlink");
+  const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "renameNoReplace", "rootRemovalStat", "rootRemovalUnlink");
   if (!binding) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
@@ -150,8 +151,11 @@ export async function mkdirWithAccessFrom(
     assertStage();
     let published = false;
     try {
-      await operations.move(path.relative(root.rootReal, stagePath), path.relative(root.rootReal, targetPath), {
-        ...mutation, overwrite: false, assertBeforeMutation: assertStage,
+      await movePathNative(root, {
+        ...mutation, requireNative: true, assertBeforeMutation: assertStage,
+      }, {
+        sourcePath: stagePath, sourceParentPath: parentPath,
+        targetPath, targetParentPath: parentPath, expectedSourceIdentity: held.identity,
       });
       published = true;
     } catch (error) {

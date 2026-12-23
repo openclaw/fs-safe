@@ -101,8 +101,8 @@ fn supports_posix_acl_model(filesystem: u64) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn supports_darwin_ownership(name: &[u8], flags: u32) -> bool {
-    matches!(name, b"apfs" | b"hfs") && flags & libc::MNT_LOCAL as u32 != 0 &&
+fn supports_darwin_ownership(name: &[u8], flags: u32, euid: u32) -> bool {
+    euid == 0 && matches!(name, b"apfs" | b"hfs") && flags & libc::MNT_LOCAL as u32 != 0 &&
         flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
 }
 
@@ -127,8 +127,8 @@ fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
     let acl = {
         let filesystem = rustix::fs::fstatfs(fd).map_err(|e| os_error(e, "inspect directory ownership filesystem"))?;
         let name: Vec<u8> = filesystem.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-        if !supports_darwin_ownership(&name, filesystem.f_flags) {
-            return Err(native_error("ENOTSUP", "directory access preservation requires local APFS or HFS with ownership enabled"));
+        if !supports_darwin_ownership(&name, filesystem.f_flags, unsafe { libc::geteuid() }) {
+            return Err(native_error("ENOTSUP", "directory access preservation requires root and local APFS or HFS with ownership enabled"));
         }
         let receipt = crate::darwin_security::inspect_security(fd)?;
         crate::darwin_security::require_receipt_no_acl(&receipt, "directory access preservation")?;
@@ -236,10 +236,12 @@ mod darwin_tests {
     #[test]
     fn rejects_disabled_or_unverified_volume_ownership() {
         let local = libc::MNT_LOCAL as u32;
-        assert!(supports_darwin_ownership(b"apfs", local));
-        assert!(supports_darwin_ownership(b"hfs", local));
-        assert!(!supports_darwin_ownership(b"apfs", local | libc::MNT_IGNORE_OWNERSHIP as u32));
-        assert!(!supports_darwin_ownership(b"nfs", local));
-        assert!(!supports_darwin_ownership(b"apfs", 0));
+        assert!(supports_darwin_ownership(b"apfs", local, 0));
+        assert!(supports_darwin_ownership(b"hfs", local, 0));
+        assert!(!supports_darwin_ownership(b"apfs", local, 501));
+        assert!(!supports_darwin_ownership(b"hfs", local, 501));
+        assert!(!supports_darwin_ownership(b"apfs", local | libc::MNT_IGNORE_OWNERSHIP as u32, 0));
+        assert!(!supports_darwin_ownership(b"nfs", local, 0));
+        assert!(!supports_darwin_ownership(b"apfs", 0, 0));
     }
 }

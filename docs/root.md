@@ -142,9 +142,12 @@ call; `assertBeforeMutation` can recheck that owner's admission guard.
 
 Access preservation requires the native helper. Linux and Android preserve
 POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and
-reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS supports local APFS and HFS volumes with ownership enabled and directories without
+reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS requires
+effective UID 0 to observe legacy unknown ownership exactly, and supports local
+APFS and HFS volumes with ownership enabled and directories without
 extended ACL entries. Other platforms and unsupported ACL policies return
-`helper-unavailable`; insufficient ownership privileges return
+`helper-unavailable`. Atomic no-replace rename is required; there is no ordinary
+rename fallback. Insufficient ownership privileges return
 `permission-denied`, and a different existing access policy returns
 `permission-unverified`. Callers performing migrations can retain the source
 subtree on these errors. A later publication or cleanup failure can leave a
