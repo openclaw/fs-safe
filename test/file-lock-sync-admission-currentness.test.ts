@@ -41,6 +41,35 @@ afterEach(() => {
   admissions().clear();
 });
 
+async function boundary(loss: Loss) {
+  const directory = await tempRoot("fs-safe-sync-boundary-");
+  const targetPath = path.join(directory, "state.json");
+  const normalized = normalizedTarget(directory, targetPath);
+  const replacement = { lockPath: "replacement" } as SyncHeldLock;
+  const unrelatedPath = path.join(directory, "unrelated.json");
+  const unrelated = { lockPath: "unrelated" } as SyncHeldLock;
+  let mutated = false;
+  function mutate() {
+    if (mutated) return;
+    mutated = true;
+    if (loss === "token") admissions().clear();
+    else held().set(normalized, replacement);
+    held().set(unrelatedPath, unrelated);
+  }
+  function checkState() {
+    expect(mutated).toBe(true);
+    expect(held().get(unrelatedPath)).toBe(unrelated);
+    if (loss === "holder") expect(held().get(normalized)).toBe(replacement);
+    else expect(held().has(normalized)).toBe(false);
+    expect(admissions().size).toBe(0);
+  }
+  function reset() {
+    held().delete(normalized);
+    held().delete(unrelatedPath);
+  }
+  return { targetPath, mutate, checkState, reset };
+}
+
 describe("synchronous admission boundary currentness", () => {
   const freshStages = [
     "staleRecovery", "payloadAccessor", "payload", "serialization",
@@ -51,69 +80,34 @@ describe("synchronous admission boundary currentness", () => {
     (["token", "holder"] as const).flatMap((loss) =>
       freshStages.map((stage) => ({ loss, stage }))),
   )("stops fresh work after $loss loss at $stage", async ({ loss, stage }) => {
-    const directory = await tempRoot(`fs-safe-sync-boundary-${stage}-${loss}-`);
-    const targetPath = path.join(directory, "state.json");
-    const normalized = normalizedTarget(directory, targetPath);
-    const replacement = { lockPath: "replacement" } as SyncHeldLock;
-    const unrelatedPath = path.join(directory, "unrelated.json");
-    const unrelated = { lockPath: "unrelated" } as SyncHeldLock;
-    let mutated = false;
-    const mutate = () => {
-      if (mutated) return;
-      mutated = true;
-      if (loss === "token") admissions().clear();
-      else held().set(normalized, replacement);
-      held().set(unrelatedPath, unrelated);
-    };
-    let payloadCalls = 0, serializationCalls = 0;
-    let compromisedAccesses = 0, parserAccesses = 0;
+    const { targetPath, mutate, checkState, reset } = await boundary(loss);
+    const visited: string[] = [];
+    function visit(point: typeof freshStages[number]) {
+      visited.push(point);
+      if (stage === point) mutate();
+    }
     const options = {} as FileLockSyncAcquireOptions<Record<string, unknown>>;
     Object.defineProperties(options, {
       timeoutMs: { value: 0 },
       retry: { value: { retries: 0 } },
-      staleRecovery: { get() { if (stage === "staleRecovery") mutate(); return "fail-closed"; } },
+      staleRecovery: { get() { visit("staleRecovery"); return "fail-closed"; } },
       payload: { get() {
-        if (stage === "payloadAccessor") mutate();
+        visit("payloadAccessor");
         return () => {
-          payloadCalls += 1;
-          if (stage === "payload") mutate();
-          return { toJSON() {
-            serializationCalls += 1;
-            if (stage === "serialization") mutate();
-            return { owner: "candidate" };
-          } };
+          visit("payload");
+          return { toJSON() { visit("serialization"); return { owner: "candidate" }; } };
         };
       } },
-      onCompromised: { get() {
-        compromisedAccesses += 1;
-        if (stage === "onCompromised") mutate();
-        return undefined;
-      } },
-      parsePayload: { get() {
-        parserAccesses += 1;
-        if (stage === "parsePayload") mutate();
-        return JSON.parse;
-      } },
+      onCompromised: { get() { visit("onCompromised"); return undefined; } },
+      parsePayload: { get() { visit("parsePayload"); return JSON.parse; } },
     });
     const open = vi.spyOn(fs, "openSync");
     expect(() => acquireFileLockSync(targetPath, options))
       .toThrow(expect.objectContaining({ code: "file_lock_timeout" }));
-    expect(mutated).toBe(true);
-    expect(payloadCalls).toBe(freshStages.indexOf(stage) >= freshStages.indexOf("payload") ? 1 : 0);
-    expect(serializationCalls).toBe(
-      freshStages.indexOf(stage) >= freshStages.indexOf("serialization") ? 1 : 0,
-    );
-    expect(compromisedAccesses).toBe(
-      freshStages.indexOf(stage) >= freshStages.indexOf("onCompromised") ? 1 : 0,
-    );
-    expect(parserAccesses).toBe(stage === "parsePayload" ? 1 : 0);
+    expect(visited).toEqual(freshStages.slice(0, freshStages.indexOf(stage) + 1));
     expect(open).not.toHaveBeenCalled();
-    expect(held().get(unrelatedPath)).toBe(unrelated);
-    if (loss === "holder") expect(held().get(normalized)).toBe(replacement);
-    else expect(held().has(normalized)).toBe(false);
-    expect(admissions().size).toBe(0);
-    held().delete(normalized);
-    held().delete(unrelatedPath);
+    checkState();
+    reset();
     open.mockRestore();
     freshProbe(targetPath);
   });
@@ -127,23 +121,10 @@ describe("synchronous admission boundary currentness", () => {
     (["token", "holder"] as const).flatMap((loss) =>
       staleStages.map((stage) => ({ loss, stage }))),
   )("stops stale work after $loss loss at $stage", async ({ loss, stage }) => {
-    const directory = await tempRoot(`fs-safe-sync-stale-boundary-${stage}-${loss}-`);
-    const targetPath = path.join(directory, "state.json");
+    const { targetPath, mutate, checkState, reset } = await boundary(loss);
     const lockPath = `${targetPath}.lock`;
     const raw = JSON.stringify({ owner: "external" });
     fs.writeFileSync(lockPath, raw);
-    const normalized = normalizedTarget(directory, targetPath);
-    const replacement = { lockPath: "replacement" } as SyncHeldLock;
-    const unrelatedPath = path.join(directory, "unrelated.json");
-    const unrelated = { lockPath: "unrelated" } as SyncHeldLock;
-    let mutated = false;
-    const mutate = () => {
-      if (mutated) return;
-      mutated = true;
-      if (loss === "token") admissions().clear();
-      else held().set(normalized, replacement);
-      held().set(unrelatedPath, unrelated);
-    };
     let parserCalls = 0, reclaimAccesses = 0, removeAccesses = 0;
     const reclaim = vi.fn(() => { if (stage === "shouldReclaim") mutate(); return true; });
     const remove = vi.fn(() => { if (stage === "shouldRemove") mutate(); return true; });
@@ -178,7 +159,6 @@ describe("synchronous admission boundary currentness", () => {
     try {
       expect(() => acquireFileLockSync(targetPath, options))
         .toThrow(expect.objectContaining({ code: "file_lock_timeout" }));
-      expect(mutated).toBe(true);
       expect(parserCalls).toBe(
         stage === "shouldReclaimGetter" || stage === "shouldRemoveGetter" ? 0 : 1,
       );
@@ -190,15 +170,11 @@ describe("synchronous admission boundary currentness", () => {
       expect(remove).toHaveBeenCalledTimes(
         (["shouldRemove", "removalObservation"] as string[]).includes(stage) ? 1 : 0,
       );
-      expect(held().get(unrelatedPath)).toBe(unrelated);
-      if (loss === "holder") expect(held().get(normalized)).toBe(replacement);
-      else expect(held().has(normalized)).toBe(false);
-      expect(admissions().size).toBe(0);
+      checkState();
       expect(fs.readFileSync(lockPath, "utf8")).toBe(raw);
       expect(fs.existsSync(`${lockPath}.reclaim`)).toBe(false);
     } finally {
-      held().delete(normalized);
-      held().delete(unrelatedPath);
+      reset();
       fs.rmSync(lockPath, { force: true });
     }
     freshProbe(targetPath);

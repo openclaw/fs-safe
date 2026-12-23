@@ -1,75 +1,65 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { itWin32, useTempDirs } from "./helpers/vitest.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { itWin32, useTempDirs, useRealTempDirs } from "./helpers/vitest.js";
 import { acquireFileLockSync } from "../src/file-lock.js";
+import { configureFsSafeNative } from "../src/native-config.js";
 import { root } from "../src/root.js";
 import * as canonicalPath from "../src/realpath.js";
 
 const { tempRoot } = useTempDirs();
 
-afterEach(() => {
-  vi.restoreAllMocks();
-});
+const immediate = { timeoutMs: 0, retry: { retries: 0 } };
+const payload = () => ({ createdAt: new Date().toISOString() });
+const defaults = { ...immediate, payload };
 
-function lockOptions() {
-  return {
-    payload: () => ({ createdAt: new Date().toISOString() }),
-    timeoutMs: 0,
-    retry: { retries: 0 },
-  } as const;
+async function fixture(canonical = false) {
+  const directory = await tempRoot("fs-safe-sync-lock-");
+  const targetPath = path.join(canonical ? await fs.realpath(directory) : directory, "state.json");
+  return { targetPath, lockPath: `${targetPath}.lock` };
+}
+
+function denyInspection(denied: string) {
+  const lstat = fsSync.lstatSync.bind(fsSync);
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((pathname, options) => {
+    if (String(pathname) === denied) throw Object.assign(new Error("inspection denied"), { code: "EACCES" });
+    return lstat(pathname, options as never);
+  });
+}
+
+function spyRealpath() {
+  return process.platform === "win32"
+    ? vi.spyOn(canonicalPath.realpathSync, "native") : vi.spyOn(canonicalPath, "realpathSync");
 }
 
 describe("synchronous file-lock failure handling", () => {
-  it("removes a partially-created lock when payload persistence fails", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-write-failure-");
-    const targetPath = path.join(root, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const failure = Object.assign(new Error("disk write failed"), { code: "EIO" });
-    vi.spyOn(fsSync, "writeFileSync").mockImplementationOnce(() => {
-      throw failure;
-    });
+  afterEach(() => vi.restoreAllMocks());
 
-    expect(() => acquireFileLockSync(targetPath, lockOptions())).toThrow(failure);
-    expect(fsSync.existsSync(lockPath)).toBe(false);
-  });
-
-  it("removes a partially-created lock when fsync fails", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-fsync-failure-");
-    const targetPath = path.join(root, "state.json");
-    const lockPath = `${targetPath}.lock`;
-    const failure = Object.assign(new Error("fsync failed"), { code: "EIO" });
-    vi.spyOn(fsSync, "fsyncSync").mockImplementationOnce(() => {
-      throw failure;
-    });
-
-    expect(() => acquireFileLockSync(targetPath, lockOptions())).toThrow(failure);
+  it.each([
+    ["payload persistence", "writeFileSync"],
+    ["fsync", "fsyncSync"],
+  ] as const)("removes a partially-created lock when %s fails", async (_, operation) => {
+    const { targetPath, lockPath } = await fixture();
+    const failure = Object.assign(new Error(`${operation} failed`), { code: "EIO" });
+    vi.spyOn(fsSync, operation).mockImplementationOnce(() => { throw failure; });
+    expect(() => acquireFileLockSync(targetPath, defaults)).toThrow(failure);
     expect(fsSync.existsSync(lockPath)).toBe(false);
   });
 
   it("fails closed on stale locks unless unchanged removal is explicitly approved", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-stale-");
-    const targetPath = path.join(root, "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { targetPath, lockPath } = await fixture();
     await fs.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
 
-    expect(() =>
-      acquireFileLockSync(targetPath, {
-        ...lockOptions(),
-        staleMs: 1,
-        staleRecovery: "remove-if-unchanged",
-        shouldReclaim: () => true,
-        shouldRemoveStaleLock: () => false,
-      }),
-    ).toThrow(expect.objectContaining({ code: "file_lock_stale" }));
+    const recovery = {
+      ...defaults, staleMs: 1, staleRecovery: "remove-if-unchanged" as const, shouldReclaim: () => true,
+    };
+    expect(() => acquireFileLockSync(targetPath, { ...recovery, shouldRemoveStaleLock: () => false }))
+      .toThrow(expect.objectContaining({ code: "file_lock_stale" }));
     await expect(fs.readFile(lockPath, "utf8")).resolves.toContain("2000");
 
     const lock = acquireFileLockSync(targetPath, {
-      ...lockOptions(),
-      staleMs: 1,
-      staleRecovery: "remove-if-unchanged",
-      shouldReclaim: () => true,
+      ...recovery,
       shouldRemoveStaleLock: (snapshot) => snapshot.raw.includes("2000"),
     });
     expect(lock.verifyStillHeld()).toBe(true);
@@ -78,41 +68,29 @@ describe("synchronous file-lock failure handling", () => {
   });
 
   it("keeps corrupt legacy locks as contention regardless of age", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-corrupt-");
-    const targetPath = path.join(root, "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { targetPath, lockPath } = await fixture();
     await fs.writeFile(lockPath, "{");
     await fs.utimes(lockPath, new Date(0), new Date(0));
 
     expect(() =>
-      acquireFileLockSync(targetPath, { ...lockOptions(), staleMs: 1 }),
+      acquireFileLockSync(targetPath, { ...defaults, staleMs: 1 }),
     ).toThrow(expect.objectContaining({ code: "file_lock_timeout" }));
     await expect(fs.readFile(lockPath, "utf8")).resolves.toBe("{");
   });
 
   it("fails closed if stale-lock metadata cannot be inspected", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-stat-failure-");
-    const targetPath = path.join(await fs.realpath(root), "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { targetPath, lockPath } = await fixture(true);
     await fs.writeFile(lockPath, "{}");
-    const realLstat = fsSync.lstatSync.bind(fsSync);
-    vi.spyOn(fsSync, "lstatSync").mockImplementation((filePath, options) => {
-      if (String(filePath) === lockPath) {
-        throw Object.assign(new Error("inspection denied"), { code: "EACCES" });
-      }
-      return realLstat(filePath, options as never);
-    });
+    denyInspection(lockPath);
 
     expect(() =>
-      acquireFileLockSync(targetPath, { ...lockOptions(), staleMs: 60_000 }),
+      acquireFileLockSync(targetPath, { ...defaults, staleMs: 60_000 }),
     ).toThrow(expect.objectContaining({ code: "EACCES" }));
     await expect(fs.readFile(lockPath, "utf8")).resolves.toBe("{}");
   });
 
   it("propagates reclaim-guard creation failures and leaves the stale lock intact", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-reclaim-failure-");
-    const targetPath = path.join(await fs.realpath(root), "state.json");
-    const lockPath = `${targetPath}.lock`;
+    const { targetPath, lockPath } = await fixture(true);
     const reclaimPath = `${lockPath}.reclaim`;
     await fs.writeFile(lockPath, JSON.stringify({ createdAt: "2000-01-01T00:00:00.000Z" }));
     const realMkdir = fsSync.mkdirSync.bind(fsSync);
@@ -125,7 +103,7 @@ describe("synchronous file-lock failure handling", () => {
 
     expect(() =>
       acquireFileLockSync(targetPath, {
-        ...lockOptions(),
+        ...defaults,
         staleMs: 1,
         staleRecovery: "remove-if-unchanged",
         shouldReclaim: () => true,
@@ -136,11 +114,10 @@ describe("synchronous file-lock failure handling", () => {
   });
 
   it("reports compromised ownership and preserves the replacement on release", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-compromised-");
-    const targetPath = path.join(root, "state.json");
+    const { targetPath } = await fixture();
     let compromised: { lockPath: string; normalizedTargetPath: string } | undefined;
     const lock = acquireFileLockSync(targetPath, {
-      ...lockOptions(),
+      ...defaults,
       compromiseCheckIntervalMs: 2,
       onCompromised: (info) => {
         compromised = info;
@@ -158,18 +135,15 @@ describe("synchronous file-lock failure handling", () => {
   });
 
   it("treats a thrown compromise check as a lost lock instead of an uncaught exception", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-timer-throw-");
-    const targetPath = path.join(root, "state.json");
+    const { targetPath } = await fixture();
     const compromised = vi.fn();
     const exceptions: unknown[] = [];
-    const onUncaught = (error: unknown) => {
-      exceptions.push(error);
-    };
+    const onUncaught = (error: unknown) => { exceptions.push(error); };
     process.on("uncaughtException", onUncaught);
     let lock: ReturnType<typeof acquireFileLockSync> | undefined;
     try {
       lock = acquireFileLockSync(targetPath, {
-        ...lockOptions(),
+        ...defaults,
         compromiseCheckIntervalMs: 10,
         onCompromised: compromised,
       });
@@ -181,16 +155,12 @@ describe("synchronous file-lock failure handling", () => {
         }
         return realLstat(filePath, options as never);
       });
-      await vi.waitFor(() => {
-        expect(compromised).toHaveBeenCalledTimes(1);
-      });
+      await vi.waitFor(() => expect(compromised).toHaveBeenCalledTimes(1));
       expect(compromised).toHaveBeenCalledWith({
         lockPath: lock.lockPath,
         normalizedTargetPath: lock.normalizedTargetPath,
       });
-      await new Promise((resolve) => {
-        setTimeout(resolve, 40);
-      });
+      await new Promise(resolve => setTimeout(resolve, 40));
       expect(compromised).toHaveBeenCalledTimes(1);
       expect(exceptions).toEqual([]);
       expect(() => lock.verifyStillHeld()).toThrow(failure);
@@ -202,22 +172,20 @@ describe("synchronous file-lock failure handling", () => {
   });
 
   it("falls back to the resolved target when parent realpath lookup fails", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-realpath-failure-");
-    const targetPath = path.join(root, "state.json");
-    const realpath = process.platform === "win32"
-      ? vi.spyOn(canonicalPath.realpathSync, "native") : vi.spyOn(canonicalPath, "realpathSync");
+    const { targetPath } = await fixture();
+    const realpath = spyRealpath();
     realpath.mockImplementationOnce(() => {
       throw Object.assign(new Error("realpath unavailable"), { code: "EIO" });
     });
 
-    const lock = acquireFileLockSync(targetPath, lockOptions());
+    const lock = acquireFileLockSync(targetPath, defaults);
     expect(lock.normalizedTargetPath).toBe(path.resolve(targetPath));
     lock.release();
   });
 
   it("makes repeated release and disposal idempotent", async () => {
-    const root = await tempRoot("fs-safe-sync-lock-release-");
-    const lock = acquireFileLockSync(path.join(root, "state.json"), lockOptions());
+    const { targetPath } = await fixture();
+    const lock = acquireFileLockSync(targetPath, defaults);
     lock.release();
     lock.release();
     lock[Symbol.dispose]();
@@ -231,13 +199,13 @@ describe("synchronous file-lock failure handling", () => {
     const lockRoot = await root(lockDirectory);
     const targetPath = path.join(directory, "state.json");
     const lock = acquireFileLockSync(targetPath, {
-      ...lockOptions(),
+      ...defaults,
       lockPath: path.join(lockDirectory, "state.lock"),
       lockRoot,
     });
     lock.release();
     expect(() => acquireFileLockSync(targetPath, {
-      ...lockOptions(),
+      ...defaults,
       lockPath: path.join(directory, "outside.lock"),
       lockRoot,
     })).toThrow(expect.objectContaining({ code: "outside-workspace" }));
@@ -248,7 +216,7 @@ describe("synchronous file-lock failure handling", () => {
     const lockRoot = await root(directory);
     const canonicalTarget = path.join(lockRoot.rootReal, "state.json");
     const options = {
-      ...lockOptions(), lockRoot, reentrantOwner: "canonical-owner",
+      ...defaults, lockRoot, reentrantOwner: "canonical-owner",
       ...(explicit ? { lockPath: path.join(directory, "custom.lock") } : {}),
     };
     const realpath = vi.spyOn(canonicalPath.realpathSync, "native");
@@ -279,19 +247,17 @@ describe("synchronous file-lock failure handling", () => {
     const lockRoot = await root(directory);
     const target = path.join(directory, "state.json");
     const failure = Object.assign(new Error("canonical parent unavailable"), { code, path: `${target}.lock` });
-    const realpath = process.platform === "win32"
-      ? vi.spyOn(canonicalPath.realpathSync, "native") : vi.spyOn(canonicalPath, "realpathSync");
+    const realpath = spyRealpath();
     realpath.mockImplementation(() => { throw failure; });
     const open = vi.spyOn(fsSync, "openSync");
-    expect(() => acquireFileLockSync(target, { ...lockOptions(), lockRoot })).toThrow(failure);
+    expect(() => acquireFileLockSync(target, { ...defaults, lockRoot })).toThrow(failure);
     expect(open).not.toHaveBeenCalled();
     expect(fsSync.existsSync(`${target}.lock`)).toBe(false);
   });
 
   it("sleeps for a bounded retry before timing out on an in-process holder", async () => {
-    const directory = await tempRoot("fs-safe-sync-lock-retry-");
-    const targetPath = path.join(directory, "state.json");
-    const held = acquireFileLockSync(targetPath, lockOptions());
+    const { targetPath } = await fixture();
+    const held = acquireFileLockSync(targetPath, defaults);
     expect(() => acquireFileLockSync(targetPath, {
       payload: () => ({}),
       retry: { retries: 1, minTimeout: 1, maxTimeout: 1 },
@@ -300,17 +266,9 @@ describe("synchronous file-lock failure handling", () => {
   });
 
   it("propagates reclaim-guard inspection failures", async () => {
-    const directory = await tempRoot("fs-safe-sync-lock-guard-inspect-");
-    const targetPath = path.join(await fs.realpath(directory), "state.json");
-    const guardPath = `${targetPath}.lock.reclaim`;
-    const realLstat = fsSync.lstatSync.bind(fsSync);
-    vi.spyOn(fsSync, "lstatSync").mockImplementation((pathname, options) => {
-      if (String(pathname) === guardPath) {
-        throw Object.assign(new Error("guard inspection denied"), { code: "EACCES" });
-      }
-      return realLstat(pathname, options as never);
-    });
-    expect(() => acquireFileLockSync(targetPath, lockOptions())).toThrow(
+    const { targetPath } = await fixture(true);
+    denyInspection(`${targetPath}.lock.reclaim`);
+    expect(() => acquireFileLockSync(targetPath, defaults)).toThrow(
       expect.objectContaining({ code: "EACCES" }),
     );
   });
@@ -326,12 +284,55 @@ describe("synchronous file-lock failure handling", () => {
     const lockRoot = await root(lockDirectory);
 
     expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
-      ...lockOptions(),
+      ...defaults,
       lockPath: path.join(linkedParent, "state.lock"),
       lockRoot,
     })).toThrow(expect.objectContaining({ code: "outside-workspace" }));
     await expect(fs.access(path.join(outside, "state.lock"))).rejects.toMatchObject({
       code: "ENOENT",
     });
+  });
+});
+
+describe("synchronous file-lock acquisition cleanup", () => {
+  const { tempRoot } = useRealTempDirs();
+  const options = { ...immediate, payload: () => ({ owner: "test" }) };
+
+  beforeEach(() => configureFsSafeNative({ mode: "off" }));
+  afterEach(() => { vi.restoreAllMocks(); configureFsSafeNative({ mode: "auto" }); });
+
+  it.each(["writeFileSync", "fsyncSync", "fstatSync"] as const)(
+    "closes the stage exactly once after %s fails, without creating a final lock", async operation => {
+      const directory = await tempRoot("fs-safe-sync-lock-cleanup-stat-");
+      const target = path.join(directory, "state.json");
+      const failure = Object.assign(new Error(`${operation} failed`), { code: "EIO" });
+      const realStat = fsSync.fstatSync.bind(fsSync);
+      const open = vi.spyOn(fsSync, "openSync");
+      const close = vi.spyOn(fsSync, "closeSync");
+      vi.spyOn(fsSync, operation).mockImplementationOnce(() => { throw failure; });
+      expect(() => acquireFileLockSync(target, options)).toThrow(failure);
+      const fd = open.mock.results[0]?.value as number;
+      expect(close).toHaveBeenCalledExactlyOnceWith(fd);
+      expect(() => realStat(fd)).toThrow(expect.objectContaining({ code: "EBADF" }));
+      expect(fsSync.existsSync(`${target}.lock`)).toBe(false);
+      // Without the first identity observation the stage cannot be deleted safely.
+      expect(fsSync.readdirSync(directory)).toHaveLength(operation === "fstatSync" ? 1 : 0);
+    },
+  );
+
+  it.each(["close", "remove"])("retains the acquisition and cleanup %s failures", async operation => {
+    const directory = await tempRoot("fs-safe-sync-lock-cleanup-error-");
+    const target = path.join(directory, "state.json");
+    const acquisitionError = Object.assign(new Error("payload persistence failed"), { code: "EIO" });
+    const cleanupError = Object.assign(new Error(`${operation} failed`), { code: "EACCES" });
+    const realClose = fsSync.closeSync.bind(fsSync);
+    vi.spyOn(fsSync, "writeFileSync").mockImplementationOnce(() => { throw acquisitionError; });
+    if (operation === "close") vi.spyOn(fsSync, "closeSync").mockImplementationOnce(fd => { realClose(fd); throw cleanupError; });
+    else vi.spyOn(fsSync, "unlinkSync").mockImplementationOnce(() => { throw cleanupError; });
+    let caught: unknown;
+    try { acquireFileLockSync(target, options); } catch (error) { caught = error; }
+    expect(caught).toMatchObject({ name: "SuppressedError", error: acquisitionError, suppressed: cleanupError });
+    expect(fsSync.existsSync(`${target}.lock`)).toBe(false);
+    expect(fsSync.readdirSync(directory)).toHaveLength(operation === "close" ? 0 : 1);
   });
 });
