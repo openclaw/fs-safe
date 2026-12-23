@@ -128,14 +128,14 @@ for newline handling and creation modes.
 `mkdir(rel, { accessFrom: sourceRel })` creates an empty directory with the
 source directory's owner, group, permission bits, and supported ACLs. Both paths
 belong to the same Root, and their routes must contain no symlinks. Missing
-parents use ordinary `mkdir` semantics. The new directory is prepared privately
-and published without replacement; an existing destination succeeds only when
+parents use ordinary `mkdir` semantics. The new directory is created with private
+access, given the source access policy, and published without replacement; an existing destination succeeds only when
 its access settings already match. Existing entries and their contents are never
 modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
 
 Access preservation requires the native helper. Linux and Android preserve
-POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems. macOS currently supports directories without
+POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems. macOS supports local APFS and HFS volumes with ownership enabled and directories without
 extended ACL entries. Other platforms and unsupported ACL policies return
 `helper-unavailable`; insufficient ownership privileges return
 `permission-denied`, and a different existing access policy returns
@@ -143,6 +143,11 @@ extended ACL entries. Other platforms and unsupported ACL policies return
 subtree on these errors. A later publication or cleanup failure can leave a
 completed destination or a named staging directory; retry checks an existing
 destination without modifying it.
+As with ordinary `mkdir` and `move`, the operation does not exclude concurrent
+writers authorized by the directory access policy. No-replace publication
+protects an existing destination name; it does not provide a namespace lock or
+source-identity compare-and-swap. A detected identity change after publication
+is reported as an error, and the destination is preserved for inspection.
 Buffered `create` and `createJson` support [atomic publication](writing.md#atomic-buffered-creation)
 and `durable: "file"`; `create` also supports [streamed input](writing.md#streamed-creation).
 

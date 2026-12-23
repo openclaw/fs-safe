@@ -56,6 +56,12 @@ fn supports_posix_acl_model(filesystem: u64) -> bool {
     matches!(filesystem, 0xef53 | 0x58465342 | 0x9123683e | 0x01021994)
 }
 
+#[cfg(target_os = "macos")]
+fn supports_darwin_ownership(name: &[u8], flags: u32) -> bool {
+    matches!(name, b"apfs" | b"hfs") && flags & libc::MNT_LOCAL as u32 != 0 &&
+        flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
+}
+
 #[allow(clippy::unnecessary_cast)]
 fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -73,6 +79,11 @@ fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
     };
     #[cfg(target_os = "macos")]
     let acl = {
+        let filesystem = rustix::fs::fstatfs(fd).map_err(|e| os_error(e, "inspect directory ownership filesystem"))?;
+        let name: Vec<u8> = filesystem.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+        if !supports_darwin_ownership(&name, filesystem.f_flags) {
+            return Err(native_error("ENOTSUP", "directory access preservation requires local APFS or HFS with ownership enabled"));
+        }
         let receipt = crate::darwin_security::inspect_security(fd)?;
         crate::darwin_security::require_receipt_no_acl(&receipt, "directory access preservation")?;
         if !receipt.matches_identity(&before) {
@@ -152,5 +163,20 @@ mod tests {
             assert!(!supports_posix_acl_model(magic));
         }
         assert!(supports_posix_acl_model(0xef53));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod darwin_tests {
+    use super::supports_darwin_ownership;
+
+    #[test]
+    fn rejects_disabled_or_unverified_volume_ownership() {
+        let local = libc::MNT_LOCAL as u32;
+        assert!(supports_darwin_ownership(b"apfs", local));
+        assert!(supports_darwin_ownership(b"hfs", local));
+        assert!(!supports_darwin_ownership(b"apfs", local | libc::MNT_IGNORE_OWNERSHIP as u32));
+        assert!(!supports_darwin_ownership(b"nfs", local));
+        assert!(!supports_darwin_ownership(b"apfs", 0));
     }
 }

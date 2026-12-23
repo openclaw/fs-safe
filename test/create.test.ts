@@ -118,6 +118,17 @@ describe.skipIf(process.platform === "win32" || !privateCreationAvailable)("POSI
     expect(fs.statSync(target).mode & 0o777).toBe(0o755);
   });
 
+  it.each([false, true])("clears inherited setgid on a new private directory (sync=%s)", async sync => {
+    const base = await tempDirs.tempRoot("fs-safe-create-setgid-");
+    fs.chmodSync(base, 0o2770);
+    const target = path.join(base, "private");
+    if (sync) createDirectorySync(target, { private: true });
+    else await createDirectory(target, { private: true });
+    expect(fs.statSync(target).mode & 0o7777).toBe(0o700 & ~process.umask());
+    expect(fs.statSync(base).mode & 0o7777).toBe(0o2770);
+    await assertPrivateDirectory(target);
+  });
+
   it("keeps restrictive owner-only modes and returns a usable async creation handle", async () => {
     const base = await tempDirs.tempRoot("fs-safe-create-");
     const target = path.join(base, "readonly");
