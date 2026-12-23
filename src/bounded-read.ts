@@ -139,24 +139,11 @@ async function regularFileSizeAsync(fd: number): Promise<number | undefined> {
   }
 }
 
-function readDescriptorChunk(fd: number, scratch: Buffer, length: number): Promise<number> {
-  return new Promise((resolve, reject) => {
-    fs.read(fd, scratch, 0, length, null, (error, bytesRead) => {
-      if (error) {
-        reject(error);
-        return;
-      }
-      resolve(bytesRead);
-    });
-  });
-}
-
 /** Async bounded read from a numeric descriptor. The caller owns the descriptor. */
 export async function readFileDescriptorBounded(fd: number, maxBytes: number): Promise<Buffer> {
-  normalizeMaxBytes(maxBytes);
-  return await readBoundedAsync(maxBytes, async (scratch, length) => {
-    return await readDescriptorChunk(fd, scratch, length);
-  }, { observeRegularFileSize: () => regularFileSizeAsync(fd) });
+  return await readBoundedAsync(maxBytes, (scratch, length) => new Promise<number>((resolve, reject) => {
+    fs.read(fd, scratch, 0, length, null, (error, bytesRead) => error ? reject(error) : resolve(bytesRead));
+  }), { observeRegularFileSize: () => regularFileSizeAsync(fd) });
 }
 
 export function readBoundedSync(

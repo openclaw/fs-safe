@@ -15,14 +15,17 @@ async function fixture(content: string) {
   return filePath;
 }
 
+function mockSize(fd: number, size: number) {
+  const stat = Object.assign(Object.create(fsSync.fstatSync(fd)), { size });
+  vi.spyOn(fsSync, "fstatSync").mockReturnValue(stat);
+  vi.spyOn(fsSync, "fstat").mockImplementation(((_fd: number, callback: (error: null, stat: fsSync.Stats) => void) => callback(null, stat)) as typeof fsSync.fstat);
+}
+
 describe("bounded read allocation", () => {
   it.each(["handle", "descriptor", "sync"] as const)("does not allocate a huge size hint before reaching EOF (%s)", async (reader) => {
     const filePath = await fixture("");
-    const handle = await fs.open(filePath, "r");
-    const stat = fsSync.fstatSync(handle.fd);
-    const hintedStat = Object.assign(Object.create(stat), { size: Number.MAX_SAFE_INTEGER });
-    vi.spyOn(fsSync, "fstatSync").mockReturnValue(hintedStat);
-    vi.spyOn(fsSync, "fstat").mockImplementation((_fd, callback) => callback(null, hintedStat));
+    await using handle = await fs.open(filePath, "r");
+    mockSize(handle.fd, Number.MAX_SAFE_INTEGER);
     const allocate = Buffer.allocUnsafe;
     let largestAllocation = 0;
     vi.spyOn(Buffer, "allocUnsafe").mockImplementation((size) => {
@@ -31,15 +34,11 @@ describe("bounded read allocation", () => {
       if (size > 16 * 1024 * 1024 + 1) throw new RangeError("oversized speculative allocation");
       return allocate(size);
     });
-    try {
-      const result = reader === "handle" ? await readFileHandleBounded(handle, Infinity)
-        : reader === "descriptor" ? await readFileDescriptorBounded(handle.fd, Infinity)
-          : readFileDescriptorBoundedSync(handle.fd, Infinity);
-      expect(result.length).toBe(0);
-      expect(largestAllocation).toBeLessThanOrEqual(16 * 1024 * 1024 + 1);
-    } finally {
-      await handle.close();
-    }
+    const result = reader === "handle" ? await readFileHandleBounded(handle, Infinity)
+      : reader === "descriptor" ? await readFileDescriptorBounded(handle.fd, Infinity)
+        : readFileDescriptorBoundedSync(handle.fd, Infinity);
+    expect(result.length).toBe(0);
+    expect(largestAllocation).toBeLessThanOrEqual(16 * 1024 * 1024 + 1);
   });
 
   it.each([0, 4, 128 * 1024, 1024 * 1024, 2 * 1024 * 1024, 16 * 1024 * 1024])("reads a %s-byte regular file synchronously without a second read or a copy", async (size) => {
@@ -61,10 +60,10 @@ describe("bounded read allocation", () => {
     const filePath = await fixture("abcd");
     const fd = fsSync.openSync(filePath, "r");
     const originalRead = fsSync.readSync;
-    vi.spyOn(fsSync, "readSync").mockImplementationOnce((descriptor, buffer, offset, _length, position) => {
+    vi.spyOn(fsSync, "readSync").mockImplementationOnce(((descriptor, buffer, offset, _length, position) => {
       if (grow) fsSync.appendFileSync(filePath, "efgh");
       return originalRead(descriptor, buffer, offset, 1, position);
-    });
+    }) as typeof fsSync.readSync);
     try {
       if (grow) {
         expect(() => readFileDescriptorBoundedSync(fd, 4)).toThrow(expect.objectContaining({ code: "too-large" }));
@@ -93,36 +92,25 @@ describe("bounded read allocation", () => {
 
   it.each(["handle", "sync"] as const)("does not treat later short reads as EOF for zero-size virtual files (%s)", async (reader) => {
     const filePath = await fixture("abcdef");
-    const handle = await fs.open(filePath, "r");
-    const stat = fsSync.fstatSync(handle.fd);
-    const hintedStat = Object.assign(Object.create(stat), { size: 0 });
-    vi.spyOn(fsSync, "fstatSync").mockReturnValue(hintedStat);
-    vi.spyOn(fsSync, "fstat").mockImplementation((_fd, callback) => callback(null, hintedStat));
+    await using handle = await fs.open(filePath, "r");
+    mockSize(handle.fd, 0);
     const read = handle.read.bind(handle);
     const readSync = fsSync.readSync;
-    vi.spyOn(handle, "read").mockImplementation((buffer, offset, length, position) =>
-      read(buffer, offset, Math.min(length, 1), position));
-    vi.spyOn(fsSync, "readSync").mockImplementation((fd, buffer, offset, length, position) =>
-      readSync(fd, buffer, offset, Math.min(length, 1), position));
-    try {
-      const result = reader === "handle" ? await readFileHandleBounded(handle, Infinity)
-        : readFileDescriptorBoundedSync(handle.fd, Infinity);
-      expect(result.toString()).toBe("abcdef");
-    } finally {
-      await handle.close();
-    }
+    vi.spyOn(handle, "read").mockImplementation(((buffer, offset, length, position) =>
+      read(buffer, offset, Math.min(length!, 1), position)) as typeof handle.read);
+    vi.spyOn(fsSync, "readSync").mockImplementation(((fd, buffer, offset, length, position) =>
+      readSync(fd, buffer, offset, Math.min(length, 1), position)) as typeof fsSync.readSync);
+    const result = reader === "handle" ? await readFileHandleBounded(handle, Infinity)
+      : readFileDescriptorBoundedSync(handle.fd, Infinity);
+    expect(result.toString()).toBe("abcdef");
   });
 
   it.each(["handle", "sync"] as const)("reads beyond the initial allocation and enforces an exact large cap (%s)", async (reader) => {
     const content = "y".repeat(32 * 1024 * 1024);
     const filePath = await fixture(content);
-    const handle = await fs.open(filePath, "r");
-    try {
-      const result = reader === "handle" ? await readFileHandleBounded(handle, content.length)
-        : readFileDescriptorBoundedSync(handle.fd, content.length);
-      expect(result.toString()).toBe(content);
-    } finally {
-      await handle.close();
-    }
+    await using handle = await fs.open(filePath, "r");
+    const result = reader === "handle" ? await readFileHandleBounded(handle, content.length)
+      : readFileDescriptorBoundedSync(handle.fd, content.length);
+    expect(result.toString()).toBe(content);
   });
 });
