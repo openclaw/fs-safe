@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
@@ -8,11 +9,27 @@ import { NATIVE_NOREPLACE_UNSUPPORTED } from "../src/native-noreplace.js";
 import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
-const { tempRoot } = useRealTempDirs();
+const temporary = useRealTempDirs();
+const linux = ["linux", "android"].includes(process.platform);
+const supportedParent = linux ? [os.tmpdir(), "/dev/shm"].find(candidate => {
+  try {
+    fs.accessSync(candidate, fs.constants.W_OK | fs.constants.X_OK);
+    return [0xef53n, 0x58465342n, 0x9123683en, 0x01021994n].includes(fs.statfsSync(candidate, { bigint: true }).type);
+  } catch { return false; }
+}) : os.tmpdir();
+if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && linux && !supportedParent) {
+  throw new Error("directory ACL proof requires a writable ext, XFS, Btrfs, or tmpfs fixture");
+}
+async function tempRoot(prefix: string): Promise<string> {
+  if (!supportedParent) return temporary.tempRoot(prefix);
+  const directory = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(supportedParent, prefix)));
+  temporary.tempDirs.push(directory);
+  return directory;
+}
 const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
 const nativeAvailable = getFsSafeNativeConfig().mode === "require" || typeof getNativeBinding()?.copyDirectoryAccess === "function";
-const supported = (["linux", "android"].includes(process.platform) ||
-  (process.platform === "darwin" && process.geteuid?.() === 0)) && nativeAvailable;
+const supported = (linux || (process.platform === "darwin" && process.geteuid?.() === 0)) &&
+  supportedParent !== undefined && nativeAvailable;
 afterEach(() => { __resetFsSafeNativeConfigForTest(); __resetNativeLoaderForTest(); });
 
 function access(pathname: string) {
