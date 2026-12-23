@@ -2,22 +2,16 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import {
+  observeSyncOpen,
+  useWorkspaceFixture, workspaceCreators, projectSafeIdentity,
+} from "./helpers/temp-workspace.js";
 import { realpathSync } from "../src/realpath.js";
 import * as cleanup from "../src/temp-cleanup.js";
-import { observeSyncOpen, useWorkspaceFixture, workspaceCreators } from "./helpers/temp-workspace.js";
 
 const { tempRoot } = useWorkspaceFixture();
 const supportsNumericIdentityReplay =
   process.platform === "linux" || process.platform === "darwin";
-type SafeIdentity = Readonly<{ dev: number; ino: number }>;
-
-function projectSafeIdentity(
-  stat: { dev: number | bigint; ino: number | bigint },
-  identity: SafeIdentity,
-): void {
-  stat.dev = typeof stat.dev === "bigint" ? BigInt(identity.dev) : identity.dev;
-  stat.ino = typeof stat.ino === "bigint" ? BigInt(identity.ino) : identity.ino;
-}
 
 for (const variant of ["async", "sync"] as const) {
   describe(`${variant} temp workspace admission observations`, () => {
@@ -51,7 +45,7 @@ for (const variant of ["async", "sync"] as const) {
         const identity = { dev: 101, ino: 201 + missing };
         const lstat = fsSync.lstatSync.bind(fsSync);
         const observation = vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
+          const stat = lstat(name, options)!;
           if (name === admittedBase) {
             projectSafeIdentity(stat, identity);
             if (options?.bigint === true) exactAncestorObservations += 1;
@@ -88,7 +82,7 @@ for (const variant of ["async", "sync"] as const) {
         });
         const lstat = fsSync.lstatSync.bind(fsSync);
         vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
+          const stat = lstat(name, options)!;
           if (name === admittedRoot) {
             projectSafeIdentity(stat, identity);
             if (options?.bigint === true) exact += 1;
@@ -137,7 +131,7 @@ for (const variant of ["async", "sync"] as const) {
       let numeric = 0;
       const lstat = fsSync.lstatSync.bind(fsSync);
       const observation = vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-        const stat = lstat(name, options);
+        const stat = lstat(name, options)!;
         if (name === admittedAncestor && options?.bigint === true && typeof stat.dev === "bigint") {
           exact += 1;
           stat.dev = unsafe;
@@ -169,7 +163,7 @@ for (const variant of ["async", "sync"] as const) {
         });
         const lstat = fsSync.lstatSync.bind(fsSync);
         vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
+          const stat = lstat(name, options)!;
           if (name !== admittedRoot) return stat;
           if (options?.bigint === true && typeof stat.dev === "bigint") {
             exact += 1;
@@ -258,7 +252,7 @@ for (const variant of ["async", "sync"] as const) {
         }
         const lstat = fsSync.lstatSync.bind(fsSync);
         vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
+          const stat = lstat(name, options)!;
           if (modeChangeSettled && name === rootDir) {
             rootObservationsAfterMode += 1;
             if (rootObservationsAfterMode === 1) events.push("ancestry");
@@ -338,7 +332,7 @@ for (const variant of ["async", "sync"] as const) {
         }
         const lstat = fsSync.lstatSync.bind(fsSync);
         vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
+          const stat = lstat(name, options)!;
           if (modeChangeSettled && name === grandparent && !finalAncestryObserved) {
             finalAncestryObserved = true;
             if (change === "child-replacement") {
@@ -401,7 +395,7 @@ for (const variant of ["async", "sync"] as const) {
         });
         const lstat = fsSync.lstatSync.bind(fsSync);
         vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
+          const stat = lstat(name, options)!;
           if (name === grandparent && childFd !== undefined) finalAncestryStarted = true;
           return stat;
         });

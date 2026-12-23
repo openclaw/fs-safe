@@ -9,17 +9,14 @@ import * as cleanup from "../src/temp-cleanup.js";
 import * as descriptors from "../src/temp-workspace-descriptor.js";
 import { admitTempWorkspaceRootSync } from "../src/temp-workspace-admission.js";
 import { TempWorkspaceCleanupCapability } from "../src/temp-workspace-owner.js";
-import { useWorkspaceFixture, observeSyncOpen } from "./helpers/temp-workspace.js";
+import { useWorkspaceFixture, observeSyncOpen, workspaceCreators } from "./helpers/temp-workspace.js";
 import { mockCleanupBinding } from "./helpers/cleanup-binding.js";
 
 const { tempRoot } = useWorkspaceFixture();
 
 for (const variant of ["async", "sync"] as const) {
   describe(`${variant} temp workspace precreation boundary`, () => {
-    async function create(rootDir: string) {
-      const options = { rootDir, prefix: "workspace-" };
-      return variant === "async" ? await tempWorkspace(options) : tempWorkspaceSync(options);
-    }
+    const { create } = workspaceCreators(variant);
 
     it.each([
       { rootState: "alias", closeFails: true }, { rootState: "missing", closeFails: true },

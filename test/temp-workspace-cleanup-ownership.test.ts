@@ -2,35 +2,23 @@ import fsSync, { type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useCleanupFixture, bundledCleanupBinding } from "./helpers/temp-workspace.js";
 import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { configureFsSafeNative } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
 
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch {
-  // Native CI builds the binding; ordinary JavaScript lanes skip this suite.
-}
+const native = bundledCleanupBinding();
 const nativeCleanup = native && typeof native.removeOwnedTree === "function" &&
   typeof native.removeOwnedTreeSync === "function";
-const { tempRoot } = useRealTempDirs();
+const { tempRoot } = useCleanupFixture();
 
-afterEach(() => {
-  __setFsSafeTestHooksForTest();
-  vi.restoreAllMocks();
-  __cleanupRegisteredTempPathsForTest();
-  __resetNativeLoaderForTest();
-  __resetFsSafeNativeConfigForTest();
-});
+afterEach(() => __setFsSafeTestHooksForTest());
 
 type Replacement = "directory" | "file" | "symlink";
 
@@ -67,13 +55,13 @@ function assertReplacementPreserved(
 }
 
 describe.runIf(nativeCleanup).each(["async", "sync"] as const)("%s temp workspace owned-tree cleanup", (variant) => {
-  let renameNoReplace: NativeBinding["renameNoReplace"];
+  let renameNoReplace: NonNullable<NativeBinding["renameNoReplace"]>;
   let removeOwnedTree: NonNullable<NativeBinding["removeOwnedTree"]>;
   let removeOwnedTreeSync: NonNullable<NativeBinding["removeOwnedTreeSync"]>;
 
   beforeEach(() => {
     configureFsSafeNative({ mode: "require" });
-    renameNoReplace = native!.renameNoReplace.bind(native);
+    renameNoReplace = native!.renameNoReplace!.bind(native);
     removeOwnedTree = native!.removeOwnedTree!.bind(native);
     removeOwnedTreeSync = native!.removeOwnedTreeSync!.bind(native);
     __setNativeLoaderForTest(() => ({
@@ -126,66 +114,55 @@ describe.runIf(nativeCleanup).each(["async", "sync"] as const)("%s temp workspac
     },
   );
 
-  it("preserves a nonempty quarantine replacement installed at native removal", async () => {
-    __resetNativeLoaderForTest();
-    const { workspace } = await setup();
-    let quarantine = "";
-    const swap = vi.fn((quarantinePath: string) => {
-      quarantine = quarantinePath;
-      fsSync.renameSync(quarantine, `${quarantine}.owned`);
-      fsSync.mkdirSync(quarantine);
-      fsSync.mkdirSync(path.join(quarantine, "nested"));
-      fsSync.writeFileSync(path.join(quarantine, "nested", "keep.txt"), "replacement");
+  for (const [name, reparse] of [
+    ["preserves a nonempty quarantine replacement installed at native removal", false],
+    ["preserves a quarantine reparse replacement installed at native removal", true],
+  ] as const) {
+    it(name, async () => {
+      __resetNativeLoaderForTest();
+      const { workspace, outside } = await setup();
+      const keep = Buffer.from([0x00, 0xff, 0x6b, 0x65, 0x65, 0x70, 0x0a]);
+      if (reparse) await fs.writeFile(path.join(outside, "keep.txt"), keep);
+      let quarantine = "";
+      let replacement: BigIntStats | undefined;
+      const swap = vi.fn((quarantinePath: string) => {
+        quarantine = quarantinePath;
+        fsSync.renameSync(quarantine, `${quarantine}.owned`);
+        if (reparse) {
+          fsSync.symlinkSync(outside, quarantine, process.platform === "win32" ? "junction" : "dir");
+          replacement = fsSync.lstatSync(quarantine, { bigint: true });
+        } else {
+          fsSync.mkdirSync(quarantine);
+          fsSync.mkdirSync(path.join(quarantine, "nested"));
+          fsSync.writeFileSync(path.join(quarantine, "nested", "keep.txt"), "replacement");
+        }
+      });
+      __setFsSafeTestHooksForTest(variant === "async"
+        ? { beforeTempWorkspaceNativeRemoval: swap }
+        : { beforeTempWorkspaceNativeRemovalSync: swap });
+
+      expect(await workspace.cleanup()).toBe("indeterminate");
+      expect(await workspace.cleanup()).toBe("indeterminate");
+      expect(swap).toHaveBeenCalledTimes(1);
+      await expect(fs.lstat(workspace.dir)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await fs.readFile(path.join(`${quarantine}.owned`, "nested", "owned.txt"))).toEqual(Buffer.from("owned"));
+      if (reparse) {
+        const current = await fs.lstat(quarantine, { bigint: true });
+        expect(current.isSymbolicLink()).toBe(true);
+        expect({ dev: current.dev, ino: current.ino }).toEqual({ dev: replacement!.dev, ino: replacement!.ino });
+        expect(await fs.readFile(path.join(outside, "keep.txt"))).toEqual(keep);
+      } else {
+        expect(await fs.readFile(path.join(quarantine, "nested", "keep.txt"), "utf8")).toBe("replacement");
+      }
     });
-    __setFsSafeTestHooksForTest(variant === "async"
-      ? { beforeTempWorkspaceNativeRemoval: swap }
-      : { beforeTempWorkspaceNativeRemovalSync: swap });
-
-    expect(await workspace.cleanup()).toBe("indeterminate");
-    expect(await workspace.cleanup()).toBe("indeterminate");
-    expect(swap).toHaveBeenCalledTimes(1);
-    expect(await fs.readFile(path.join(quarantine, "nested", "keep.txt"), "utf8")).toBe("replacement");
-    expect(await fs.readFile(path.join(`${quarantine}.owned`, "nested", "owned.txt"), "utf8"))
-      .toBe("owned");
-    await expect(fs.lstat(workspace.dir)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
-  it("preserves a quarantine reparse replacement installed at native removal", async () => {
-    __resetNativeLoaderForTest();
-    const { workspace, outside } = await setup();
-    const keep = Buffer.from([0x00, 0xff, 0x6b, 0x65, 0x65, 0x70, 0x0a]);
-    await fs.writeFile(path.join(outside, "keep.txt"), keep);
-    let quarantine = "";
-    let replacement: BigIntStats | undefined;
-    const swap = vi.fn((quarantinePath: string) => {
-      quarantine = quarantinePath;
-      fsSync.renameSync(quarantine, `${quarantine}.owned`);
-      fsSync.symlinkSync(outside, quarantine, process.platform === "win32" ? "junction" : "dir");
-      replacement = fsSync.lstatSync(quarantine, { bigint: true });
-    });
-    __setFsSafeTestHooksForTest(variant === "async"
-      ? { beforeTempWorkspaceNativeRemoval: swap }
-      : { beforeTempWorkspaceNativeRemovalSync: swap });
-
-    expect(await workspace.cleanup()).toBe("indeterminate");
-    expect(await workspace.cleanup()).toBe("indeterminate");
-    expect(swap).toHaveBeenCalledTimes(1);
-    await expect(fs.lstat(workspace.dir)).rejects.toMatchObject({ code: "ENOENT" });
-    const current = await fs.lstat(quarantine, { bigint: true });
-    expect(current.isSymbolicLink()).toBe(true);
-    expect({ dev: current.dev, ino: current.ino })
-      .toEqual({ dev: replacement!.dev, ino: replacement!.ino });
-    expect(await fs.readFile(path.join(outside, "keep.txt"))).toEqual(keep);
-    expect(await fs.readFile(path.join(`${quarantine}.owned`, "nested", "owned.txt")))
-      .toEqual(Buffer.from("owned"));
-  });
+  }
 
   it("removes the owned quarantine while preserving a newer public workspace", async () => {
     const { workspace, rootDir } = await setup();
     let publicIdentity: BigIntStats | undefined;
     let quarantineName = "";
     renameNoReplace = (...args) => {
-      native!.renameNoReplace(...args);
+      native!.renameNoReplace!(...args);
       quarantineName = args[3];
       fsSync.mkdirSync(workspace.dir);
       fsSync.writeFileSync(path.join(workspace.dir, "keep.txt"), "replacement");
@@ -212,7 +189,7 @@ describe.runIf(nativeCleanup).each(["async", "sync"] as const)("%s temp workspac
           fsSync.mkdirSync(quarantine);
           if (kind === "nonempty-directory") fsSync.writeFileSync(path.join(quarantine, "keep.txt"), "collision");
         }
-        native!.renameNoReplace(...args);
+        native!.renameNoReplace!(...args);
       };
       expect(await workspace.cleanup()).toBe("indeterminate");
       expect(await fs.readFile(path.join(workspace.dir, "nested", "owned.txt"), "utf8")).toBe("owned");
@@ -277,7 +254,7 @@ describe.runIf(nativeCleanup).each(["async", "sync"] as const)("%s temp workspac
           linkTarget = fsSync.readlinkSync(quarantine);
         }
         // Rust owns the exact final-root gap; this boundary owns result mapping and lifetime.
-        return { outcome: "preserved" };
+        return { outcome: "preserved" as const };
       };
       const remove = vi.fn<NonNullable<NativeBinding["removeOwnedTree"]>>(
         async (_parentFd, name) => replaceRoot(name),

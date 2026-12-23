@@ -1,19 +1,19 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { describe, expect, it, vi } from "vitest";
 import { realpathSync } from "../src/realpath.js";
 import { admitTempWorkspaceRoot, admitTempWorkspaceRootSync } from "../src/temp-workspace-admission.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { useWorkspaceFixture } from "./helpers/temp-workspace.js";
 
-const { tempRoot } = useRealTempDirs();
+const { tempRoot } = useWorkspaceFixture();
 const directoryLink = process.platform === "win32" ? "junction" : "dir";
-beforeEach(() => configureFsSafeNative({ mode: "off" }));
-afterEach(() => {
-  vi.restoreAllMocks();
-  __resetFsSafeNativeConfigForTest();
-});
+
+async function missingRoot() {
+  const base = await tempRoot("fs-safe-root-discovery-");
+  const parent = path.join(base, "parent");
+  return { base, parent, rootDir: path.join(parent, "root") };
+}
 
 function nodeError(code: string): NodeJS.ErrnoException {
   return Object.assign(new Error(`discovery ${code}`), { code });
@@ -25,6 +25,11 @@ function observeMutationAndCanonicalization() {
     mkdir: vi.spyOn(fs, "mkdir").mockRejectedValue(mutationFailure),
     mkdirSync: vi.spyOn(fsSync, "mkdirSync").mockImplementation(() => { throw mutationFailure; }),
     canonicalize: vi.spyOn(realpathSync, "native"),
+    expectNoCreationOrLookup() {
+      expect(this.canonicalize).not.toHaveBeenCalled();
+      expect(this.mkdir).not.toHaveBeenCalled();
+      expect(this.mkdirSync).not.toHaveBeenCalled();
+    },
   };
 }
 
@@ -92,9 +97,7 @@ for (const variant of ["async", "sync"] as const) {
 
     it.each(["ENOTDIR", "EACCES", "EIO"] as const)(
       "preserves %s at both strict and quiet discovery boundaries", async (code) => {
-        const base = await tempRoot("fs-safe-root-discovery-error-");
-        const parent = path.join(base, "parent");
-        const rootDir = path.join(parent, "root");
+        const { parent, rootDir } = await missingRoot();
         const failure = nodeError(code);
         const observations = observeMutationAndCanonicalization();
         const lstat = vi.spyOn(fsSync, "lstatSync");
@@ -109,16 +112,13 @@ for (const variant of ["async", "sync"] as const) {
             ...(later ? [[parent, { bigint: true, throwIfNoEntry: false }]] : []),
           ]);
         }
-        expect(observations.canonicalize).not.toHaveBeenCalled();
-        expect(observations.mkdir).not.toHaveBeenCalled();
-        expect(observations.mkdirSync).not.toHaveBeenCalled();
+        observations.expectNoCreationOrLookup();
       },
     );
 
     it.each([["initial", undefined], ["initial", null], ["later", null]] as const)(
       "does not treat a malformed %s observation (%s) as missing", async (phase, value) => {
-        const base = await tempRoot("fs-safe-root-discovery-malformed-");
-        const rootDir = path.join(base, "parent", "root");
+        const { rootDir } = await missingRoot();
         const observations = observeMutationAndCanonicalization();
         const lstat = vi.spyOn(fsSync, "lstatSync").mockImplementation((name) => {
           if (phase === "later" && name === rootDir) throw nodeError("ENOENT");
@@ -126,17 +126,13 @@ for (const variant of ["async", "sync"] as const) {
         });
         await expect(admit(rootDir)).rejects.toBeInstanceOf(TypeError);
         expect(lstat).toHaveBeenCalledTimes(phase === "initial" ? 1 : 2);
-        expect(observations.canonicalize).not.toHaveBeenCalled();
-        expect(observations.mkdir).not.toHaveBeenCalled();
-        expect(observations.mkdirSync).not.toHaveBeenCalled();
+        observations.expectNoCreationOrLookup();
       },
     );
 
     it.each(["probe", "observation-copy"] as const)(
       "classifies each %s failure once across the cold discovery handoff", async (origin) => {
-        const base = await tempRoot("fs-safe-root-discovery-classification-");
-        const parent = path.join(base, "parent");
-        const rootDir = path.join(parent, "root");
+        const { base, parent, rootDir } = await missingRoot();
         const failures = ["ENOENT", "ENOENT", "EIO"].map((code) => {
           const readCode = vi.fn(() => code);
           const error = Object.defineProperty(new Error(`discovery ${code}`), "code", { get: readCode });
@@ -156,9 +152,7 @@ for (const variant of ["async", "sync"] as const) {
           [base, { bigint: true, throwIfNoEntry: false }],
         ]);
         for (const { readCode } of failures) expect(readCode).toHaveBeenCalledTimes(1);
-        expect(observations.canonicalize).not.toHaveBeenCalled();
-        expect(observations.mkdir).not.toHaveBeenCalled();
-        expect(observations.mkdirSync).not.toHaveBeenCalled();
+        observations.expectNoCreationOrLookup();
       },
     );
 
@@ -181,9 +175,7 @@ for (const variant of ["async", "sync"] as const) {
         ]),
         [volumeRoot, { bigint: true }],
       ]);
-      expect(observations.canonicalize).not.toHaveBeenCalled();
-      expect(observations.mkdir).not.toHaveBeenCalled();
-      expect(observations.mkdirSync).not.toHaveBeenCalled();
+      observations.expectNoCreationOrLookup();
     });
   });
 
