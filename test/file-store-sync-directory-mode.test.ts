@@ -14,40 +14,53 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+async function nestedStore(mode: number) {
+  const root = await tempRoot("fs-safe-sync-store-mode-");
+  const nested = path.join(root, "nested");
+  await fs.mkdir(nested);
+  await Promise.all([fs.chmod(root, mode), fs.chmod(nested, mode)]);
+  return { root, nested };
+}
+
 function isDirectoryOpen(flags: string | number): boolean {
   return typeof flags === "number" && typeof fsSync.constants.O_DIRECTORY === "number" &&
     (flags & fsSync.constants.O_DIRECTORY) !== 0;
+}
+
+function observeDirectoryOpens() {
+  const open = fsSync.openSync.bind(fsSync);
+  const directoryFlags: number[] = [];
+  vi.spyOn(fsSync, "openSync").mockImplementation((...args) => {
+    if (isDirectoryOpen(args[1])) directoryFlags.push(args[1] as number);
+    return open(...args);
+  });
+  return directoryFlags;
+}
+
+function countDirectoryChmods() {
+  const fchmod = fsSync.fchmodSync.bind(fsSync);
+  let count = 0;
+  vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
+    if (fsSync.fstatSync(fd).isDirectory()) count++;
+    fchmod(fd, mode);
+  });
+  return () => count;
 }
 
 describe("sync file-store directory mode authority", () => {
   itPosix.each([false, true])(
     "does not open or chmod directories whose full mode already matches (private=%s)",
     async (privateMode) => {
-      const root = await tempRoot("fs-safe-sync-store-mode-match-");
-      const nested = path.join(root, "nested");
-      await fs.mkdir(nested);
-      await Promise.all([fs.chmod(root, 0o700), fs.chmod(nested, 0o700)]);
-      const realOpenSync = fsSync.openSync.bind(fsSync);
-      const realFchmodSync = fsSync.fchmodSync.bind(fsSync);
+      const { root } = await nestedStore(0o700);
       const pathnameChmod = vi.spyOn(fsSync, "chmodSync");
-      let directoryOpens = 0;
-      let directoryChmods = 0;
-      vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
-        if (isDirectoryOpen(args[1])) directoryOpens += 1;
-        return realOpenSync(...args);
-      }) as typeof fsSync.openSync);
-      vi.spyOn(fsSync, "fchmodSync").mockImplementation((descriptor, mode) => {
-        if (fsSync.fstatSync(descriptor).isDirectory()) directoryChmods += 1;
-        realFchmodSync(descriptor, mode);
-      });
+      const directoryFlags = observeDirectoryOpens();
+      const directoryChmods = countDirectoryChmods();
 
       fileStoreSync({ rootDir: root, private: privateMode, durable: false, dirMode: 0o700 })
         .write("nested/value", "value");
 
-      expect({ directoryOpens, directoryChmods }).toEqual({
-        directoryOpens: 0,
-        directoryChmods: 0,
-      });
+      expect(directoryFlags).toHaveLength(0);
+      expect(directoryChmods()).toBe(0);
       expect(pathnameChmod).not.toHaveBeenCalled();
     },
   );
@@ -55,16 +68,8 @@ describe("sync file-store directory mode authority", () => {
   itPosix.each([false, true])(
     "repairs mismatched root and component modes through no-follow descriptors (private=%s)",
     async (privateMode) => {
-      const root = await tempRoot("fs-safe-sync-store-mode-repair-");
-      const nested = path.join(root, "nested");
-      await fs.mkdir(nested);
-      await Promise.all([fs.chmod(root, 0o755), fs.chmod(nested, 0o755)]);
-      const realOpenSync = fsSync.openSync.bind(fsSync);
-      const directoryFlags: number[] = [];
-      vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
-        if (isDirectoryOpen(args[1])) directoryFlags.push(args[1] as number);
-        return realOpenSync(...args);
-      }) as typeof fsSync.openSync);
+      const { root, nested } = await nestedStore(0o755);
+      const directoryFlags = observeDirectoryOpens();
 
       fileStoreSync({ rootDir: root, private: privateMode, durable: false, dirMode: 0o710 })
         .write("nested/value", "value");
@@ -124,87 +129,80 @@ describe("sync file-store directory mode authority", () => {
     },
   );
 
-  itPosix.each([false, true])(
-    "revalidates a directory pathname after opening and before fchmod (private=%s)",
-    async (privateMode) => {
-      const container = await tempRoot("fs-safe-sync-store-mode-open-swap-");
-      const root = path.join(container, "store");
-      const displaced = path.join(container, "store-displaced");
-      const outside = path.join(container, "outside");
-      await Promise.all([fs.mkdir(root), fs.mkdir(outside)]);
-      await Promise.all([fs.chmod(root, 0o755), fs.chmod(outside, 0o755)]);
-      const realOpenSync = fsSync.openSync.bind(fsSync);
-      const realFchmodSync = fsSync.fchmodSync.bind(fsSync);
-      let swapped = false;
-      let directoryChmods = 0;
-      vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
-        const descriptor = realOpenSync(...args);
-        if (!swapped && path.resolve(String(args[0])) === root && isDirectoryOpen(args[1])) {
-          fsSync.renameSync(root, displaced);
-          fsSync.symlinkSync(outside, root, "dir");
-          swapped = true;
-        }
-        return descriptor;
-      }) as typeof fsSync.openSync);
-      vi.spyOn(fsSync, "fchmodSync").mockImplementation((descriptor, mode) => {
-        if (fsSync.fstatSync(descriptor).isDirectory()) directoryChmods += 1;
-        realFchmodSync(descriptor, mode);
-      });
-
-      expect(() => fileStoreSync({
-        rootDir: root,
-        private: privateMode,
-        durable: false,
-        dirMode: 0o700,
-      }).write("value", "value")).toThrow(expect.objectContaining({ code: "outside-workspace" }));
-
-      expect(directoryChmods).toBe(0);
+  async function swapFixture(privateMode: boolean) {
+    const container = await tempRoot("fs-safe-sync-store-mode-swap-");
+    const root = path.join(container, "store");
+    const displaced = path.join(container, "store-displaced");
+    const outside = path.join(container, "outside");
+    await Promise.all([fs.mkdir(root), fs.mkdir(outside)]);
+    await Promise.all([fs.chmod(root, 0o755), fs.chmod(outside, 0o755)]);
+    let swapped = false;
+    function swap() {
+      fsSync.renameSync(root, displaced);
+      fsSync.symlinkSync(outside, root, "dir");
+      swapped = true;
+    }
+    function write() {
+      fileStoreSync({ rootDir: root, private: privateMode, durable: false, dirMode: 0o700 })
+        .write("value", "value");
+    }
+    async function expectOutsideUntouched() {
+      expect(swapped).toBe(true);
       expect((await fs.stat(outside)).mode & 0o7777).toBe(0o755);
       await expect(fs.access(path.join(outside, "value"))).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
+    }
+    return { root, displaced, swap, write, expectOutsideUntouched, get swapped() { return swapped; } };
+  }
 
   itPosix.each([false, true])(
     "maps a root replacement during descriptor acquisition to the boundary (private=%s)",
-    async (privateMode) => {
-      const container = await tempRoot("fs-safe-sync-store-mode-acquire-swap-");
-      const root = path.join(container, "store");
-      const displaced = path.join(container, "store-displaced");
-      const outside = path.join(container, "outside");
-      await Promise.all([fs.mkdir(root), fs.mkdir(outside)]);
-      await Promise.all([fs.chmod(root, 0o755), fs.chmod(outside, 0o755)]);
-      const realOpenSync = fsSync.openSync.bind(fsSync);
-      let swapped = false;
-      vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
-        if (!swapped && path.resolve(String(args[0])) === root && isDirectoryOpen(args[1])) {
-          fsSync.renameSync(root, displaced);
-          fsSync.symlinkSync(outside, root, "dir");
-          swapped = true;
-        }
-        return realOpenSync(...args);
-      }) as typeof fsSync.openSync);
-
-      let failure: unknown;
-      try {
-        fileStoreSync({
-          rootDir: root,
-          private: privateMode,
-          durable: false,
-          dirMode: 0o700,
-        }).write("value", "value");
-      } catch (error) {
-        failure = error;
-      }
-
-      expect(failure).toEqual(expect.objectContaining({
+    async privateMode => {
+      const job = await swapFixture(privateMode);
+      const open = fsSync.openSync.bind(fsSync);
+      vi.spyOn(fsSync, "openSync").mockImplementation((...args) => {
+        if (!job.swapped && path.resolve(String(args[0])) === job.root && isDirectoryOpen(args[1])) job.swap();
+        return open(...args);
+      });
+      expect(job.write).toThrow(expect.objectContaining({
         code: "outside-workspace",
         cause: expect.objectContaining({
           name: "SuppressedError",
           suppressed: expect.objectContaining({ code: expect.any(String) }),
         }),
       }));
-      expect((await fs.stat(outside)).mode & 0o7777).toBe(0o755);
-      await expect(fs.access(path.join(outside, "value"))).rejects.toMatchObject({ code: "ENOENT" });
+      await job.expectOutsideUntouched();
+    },
+  );
+
+  itPosix.each([false, true])(
+    "revalidates a directory pathname after opening and before fchmod (private=%s)",
+    async privateMode => {
+      const job = await swapFixture(privateMode);
+      const open = fsSync.openSync.bind(fsSync);
+      vi.spyOn(fsSync, "openSync").mockImplementation((...args) => {
+        const fd = open(...args);
+        if (!job.swapped && path.resolve(String(args[0])) === job.root && isDirectoryOpen(args[1])) job.swap();
+        return fd;
+      });
+      const directoryChmods = countDirectoryChmods();
+      expect(job.write).toThrow(expect.objectContaining({ code: "outside-workspace" }));
+      expect(directoryChmods()).toBe(0);
+      await job.expectOutsideUntouched();
+    },
+  );
+
+  itPosix.each([false, true])(
+    "rejects a post-fchmod root replacement without changing the replacement (private=%s)",
+    async privateMode => {
+      const job = await swapFixture(privateMode);
+      const fchmod = fsSync.fchmodSync.bind(fsSync);
+      vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
+        fchmod(fd, mode);
+        if (!job.swapped && fsSync.fstatSync(fd).isDirectory()) job.swap();
+      });
+      expect(job.write).toThrow(expect.objectContaining({ code: "outside-workspace" }));
+      expect((await fs.stat(job.displaced)).mode & 0o7777).toBe(0o700);
+      await job.expectOutsideUntouched();
     },
   );
 
@@ -228,39 +226,6 @@ describe("sync file-store directory mode authority", () => {
     expect(failure).toBe(openFailure);
   });
 
-  itPosix.each([false, true])(
-    "rejects a post-fchmod root replacement without changing the replacement (private=%s)",
-    async (privateMode) => {
-      const container = await tempRoot("fs-safe-sync-store-mode-post-chmod-swap-");
-      const root = path.join(container, "store");
-      const displaced = path.join(container, "store-displaced");
-      const outside = path.join(container, "outside");
-      await Promise.all([fs.mkdir(root), fs.mkdir(outside)]);
-      await Promise.all([fs.chmod(root, 0o755), fs.chmod(outside, 0o755)]);
-      const realFchmodSync = fsSync.fchmodSync.bind(fsSync);
-      let swapped = false;
-      vi.spyOn(fsSync, "fchmodSync").mockImplementation((descriptor, mode) => {
-        realFchmodSync(descriptor, mode);
-        if (!swapped && fsSync.fstatSync(descriptor).isDirectory()) {
-          fsSync.renameSync(root, displaced);
-          fsSync.symlinkSync(outside, root, "dir");
-          swapped = true;
-        }
-      });
-
-      expect(() => fileStoreSync({
-        rootDir: root,
-        private: privateMode,
-        durable: false,
-        dirMode: 0o700,
-      }).write("value", "value")).toThrow(expect.objectContaining({ code: "outside-workspace" }));
-
-      expect((await fs.stat(displaced)).mode & 0o7777).toBe(0o700);
-      expect((await fs.stat(outside)).mode & 0o7777).toBe(0o755);
-      await expect(fs.access(path.join(outside, "value"))).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
-
   itPosix("rejects a successful but ineffective directory fchmod", async () => {
     const root = await tempRoot("fs-safe-sync-store-mode-ineffective-");
     await fs.chmod(root, 0o755);
@@ -278,10 +243,7 @@ describe("sync file-store directory mode authority", () => {
   itPosix.each([false, true])(
     "retains requested directory special bits (private=%s)",
     async (privateMode) => {
-      const root = await tempRoot("fs-safe-sync-store-mode-special-");
-      const nested = path.join(root, "nested");
-      await fs.mkdir(nested);
-      await Promise.all([fs.chmod(root, 0o700), fs.chmod(nested, 0o700)]);
+      const { root, nested } = await nestedStore(0o700);
 
       fileStoreSync({ rootDir: root, private: privateMode, durable: false, dirMode: 0o1700 })
         .write("nested/value", "value");
@@ -292,10 +254,7 @@ describe("sync file-store directory mode authority", () => {
   );
 
   itPosix("retains exact bigint directory guards across colliding numeric projections", async () => {
-    const root = await tempRoot("fs-safe-sync-store-mode-wide-");
-    const nested = path.join(root, "nested");
-    await fs.mkdir(nested);
-    await Promise.all([fs.chmod(root, 0o700), fs.chmod(nested, 0o700)]);
+    const { root, nested } = await nestedStore(0o700);
     const projected = new Map([[nested, (1n << 56n) + 1n]]);
     const realLstatSync = fsSync.lstatSync.bind(fsSync);
     const project = <T extends Stats | BigIntStats>(stat: T, pathname: string): T => {
@@ -460,3 +419,29 @@ describe("sync file-store directory mode authority", () => {
     },
   );
 });
+
+itPosix.each([false, true].flatMap((privateMode) =>
+  ["root", "component"].map((subject) => ({ privateMode, subject }))))(
+  "repairs a matching $subject mode changed after its first receipt (private=$privateMode)",
+  async ({ privateMode, subject }) => {
+    const { root, nested } = await nestedStore(0o700);
+    const changedDirectory = subject === "root" ? root : nested;
+    const lstat = fsSync.lstatSync.bind(fsSync);
+    let changed = false;
+    vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
+      const stat = lstat(...args);
+      if (stat && !changed && String(args[0]) === changedDirectory && typeof stat.ino === "bigint") {
+        changed = true;
+        fsSync.chmodSync(changedDirectory, 0o777);
+      }
+      return stat;
+    }) as typeof fsSync.lstatSync);
+
+    fileStoreSync({ rootDir: root, private: privateMode, durable: false, dirMode: 0o700 })
+      .write("nested/value", "private value");
+
+    expect(changed).toBe(true);
+    expect((await fs.stat(changedDirectory)).mode & 0o7777).toBe(0o700);
+    await expect(fs.readFile(path.join(nested, "value"), "utf8")).resolves.toBe("private value");
+  },
+);
