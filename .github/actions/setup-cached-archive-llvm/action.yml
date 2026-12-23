@@ -1,0 +1,21 @@
+name: Set up archive LLVM with Rust build cache
+description: Restore the native and allocator test workspaces before LLVM exports temporary compiler paths
+inputs:
+  cache-platform:
+    description: OS or architecture-specific matrix label
+    required: true
+  save-if:
+    description: Whether this matrix entry should save the cache
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ inputs.cache-platform }}-${{ hashFiles('.github/actions/setup-archive-llvm/**', 'scripts/archive-wasm-build-tools.mjs', 'scripts/build-archive-wasm.mjs') }}
+        env-vars: CARGO CC AR CFLAGS CXX CMAKE RUST
+        workspaces: |
+          . -> target
+          . -> target/archive-wasm-allocator-tests
+        save-if: ${{ inputs.save-if }}
+    - uses: ./.github/actions/setup-archive-llvm
