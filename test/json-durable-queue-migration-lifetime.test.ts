@@ -5,16 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FsSafeError } from "../src/errors.js";
 import {
   ackJsonDurableQueueEntry,
-  ensureJsonDurableQueueDirs,
   moveJsonDurableQueueEntryToFailed,
   loadJsonDurableQueueEntry,
   loadPendingJsonDurableQueueEntries,
   resolveJsonDurableQueueEntryPaths,
-  writeJsonDurableQueueEntry,
   type JsonDurableQueueReadResult,
 } from "../src/json-durable-queue.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import { createQueue, writeGeneration } from "./helpers/durable-queue.js";
 import { skipDeviceFlushes } from "./helpers/device-flush.js";
 
 type Entry = { generation: number; migrated?: boolean };
@@ -33,11 +32,8 @@ afterEach(() => {
   configureFsSafeNative({ mode: "auto" });
 });
 
-async function seedJob(queueDir: string, loader: Loader) {
-  const paths = resolveJsonDurableQueueEntryPaths(queueDir, "job");
-  const write = async (generation: number) => await writeJsonDurableQueueEntry({
-    filePath: paths.jsonPath, entry: { generation }, tempPrefix: "queue",
-  });
+async function seedJob(queueDir: string, loader: Loader, paths = resolveJsonDurableQueueEntryPaths(queueDir, "job")) {
+  const write = (generation: number) => writeGeneration(paths.jsonPath, generation);
   const load = (read?: Read) => loader === "single"
     ? loadJsonDurableQueueEntry<Entry>({ paths, tempPrefix: "queue", read })
     : loadPendingJsonDurableQueueEntries<Entry>({ queueDir, tempPrefix: "queue", read });
@@ -50,11 +46,8 @@ async function fixture(loader: Loader) {
 }
 
 async function generationFixture(loader: Loader) {
-  const root = await tempRoot("fs-safe-queue-migration-generation-");
-  const queueDir = path.join(root, "queue");
-  const failedDir = path.join(root, "failed");
-  await ensureJsonDurableQueueDirs({ queueDir, failedDir });
-  return { ...await seedJob(queueDir, loader), failedDir };
+  const { queueDir, failedDir, paths } = await createQueue(await tempRoot("fs-safe-queue-migration-generation-"));
+  return { ...await seedJob(queueDir, loader, paths), failedDir };
 }
 
 function trackProcessingReads(
@@ -276,9 +269,7 @@ it("holds at most one processing read descriptor during a batch", async () => {
   for (const generation of [2, 3]) {
     const next = resolveJsonDurableQueueEntryPaths(queueDir, `job-${generation}`);
     processingPaths.push(next.processingPath!);
-    await writeJsonDurableQueueEntry({
-      filePath: next.jsonPath, entry: { generation }, tempPrefix: "queue",
-    });
+    await writeGeneration(next.jsonPath, generation);
   }
   const tracker = trackProcessingReads(processingPaths, async () => {
     expect(tracker.active).toBe(1);

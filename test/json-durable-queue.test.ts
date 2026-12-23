@@ -128,7 +128,7 @@ describe("durable queue owned path records", () => {
         },
       });
     }
-    expect(() => validateDurableQueueEntryPaths(paths as DurableQueueEntryPathsLike))
+    expect(() => validateDurableQueueEntryPaths(paths as unknown as DurableQueueEntryPathsLike))
       .toThrow(FsSafeError);
     expect(reads).toEqual({ jsonPath: 1, deliveredPath: 1, processingPath: 1 });
   });
