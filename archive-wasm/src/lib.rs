@@ -25,10 +25,6 @@ pub extern "C" fn input_ptr() -> usize {
     STATE.with_borrow(|s| s.input.as_ptr() as usize)
 }
 
-fn limit(value: f64, max: u64) -> Option<u64> {
-    if !value.is_finite() || value < 0.0 { None } else { Some(value.min(max as f64) as u64) }
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn init(entries: f64, metadata: f64, decoded: f64, manifest: f64, windows: u32) -> i32 {
     STATE.with_borrow_mut(|s| {
@@ -36,16 +32,9 @@ pub extern "C" fn init(entries: f64, metadata: f64, decoded: f64, manifest: f64,
         s.member = None;
         s.error.clear();
         if windows > 1 { return -1; }
-        let Some((((entries, metadata), decoded), manifest)) = limit(entries, u32::MAX as u64)
-            .zip(limit(metadata, 9_007_199_254_740_991))
-            .zip(limit(decoded, 9_007_199_254_740_991))
-            .zip(limit(manifest, 64 * 1024 * 1024)) else { return -1; };
-        s.parser = Some(TarMetadataMeter::new((), TarMeterLimits {
-            windows_paths: windows == 1, max_entries: entries as usize, max_meta_entry_bytes: metadata,
-            max_decoded_bytes: decoded, max_manifest_bytes: manifest,
-        }));
-        s.member = None;
-        s.error.clear();
+        let Ok(limits) = TarMeterLimits::from_js(entries, metadata, decoded, manifest, windows == 1)
+            else { return -1; };
+        s.parser = Some(TarMetadataMeter::new((), limits));
         0
     })
 }
