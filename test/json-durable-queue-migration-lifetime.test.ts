@@ -5,14 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FsSafeError } from "../src/errors.js";
 import {
   ackJsonDurableQueueEntry,
+  moveJsonDurableQueueEntryToFailed,
   loadJsonDurableQueueEntry,
   loadPendingJsonDurableQueueEntries,
   resolveJsonDurableQueueEntryPaths,
-  writeJsonDurableQueueEntry,
   type JsonDurableQueueReadResult,
 } from "../src/json-durable-queue.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import { createQueue, writeGeneration } from "./helpers/durable-queue.js";
 import { skipDeviceFlushes } from "./helpers/device-flush.js";
 
 type Entry = { generation: number; migrated?: boolean };
@@ -31,17 +32,22 @@ afterEach(() => {
   configureFsSafeNative({ mode: "auto" });
 });
 
-async function fixture(loader: Loader) {
-  const queueDir = await tempRoot("fs-safe-queue-migration-lifetime-");
-  const paths = resolveJsonDurableQueueEntryPaths(queueDir, "job");
-  const write = async (generation: number) => await writeJsonDurableQueueEntry({
-    filePath: paths.jsonPath, entry: { generation }, tempPrefix: "queue",
-  });
+async function seedJob(queueDir: string, loader: Loader, paths = resolveJsonDurableQueueEntryPaths(queueDir, "job")) {
+  const write = (generation: number) => writeGeneration(paths.jsonPath, generation);
   const load = (read?: Read) => loader === "single"
     ? loadJsonDurableQueueEntry<Entry>({ paths, tempPrefix: "queue", read })
     : loadPendingJsonDurableQueueEntries<Entry>({ queueDir, tempPrefix: "queue", read });
   await write(1);
   return { queueDir, paths, write, load };
+}
+
+async function fixture(loader: Loader) {
+  return seedJob(await tempRoot("fs-safe-queue-migration-lifetime-"), loader);
+}
+
+async function generationFixture(loader: Loader) {
+  const { queueDir, failedDir, paths } = await createQueue(await tempRoot("fs-safe-queue-migration-generation-"));
+  return { ...await seedJob(queueDir, loader, paths), failedDir };
 }
 
 function trackProcessingReads(
@@ -111,7 +117,11 @@ function expectClosed(tracker: ReturnType<typeof trackProcessingReads>, count: n
   }
 }
 
-function pauseRead(load: (read: Read) => Promise<unknown>, read: Read) {
+async function migrate(entry: Entry) {
+  return { entry: { ...entry, migrated: true }, migrated: true };
+}
+
+function pauseRead(load: (read: Read) => Promise<unknown>, read: Read = migrate) {
   const entered = Promise.withResolvers<void>();
   const proceed = Promise.withResolvers<void>();
   const loading = load(async (entry, filePath) => {
@@ -127,18 +137,25 @@ function pauseRead(load: (read: Read) => Promise<unknown>, read: Read) {
   return { loading, started, settled, resume: proceed.resolve };
 }
 
-async function advanceClaim(subject: Awaited<ReturnType<typeof fixture>>) {
-  const { paths, write } = subject;
+async function snapshot(file: string) {
+  return { bytes: await fs.readFile(file, "utf8"), identity: await fs.lstat(file, { bigint: true }) };
+}
+
+async function expectUnchanged(file: string, { bytes, identity }: Awaited<ReturnType<typeof snapshot>>) {
+  await expect(fs.readFile(file, "utf8")).resolves.toBe(bytes);
+  await expect(fs.lstat(file, { bigint: true })).resolves.toMatchObject({
+    dev: identity.dev, ino: identity.ino, nlink: 1n,
+  });
+}
+
+async function advanceClaim({ paths, write }: Awaited<ReturnType<typeof seedJob>>) {
   await expect(loadJsonDurableQueueEntry<Entry>({ paths, tempPrefix: "queue" }))
     .resolves.toEqual({ generation: 1 });
   await write(2);
   await ackJsonDurableQueueEntry(paths);
   await expect(loadJsonDurableQueueEntry<Entry>({ paths, tempPrefix: "queue" }))
     .resolves.toEqual({ generation: 2 });
-  return {
-    bytes: await fs.readFile(paths.processingPath!, "utf8"),
-    identity: await fs.lstat(paths.processingPath!, { bigint: true }),
-  };
+  return snapshot(paths.processingPath!);
 }
 
 describe.each(["single", "batch"] as const)("%s queue migration descriptor lifetime", (loader) => {
@@ -198,10 +215,7 @@ describe.each(["single", "batch"] as const)("%s queue migration descriptor lifet
       await expect(paused.loading).resolves.toEqual([]);
     }
     expectClosed(tracker, 3);
-    await expect(fs.readFile(paths.processingPath!, "utf8")).resolves.toBe(replacement.bytes);
-    await expect(fs.lstat(paths.processingPath!, { bigint: true })).resolves.toMatchObject({
-      dev: replacement.identity.dev, ino: replacement.identity.ino, nlink: 1n,
-    });
+    await expectUnchanged(paths.processingPath!, replacement);
   });
 
   it.each(["malformed-json", "post-open-hardlink"] as const)("closes after %s validation fails", async (invalid) => {
@@ -255,9 +269,7 @@ it("holds at most one processing read descriptor during a batch", async () => {
   for (const generation of [2, 3]) {
     const next = resolveJsonDurableQueueEntryPaths(queueDir, `job-${generation}`);
     processingPaths.push(next.processingPath!);
-    await writeJsonDurableQueueEntry({
-      filePath: next.jsonPath, entry: { generation }, tempPrefix: "queue",
-    });
+    await writeGeneration(next.jsonPath, generation);
   }
   const tracker = trackProcessingReads(processingPaths, async () => {
     expect(tracker.active).toBe(1);
@@ -280,4 +292,64 @@ it("holds at most one processing read descriptor during a batch", async () => {
   expect(entries).toHaveLength(3);
   expect(tracker.maxActive).toBe(1);
   expectClosed(tracker, 3);
+});
+
+describe.each(["single", "batch"] as const)("%s queue migration generation ownership", (loader) => {
+  it("rejects an old migration after another consumer claims the replacement", async () => {
+    const subject = await generationFixture(loader);
+    const { paths, load } = subject;
+    const paused = pauseRead(load);
+    let replacement;
+    try {
+      await paused.started;
+      replacement = await advanceClaim(subject);
+    } finally {
+      paused.resume();
+      await paused.settled;
+    }
+
+    await expect(paused.loading).rejects.toBeInstanceOf(FsSafeError);
+    await expect(paused.loading).rejects.toMatchObject({ code: "path-mismatch" });
+    await expectUnchanged(paths.processingPath!, replacement);
+    await expect(fs.access(paths.jsonPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("does not resurrect processing after a concurrent quarantine", async () => {
+    const { queueDir, failedDir, paths, write, load } = await generationFixture(loader);
+    const failedPath = path.join(failedDir, "job.json");
+    const paused = pauseRead(load);
+    let failed;
+    try {
+      await paused.started;
+      await write(2);
+      await moveJsonDurableQueueEntryToFailed({ queueDir, failedDir, id: "job" });
+      failed = await snapshot(failedPath);
+    } finally {
+      paused.resume();
+      await paused.settled;
+    }
+
+    await expect(paused.loading).rejects.toBeInstanceOf(FsSafeError);
+    await expect(paused.loading).rejects.toMatchObject({ code: "path-mismatch" });
+    await expect(fs.access(paths.processingPath!)).rejects.toMatchObject({ code: "ENOENT" });
+    await expectUnchanged(failedPath, failed);
+    expect(JSON.parse(failed.bytes)).toEqual({ generation: 1 });
+    expect(JSON.parse(await fs.readFile(paths.jsonPath, "utf8"))).toEqual({ generation: 2 });
+  });
+
+  it("allows the migration callback to enqueue the next generation", async () => {
+    const { paths, write, load } = await generationFixture(loader);
+    const migrated = { generation: 1, migrated: true };
+    await expect(load(async (entry, filePath) => {
+      expect(filePath).toBe(paths.jsonPath);
+      await write(2);
+      return { entry: { ...entry, migrated: true }, migrated: true };
+    })).resolves.toEqual(loader === "single" ? migrated : [migrated]);
+
+    expect(JSON.parse(await fs.readFile(paths.processingPath!, "utf8"))).toEqual(migrated);
+    expect(JSON.parse(await fs.readFile(paths.jsonPath, "utf8"))).toEqual({ generation: 2 });
+    await ackJsonDurableQueueEntry(paths);
+    await expect(loadJsonDurableQueueEntry<Entry>({ paths, tempPrefix: "queue" }))
+      .resolves.toEqual({ generation: 2 });
+  });
 });
