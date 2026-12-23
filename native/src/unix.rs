@@ -1717,7 +1717,7 @@ mod tests {
 
     use std::fs::{self, OpenOptions};
     use std::os::fd::{AsRawFd, FromRawFd};
-    use crate::test_support::temp_path;
+    use crate::test_support::{run_test_child, temp_path};
 
     use super::*;
 
@@ -1813,11 +1813,8 @@ mod tests {
             let fd = open_beneath(parent.as_raw_fd(), name, OFlags::RDONLY.bits() as i32).unwrap();
             // SAFETY: open_beneath returned an independently owned fd.
             let owned = unsafe { OwnedFd::from_raw_fd(fd) };
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST])
-                .env(INPUT, format!("{},{},{},{}", control.as_raw_fd(), owned.as_raw_fd(), stat.dev(), stat.ino()))
-                .output().unwrap();
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+            let descriptors = format!("{},{},{},{}", control.as_raw_fd(), owned.as_raw_fd(), stat.dev(), stat.ino());
+            run_test_child(TEST, INPUT, descriptors);
         }
         fs::remove_dir_all(root).unwrap();
     }
@@ -1828,17 +1825,7 @@ mod tests {
         const CHILD: &str = "FS_SAFE_CLOSE_OWNED_FD_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             // Other tests may spawn a child that briefly retains this test's flock.
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--test-threads=1"])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "owned descriptor close child failed\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
+            run_test_child(TEST, CHILD, "1");
             return;
         }
         let root = temp_root("close-owned");
@@ -2707,17 +2694,7 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
 
         for case in ["source", "target"] {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", TEST, "--test-threads=1"])
-                .env(CLOSED_DESCRIPTOR_CASE, case)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "closed {case} descriptor child failed\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
+            run_test_child(TEST, CLOSED_DESCRIPTOR_CASE, case);
         }
     }
 

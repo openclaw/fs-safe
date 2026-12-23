@@ -398,15 +398,16 @@ mod tests {
         let name = std::ffi::CString::new(root.join("entry").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         // A blocking-open regression must not leave a stuck thread in the test runner.
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "watch::platform::kqueue::tests::fifo_entry_registration_returns"])
+        const TEST: &str = "watch::platform::kqueue::tests::fifo_entry_registration_returns";
+        let mut child = crate::test_support::test_child(TEST)
+            .stdout(std::process::Stdio::piped())
             .env(CHILD_ROOT, &root)
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         let outcome = loop {
-            if let Some(outcome) = child.try_wait().unwrap() {
-                break Some(outcome);
+            if child.try_wait().unwrap().is_some() {
+                break Some(child.wait_with_output().unwrap());
             }
             if std::time::Instant::now() >= deadline {
                 child.kill().unwrap();
@@ -416,6 +417,6 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         };
         fs::remove_dir_all(&root).unwrap();
-        assert!(outcome.expect("FIFO entry registration blocked").success());
+        crate::test_support::assert_child_ran(TEST, outcome.expect("FIFO entry registration blocked"));
     }
 }
