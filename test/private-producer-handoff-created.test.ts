@@ -27,10 +27,22 @@ afterEach(async () => {
 });
 
 function gate() {
-  let release!: () => void;
-  const promise = new Promise<void>(resolve => { release = resolve; });
+  const { promise, resolve: release } = Promise.withResolvers<void>();
   releases.add(release);
   return { promise, release };
+}
+
+function pauseClose(handle: FileHandle, failure?: Error) {
+  const closing = gate();
+  const finish = gate();
+  const close = handle.close.bind(handle);
+  const spy = vi.spyOn(handle, "close").mockImplementation(async () => {
+    await close();
+    closing.release();
+    await finish.promise;
+    if (failure) throw failure;
+  });
+  return { spy, started: closing.promise, resume: finish.release };
 }
 
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
@@ -61,7 +73,7 @@ async function fixture() {
   return { directory, stage, sourcePath, targetPath, source, identity, run };
 }
 
-function observeOpens(observe: (file: string, flags: string | number, handle: FileHandle) => void) {
+function observeOpens(observe: (file: string, flags: Parameters<typeof fs.open>[1], handle: FileHandle) => void) {
   const open = fs.open.bind(fs);
   vi.spyOn(fs, "open").mockImplementation(async (...args) => {
     const handle = await open(...args);
@@ -116,7 +128,7 @@ it("renews the source descriptor after parent authority callbacks", async () => 
   const source = {
     get fd() { return changed ? unrelated.fd : f.source.fd; },
     close,
-  } as FileHandle;
+  } as unknown as FileHandle;
 
   await expect(f.run({ source, assertTargetParent: () => { changed = true; } })).rejects.toMatchObject({
     code: "path-mismatch",
@@ -203,34 +215,17 @@ it.each([2, 1])("preserves publication when deferred verification rejects with %
 it("joins Windows close failures without retrying a consumed source handle", async () => {
   const f = await fixture();
   Object.defineProperty(process, "platform", { value: "win32" });
-  const sourceClosing = gate();
-  const sourceFinish = gate();
-  const siblingClosing = gate();
-  const siblingFinish = gate();
   const sourceFailure = new Error("source close failed after release");
   const siblingFailure = new Error("sibling close failed after release");
-  const sourceClose = f.source.close.bind(f.source);
-  const closeSource = vi.spyOn(f.source, "close").mockImplementation(async () => {
-    await sourceClose();
-    sourceClosing.release();
-    await sourceFinish.promise;
-    throw sourceFailure;
-  });
+  const sourceClose = pauseClose(f.source, sourceFailure);
   let sibling: FileHandle | undefined;
-  let siblingCloses = 0;
+  let siblingClose: ReturnType<typeof pauseClose>;
   observeOpens((file, flags, handle) => {
     expect(file).toBe(f.targetPath);
     expect(flags).toBe(fsSync.constants.O_RDWR);
     expect(f.source.fd).toBeGreaterThanOrEqual(0);
     sibling = handle;
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      siblingCloses++;
-      await close();
-      siblingClosing.release();
-      await siblingFinish.promise;
-      throw siblingFailure;
-    });
+    siblingClose = pauseClose(handle, siblingFailure);
   });
   let settled = false;
   const pending = f.run({
@@ -242,19 +237,19 @@ it("joins Windows close failures without retrying a consumed source handle", asy
     },
   });
   void pending.then(() => { settled = true; }, () => { settled = true; });
-  await sourceClosing.promise;
+  await sourceClose.started;
   await tick();
   expect(settled).toBe(false);
   expect(f.source.fd).toBe(-1);
   expect(sibling!.fd).toBeGreaterThanOrEqual(0);
   expect(fsSync.existsSync(f.sourcePath)).toBe(true);
-  sourceFinish.release();
-  await siblingClosing.promise;
+  sourceClose.resume();
+  await siblingClose!.started;
   await tick();
   expect(settled).toBe(false);
   expect(sibling!.fd).toBe(-1);
   expect(fsSync.existsSync(f.sourcePath)).toBe(true);
-  siblingFinish.release();
+  siblingClose!.resume();
   const error = await pending.catch(error => error);
   expect(error).toMatchObject({
     code: "helper-failed",
@@ -262,21 +257,14 @@ it("joins Windows close failures without retrying a consumed source handle", asy
   });
   expect(error.cause).toBeInstanceOf(AggregateError);
   expect(error.cause.errors).toEqual([sourceFailure, siblingFailure]);
-  expect(closeSource).toHaveBeenCalledOnce();
-  expect(siblingCloses).toBe(1);
+  expect(sourceClose.spy).toHaveBeenCalledOnce();
+  expect(siblingClose!.spy).toHaveBeenCalledOnce();
   expect(await fs.readFile(f.targetPath, "utf8")).toBe("producer");
 });
 
 it("preserves ambiguous publication and waits for source close before rejecting", async () => {
   const f = await fixture();
-  const closing = gate();
-  const finish = gate();
-  const sourceClose = f.source.close.bind(f.source);
-  const close = vi.spyOn(f.source, "close").mockImplementation(async () => {
-    await sourceClose();
-    closing.release();
-    await finish.promise;
-  });
+  const paused = pauseClose(f.source);
   const dispatched = Object.assign(new Error("link response lost"), { code: "EIO" });
   const link = fsSync.linkSync.bind(fsSync);
   vi.spyOn(fsSync, "linkSync").mockImplementation((...args) => { link(...args); throw dispatched; });
@@ -284,18 +272,18 @@ it("preserves ambiguous publication and waits for source close before rejecting"
   let settled = false;
   const pending = f.run({ onPublished });
   void pending.then(() => { settled = true; }, () => { settled = true; });
-  await closing.promise;
+  await paused.started;
   await tick();
   expect(settled).toBe(false);
   expect(onPublished).not.toHaveBeenCalled();
   expect(await fs.readFile(f.sourcePath, "utf8")).toBe("producer");
   expect(await fs.readFile(f.targetPath, "utf8")).toBe("producer");
-  finish.release();
+  paused.resume();
   await expect(pending).rejects.toMatchObject({
     cause: dispatched,
     details: { publication: { status: "indeterminate" }, cleanup: "preserved", resources: "closed" },
   });
-  expect(close).toHaveBeenCalledOnce();
+  expect(paused.spy).toHaveBeenCalledOnce();
   __cleanupRegisteredTempPathsForTest();
   expect(await fs.readFile(f.targetPath, "utf8")).toBe("producer");
 });

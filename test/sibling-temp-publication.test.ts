@@ -39,7 +39,20 @@ for (const api of ["temp", "output"] as const) {
               writeTemp: produce, resolveFinalPath: () => final })
           : writeExternalFileWithinRoot({ rootDir: dir, path: "final", staging: "sibling", mode: 0o600, write: produce });
       };
-      return { dir, outside, final, moved, run, temp: () => temporary };
+      const publish = () => run(async candidate => fs.writeFile(candidate, "producer"));
+      async function replaceStage() {
+        await fs.rename(temporary, moved);
+        await fs.writeFile(temporary, "replacement", { mode: 0o644 });
+        if (process.platform !== "win32") await fs.chmod(temporary, 0o644);
+      }
+      async function expectReplacement() {
+        await expect(publish()).rejects.toMatchObject({ code: "path-mismatch" });
+        __cleanupRegisteredTempPathsForTest();
+        expect(await fs.readFile(temporary, "utf8")).toBe("replacement");
+        if (process.platform !== "win32") expect((await fs.stat(temporary)).mode & 0o777).toBe(0o644);
+        expect(await fs.readFile(final, "utf8")).toBe("old");
+      }
+      return { dir, outside, final, moved, run, publish, replaceStage, expectReplacement, temp: () => temporary };
     }
 
     for (const kind of ["directory", "hardlink", "symlink", "fifo"] as const) {
@@ -83,23 +96,13 @@ for (const api of ["temp", "output"] as const) {
         let retained = -1;
         vi.spyOn(fs, "open").mockImplementation(async (candidate, flags, mode) => {
           if (candidate !== f.temp()) return await open(candidate, flags, mode);
-          const replace = async () => {
-            await fs.rename(f.temp(), f.moved);
-            await fs.writeFile(f.temp(), "replacement", { mode: 0o644 });
-            if (process.platform !== "win32") await fs.chmod(f.temp(), 0o644);
-          };
-          if (timing === "before-open") await replace();
+          if (timing === "before-open") await f.replaceStage();
           const handle = await open(candidate, flags, mode);
           retained = handle.fd;
-          if (timing === "after-open") await replace();
+          if (timing === "after-open") await f.replaceStage();
           return handle;
         });
-        await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
-          .rejects.toMatchObject({ code: "path-mismatch" });
-        __cleanupRegisteredTempPathsForTest();
-        expect(await fs.readFile(f.temp(), "utf8")).toBe("replacement");
-        if (process.platform !== "win32") expect((await fs.stat(f.temp())).mode & 0o777).toBe(0o644);
-        expect(await fs.readFile(f.final, "utf8")).toBe("old");
+        await f.expectReplacement();
         expect(() => fsSync.fstatSync(retained)).toThrow(expect.objectContaining({ code: "EBADF" }));
       },
     );
@@ -116,7 +119,7 @@ for (const api of ["temp", "output"] as const) {
         }
         return await open(candidate, flags, mode);
       });
-      await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
+      await expect(f.publish())
         .rejects.toMatchObject({ code: "not-file" });
       expect((await fs.lstat(f.temp())).isFIFO()).toBe(true);
       expect(await fs.readFile(f.final, "utf8")).toBe("old");
@@ -133,7 +136,7 @@ for (const api of ["temp", "output"] as const) {
         }
         return await open(candidate, flags, mode);
       });
-      await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
+      await expect(f.publish())
         .rejects.toMatchObject({ code: "symlink" });
       expect((await fs.lstat(f.temp())).isSymbolicLink()).toBe(true);
       expect(await fs.readFile(f.outside, "utf8")).toBe("outside");
@@ -157,7 +160,7 @@ for (const api of ["temp", "output"] as const) {
         await rename(from, to);
         if (from === f.temp() && phase === "rename") await fs.link(f.final, alias);
       });
-      await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
+      await expect(f.publish())
         .rejects.toMatchObject({ code: "hardlink" });
       __cleanupRegisteredTempPathsForTest();
       const stage = phase === "sync" ? f.temp() : f.final;
@@ -172,20 +175,11 @@ for (const api of ["temp", "output"] as const) {
       vi.spyOn(fs, "open").mockImplementation(async (candidate, flags, mode) => {
         const handle = await open(candidate, flags, mode);
         if (candidate === f.temp()) {
-          vi.spyOn(handle, "sync").mockImplementation(async () => {
-            await fs.rename(f.temp(), f.moved);
-            await fs.writeFile(f.temp(), "replacement", { mode: 0o644 });
-            if (process.platform !== "win32") await fs.chmod(f.temp(), 0o644);
-          });
+          vi.spyOn(handle, "sync").mockImplementation(f.replaceStage);
         }
         return handle;
       });
-      await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
-        .rejects.toMatchObject({ code: "path-mismatch" });
-      __cleanupRegisteredTempPathsForTest();
-      expect(await fs.readFile(f.temp(), "utf8")).toBe("replacement");
-      expect(await fs.readFile(f.final, "utf8")).toBe("old");
-      if (process.platform !== "win32") expect((await fs.stat(f.temp())).mode & 0o777).toBe(0o644);
+      await f.expectReplacement();
     });
 
     it("preserves a replacement installed by a failing rename", async () => {
@@ -197,7 +191,7 @@ for (const api of ["temp", "output"] as const) {
         await fs.writeFile(f.temp(), "replacement");
         throw Object.assign(new Error("rename failed"), { code: "EACCES" });
       });
-      await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
+      await expect(f.publish())
         .rejects.toMatchObject({ code: "EACCES" });
       __cleanupRegisteredTempPathsForTest();
       expect(await fs.readFile(f.temp(), "utf8")).toBe("replacement");
@@ -216,7 +210,7 @@ for (const api of ["temp", "output"] as const) {
           await fs.writeFile(f.temp(), "new temp occupant", { mode: 0o644 });
         }
       });
-      await expect(f.run(async (candidate) => fs.writeFile(candidate, "producer")))
+      await expect(f.publish())
         .rejects.toMatchObject({ code: "path-mismatch" });
       __cleanupRegisteredTempPathsForTest();
       expect(await fs.readFile(f.temp(), "utf8")).toBe("new temp occupant");

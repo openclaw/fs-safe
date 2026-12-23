@@ -15,39 +15,39 @@ import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 
-type PublicFailureScenario = "cleanup-reported" | "cleanup-suppressed" | "close";
-
-const PUBLIC_FAILURE_SCENARIOS: readonly PublicFailureScenario[] = [
-  "cleanup-reported",
-  "cleanup-suppressed",
-  "close",
-];
+const PUBLIC_FAILURE_SCENARIOS = ["cleanup-reported", "cleanup-suppressed", "close"] as const;
 
 afterEach(() => {
   vi.restoreAllMocks();
   __cleanupRegisteredTempPathsForTest();
 });
 
-function expectPublicFailure(params: {
-  outcome: Captured;
-  operation: unknown;
-  cleanupFailure: Error;
-  closeFailure: Error;
-  scenario: PublicFailureScenario;
-}): void {
-  const actual = thrownValue(params.outcome);
-  if (params.scenario === "cleanup-reported") {
-    expectCleanupWrapper(actual, params.operation, params.cleanupFailure);
-  } else if (params.scenario === "cleanup-suppressed") {
-    expect(Object.is(actual, params.operation)).toBe(true);
-  } else {
-    expectAggregate(
-      actual,
-      "Atomic file replace and close failed",
-      (first) => expect(Object.is(first, params.operation)).toBe(true),
-      params.closeFailure,
-    );
+function failPublishedClose(failure: unknown) {
+  const open = fsSync.openSync.bind(fsSync);
+  const close = fsSync.closeSync.bind(fsSync);
+  const owned = new Set<number>();
+  const failed = vi.fn();
+  const openSync: typeof fsSync.openSync = (candidate, flags, mode) => {
+    const fd = open(candidate, flags, mode);
+    if (path.basename(String(candidate)).startsWith(".fs-safe-")) owned.add(fd);
+    return fd;
+  };
+  function closeSync(fd: number) {
+    const temp = owned.delete(fd);
+    close(fd);
+    if (temp) {
+      failed();
+      throw failure;
+    }
   }
+  return { openSync, closeSync, failed };
+}
+
+function spyOnStoreClose(failure: unknown) {
+  const { openSync, closeSync, failed } = failPublishedClose(failure);
+  vi.spyOn(fsSync, "openSync").mockImplementation(openSync);
+  vi.spyOn(fsSync, "closeSync").mockImplementation(closeSync);
+  return failed;
 }
 
 describe("public atomic settlement boundary", () => {
@@ -62,104 +62,77 @@ describe("public atomic settlement boundary", () => {
         const cleanupFailure = new Error("cleanup failure");
         const closeFailure = new Error("close failure");
         let tempPath = "";
-        let cleanupAttempts = 0;
-        let closeAttempts = 0;
+        const cleanup = vi.fn(() => {
+          if (scenario !== "close") throw cleanupFailure;
+        });
+        const closeAttempt = vi.fn();
+        const options = {
+          filePath, content: "new", throwOnCleanupError: scenario === "cleanup-reported",
+        };
+        function beforeRename({ tempPath: candidate }: { tempPath: string }): never {
+          tempPath = candidate;
+          throw failure.value;
+        }
         let outcome: Captured;
         if (mode === "async") {
           const open: typeof fs.open = async (candidate, flags, mode) => {
             const handle = await fs.open(candidate, flags, mode);
             if (typeof candidate === "string" && candidate.includes(".fs-safe-replace.")) {
               const close = handle.close.bind(handle);
-              Object.defineProperty(handle, "close", {
-                configurable: true,
-                value: async () => {
-                  closeAttempts += 1;
-                  await close();
-                  if (scenario === "close") throw closeFailure;
-                },
-              });
+              handle.close = async () => {
+                closeAttempt();
+                await close();
+                if (scenario === "close") throw closeFailure;
+              };
             }
             return handle;
           };
           const unlink: typeof fs.unlink = async (candidate) => {
-            if (candidate === tempPath) {
-              cleanupAttempts += 1;
-              if (scenario !== "close") throw cleanupFailure;
-            }
+            if (candidate === tempPath) cleanup();
             await fs.unlink(candidate);
           };
 
-          outcome = await captureAsync(async () => await replaceFileAtomic({
-            filePath,
-            content: "new",
-            throwOnCleanupError: scenario === "cleanup-reported",
-            fileSystem: { promises: { ...fs, open, unlink } },
-            beforeRename: async ({ tempPath: candidate }) => {
-              tempPath = candidate;
-              throw failure.value;
-            },
+          outcome = await captureAsync(() => replaceFileAtomic({
+            ...options, fileSystem: { promises: { ...fs, open, unlink } },
+            beforeRename: async state => beforeRename(state),
           }));
         } else {
-          const openSync = fsSync.openSync.bind(fsSync);
-          const unlinkSync = fsSync.unlinkSync.bind(fsSync);
-          const closeSync = fsSync.closeSync.bind(fsSync);
           let tempFd: number | undefined;
-          const fileSystem = {
-            ...fsSync,
-            openSync: ((candidate: fsSync.PathLike, flags: fsSync.OpenMode, mode?: fsSync.Mode) => {
-              const fd = openSync(candidate, flags, mode);
-              if (typeof candidate === "string" && candidate.includes(".fs-safe-replace.")) {
-                tempFd = fd;
-              }
-              return fd;
-            }) as typeof fsSync.openSync,
-            unlinkSync: ((candidate: fsSync.PathLike) => {
-              if (candidate === tempPath) {
-                cleanupAttempts += 1;
-                if (scenario !== "close") throw cleanupFailure;
-              }
-              unlinkSync(candidate);
-            }) as typeof fsSync.unlinkSync,
-            closeSync: ((fd: number) => {
-              if (fd === tempFd) {
-                closeAttempts += 1;
-                closeSync(fd);
-                if (scenario === "close") throw closeFailure;
-                return;
-              }
-              closeSync(fd);
-            }) as typeof fsSync.closeSync,
-          };
-
           outcome = captureSync(() => replaceFileAtomicSync({
-            filePath,
-            content: "new",
-            throwOnCleanupError: scenario === "cleanup-reported",
-            fileSystem,
-            beforeRename: ({ tempPath: candidate }) => {
-              tempPath = candidate;
-              throw failure.value;
+            ...options, beforeRename,
+            fileSystem: {
+              ...fsSync,
+              openSync(candidate, flags, mode) {
+                const fd = fsSync.openSync(candidate, flags, mode);
+                if (typeof candidate === "string" && candidate.includes(".fs-safe-replace.")) tempFd = fd;
+                return fd;
+              },
+              unlinkSync(candidate) {
+                if (candidate === tempPath) cleanup();
+                fsSync.unlinkSync(candidate);
+              },
+              closeSync(fd) {
+                if (fd === tempFd) closeAttempt();
+                fsSync.closeSync(fd);
+                if (fd === tempFd && scenario === "close") throw closeFailure;
+              },
             },
           }));
         }
 
-        expectPublicFailure({
-          outcome,
-          operation: failure.value,
-          cleanupFailure,
-          closeFailure,
-          scenario,
-        });
-        expect(cleanupAttempts).toBe(1);
-        expect(closeAttempts).toBe(1);
+        const actual = thrownValue(outcome);
+        if (scenario === "cleanup-reported") expectCleanupWrapper(actual, failure.value, cleanupFailure);
+        else if (scenario === "cleanup-suppressed") expect(actual).toBe(failure.value);
+        else expectAggregate(actual, "Atomic file replace and close failed",
+          first => expect(first).toBe(failure.value), closeFailure);
+        expect(cleanup).toHaveBeenCalledOnce();
+        expect(closeAttempt).toHaveBeenCalledOnce();
         await expect(fs.readFile(filePath, "utf8")).resolves.toBe("old");
-        if (scenario === "close") {
-          await expect(fs.lstat(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
-        } else {
+        if (scenario !== "close") {
           await expect(fs.readFile(tempPath, "utf8")).resolves.toBe("new");
           consumeRetainedRegistration(tempPath);
-          await expect(fs.lstat(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
         }
+        await expect(fs.lstat(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
       },
     );
   });
@@ -211,7 +184,6 @@ describe("public atomic settlement boundary", () => {
   });
 });
 
-
 describe("public post-publication settlement", () => {
   it.each(FAILURE_VALUES.flatMap((failure) =>
     ["async", "sync", "store"].map((api) => ({ failure, api }))))(
@@ -220,18 +192,16 @@ describe("public post-publication settlement", () => {
       const root = await tempRoot(`fs-safe-published-settlement-${api}-`);
       const filePath = path.join(root, "target");
       await fs.writeFile(filePath, "old");
-      let closeAttempts = 0;
       let outcome: Captured;
-      const isTemp = (candidate: fsSync.PathLike) =>
-        path.basename(String(candidate)).startsWith(".fs-safe-");
-
+      let closed: ReturnType<typeof spyOnStoreClose>;
       if (api === "async") {
+        closed = vi.fn();
         const open: typeof fs.open = async (candidate, flags, mode) => {
           const handle = await fs.open(candidate, flags, mode);
-          if (isTemp(candidate)) {
+          if (path.basename(String(candidate)).startsWith(".fs-safe-")) {
             const close = handle.close.bind(handle);
             handle.close = async () => {
-              closeAttempts += 1;
+              closed();
               await close();
               throw failure.value;
             };
@@ -243,39 +213,19 @@ describe("public post-publication settlement", () => {
           content: "published",
           fileSystem: { promises: { ...fs, open } },
         }));
+      } else if (api === "store") {
+        closed = spyOnStoreClose(failure.value);
+        const store = fileStoreSync({ rootDir: root, durable: false });
+        outcome = captureSync(() => store.write("target", "published"));
       } else {
-        const realOpen = fsSync.openSync.bind(fsSync);
-        const realClose = fsSync.closeSync.bind(fsSync);
-        const tempDescriptors = new Set<number>();
-        const openSync: typeof fsSync.openSync = (candidate, flags, mode) => {
-          const fd = realOpen(candidate, flags, mode);
-          if (isTemp(candidate)) tempDescriptors.add(fd);
-          return fd;
-        };
-        const closeSync: typeof fsSync.closeSync = (fd) => {
-          const owned = tempDescriptors.delete(fd);
-          realClose(fd);
-          if (owned) {
-            closeAttempts += 1;
-            throw failure.value;
-          }
-        };
-        if (api === "store") {
-          vi.spyOn(fsSync, "openSync").mockImplementation(openSync);
-          vi.spyOn(fsSync, "closeSync").mockImplementation(closeSync);
-          const store = fileStoreSync({ rootDir: root, durable: false });
-          outcome = captureSync(() => store.write("target", "published"));
-        } else {
-          outcome = captureSync(() => replaceFileAtomicSync({
-            filePath,
-            content: "published",
-            fileSystem: { ...fsSync, openSync, closeSync },
-          }));
-        }
+        const { openSync, closeSync, failed } = failPublishedClose(failure.value);
+        closed = failed;
+        outcome = captureSync(() => replaceFileAtomicSync({
+          filePath, content: "published", fileSystem: { ...fsSync, openSync, closeSync },
+        }));
       }
-
-      expect(Object.is(thrownValue(outcome), failure.value)).toBe(true);
-      expect(closeAttempts).toBe(1);
+      expect(thrownValue(outcome)).toBe(failure.value);
+      expect(closed).toHaveBeenCalledOnce();
       await expect(fs.readFile(filePath, "utf8")).resolves.toBe("published");
       expect(await fs.readdir(root)).toEqual(["target"]);
     },
@@ -286,27 +236,11 @@ describe("public post-publication settlement", () => {
     const filePath = path.join(root, "target");
     await fs.writeFile(filePath, "old");
     const store = fileStoreSync({ rootDir: root, durable: false });
-    const realOpen = fsSync.openSync.bind(fsSync);
-    const realClose = fsSync.closeSync.bind(fsSync);
     const realRename = fsSync.renameSync.bind(fsSync);
-    const tempDescriptors = new Set<number>();
-    let closeAttempts = 0;
-    vi.spyOn(fsSync, "openSync").mockImplementation((candidate, flags, mode) => {
-      const fd = realOpen(candidate, flags, mode);
-      if (path.basename(String(candidate)).startsWith(".fs-safe-")) tempDescriptors.add(fd);
-      return fd;
-    });
+    const closed = spyOnStoreClose(false);
     vi.spyOn(fsSync, "renameSync").mockImplementation((from, to) => {
       realRename(from, to);
       throw undefined;
-    });
-    vi.spyOn(fsSync, "closeSync").mockImplementation((fd) => {
-      const owned = tempDescriptors.delete(fd);
-      realClose(fd);
-      if (owned) {
-        closeAttempts += 1;
-        throw false;
-      }
     });
 
     const outcome = captureSync(() => store.write("target", "published"));
@@ -316,7 +250,7 @@ describe("public post-publication settlement", () => {
       (first) => expect(Object.is(first, undefined)).toBe(true),
       false,
     );
-    expect(closeAttempts).toBe(1);
+    expect(closed).toHaveBeenCalledOnce();
     await expect(fs.readFile(filePath, "utf8")).resolves.toBe("published");
     expect(await fs.readdir(root)).toEqual(["target"]);
   });

@@ -18,24 +18,12 @@ const CLOSE_FAILURES = [
   { label: "null", failure: null },
 ] as const;
 
-function rejectCloseAfterRelease(
-  handle: FileHandle,
-  failure: unknown,
-  onClose: () => void,
-): void {
+function observeClose(handle: FileHandle, onClose: () => void, rejection?: { value: unknown }) {
   const close = handle.close.bind(handle);
   handle.close = async () => {
     onClose();
     await close();
-    throw failure;
-  };
-}
-
-function countClose(handle: FileHandle, onClose: () => void): void {
-  const close = handle.close.bind(handle);
-  handle.close = async () => {
-    onClose();
-    await close();
+    if (rejection) throw rejection.value;
   };
 }
 
@@ -58,7 +46,7 @@ describe("atomic temp handle ownership", () => {
     let previousCloses = 0;
     let publishedCloses = 0;
     let publishedFd: number | undefined;
-    rejectCloseAfterRelease(previous, closeFailure, () => { previousCloses += 1; });
+    observeClose(previous, () => { previousCloses += 1; }, { value: closeFailure });
 
     const adapter: Pick<typeof fs, "lstat" | "open" | "unlink"> = {
       lstat: fs.lstat,
@@ -66,7 +54,7 @@ describe("atomic temp handle ownership", () => {
       open: async (...args: Parameters<typeof fs.open>) => {
         const handle = await fs.open(...args);
         publishedFd = handle.fd;
-        countClose(handle, () => { publishedCloses += 1; });
+        observeClose(handle, () => { publishedCloses += 1; });
         return handle;
       },
     };
@@ -78,12 +66,8 @@ describe("atomic temp handle ownership", () => {
 
     await expect(runAsync(owner.assertPublished(publishedPath, sha256Hex(content))))
       .rejects.toBe(closeFailure);
-    await expect(runAsync(owner.finish({
-      throwOnCleanupError: true,
-    }))).resolves.toBeUndefined();
-    await expect(runAsync(owner.finish({
-      throwOnCleanupError: true,
-    }))).resolves.toBeUndefined();
+    await expect(runAsync(owner.finish({ throwOnCleanupError: true }))).resolves.toBeUndefined();
+    await expect(runAsync(owner.finish({ throwOnCleanupError: true }))).resolves.toBeUndefined();
 
     expect(previousCloses).toBe(1);
     expect(publishedCloses).toBe(1);
@@ -100,23 +84,14 @@ describe("atomic temp handle ownership", () => {
     const identity = await handle.stat({ bigint: true });
     const fd = handle.fd;
     let closes = 0;
-    rejectCloseAfterRelease(handle, closeFailure, () => { closes += 1; });
+    observeClose(handle, () => { closes += 1; }, { value: closeFailure });
 
-    const adapter: Pick<typeof fs, "lstat" | "open" | "unlink"> = {
-      lstat: fs.lstat,
-      open: fs.open,
-      unlink: fs.unlink,
-    };
-    const io = AtomicIo.async(adapter);
+    const io = AtomicIo.async({ lstat: fs.lstat, open: fs.open, unlink: fs.unlink });
     const owner = new AtomicTempOwner(tempPath, io);
     owner.adopt({ file: io.wrap(handle), identity });
 
-    await expect(runAsync(owner.finish({
-      throwOnCleanupError: true,
-    }))).rejects.toBe(closeFailure);
-    await expect(runAsync(owner.finish({
-      throwOnCleanupError: true,
-    }))).resolves.toBeUndefined();
+    await expect(runAsync(owner.finish({ throwOnCleanupError: true }))).rejects.toBe(closeFailure);
+    await expect(runAsync(owner.finish({ throwOnCleanupError: true }))).resolves.toBeUndefined();
 
     expect(closes).toBe(1);
     expectClosed(fd);
@@ -139,11 +114,11 @@ describe("atomic temp handle ownership", () => {
       const handle = await open(...args);
       if (args[1] === "wx") {
         tempFd = handle.fd;
-        rejectCloseAfterRelease(handle, closeFailure, () => { tempCloses += 1; });
+        observeClose(handle, () => { tempCloses += 1; }, { value: closeFailure });
       } else if (String(args[0]) === target) {
         publishedFd = handle.fd;
         publishedIdentity = fsSync.fstatSync(handle.fd, { bigint: true });
-        countClose(handle, () => { publishedCloses += 1; });
+        observeClose(handle, () => { publishedCloses += 1; });
       }
       return handle;
     };
