@@ -1,12 +1,13 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeSiblingTempFile, writeViaSiblingTempPath } from "../src/sibling-temp.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { useRealTempDirs, useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
+const { tempRoot: writeRoot } = useTempDirs();
 afterEach(() => {
   vi.restoreAllMocks();
   __cleanupRegisteredTempPathsForTest();
@@ -31,7 +32,7 @@ it.each(["known", "transient-unknown", "unknown", "rounded-replacement"] as cons
       if ((candidate === temporary || candidate === final) && options?.bigint) {
         inspections++;
         const unknown = state === "unknown" || (state === "transient-unknown" && inspections === 1);
-        return Object.assign(stat, {
+        return Object.assign(stat!, {
           dev: unknown ? 0n : 1n,
           ino: unknown ? 0n : state === "rounded-replacement" && opened ? replacementIno : originalIno,
         });
@@ -128,4 +129,40 @@ it("cleans only the original private workspace identity in writeViaSiblingTempPa
     if (workspace) await fs.rm(workspace, { recursive: true, force: true });
     if (moved) await fs.rm(moved, { recursive: true, force: true });
   }
+});
+
+describe("writeViaSiblingTempPath", () => {
+  async function write(name: string, tempPrefix?: string) {
+    const root = await writeRoot("fs-safe-sibling-write-");
+    const targetPath = path.join(root, name);
+    let temporary = "";
+    await writeViaSiblingTempPath({
+      rootDir: root, targetPath, ...(tempPrefix ? { tempPrefix } : {}),
+      writeTemp: async candidate => {
+        temporary = candidate;
+        await fs.writeFile(candidate, "ok", "utf8");
+      },
+    });
+    await expect(fs.readFile(targetPath, "utf8")).resolves.toBe("ok");
+    return temporary;
+  }
+
+  it("writes through a sibling temp file and removes the temp", async () => {
+    const temporary = await write("out.txt", ".test-output-");
+    expect(path.basename(temporary)).toContain(".test-output-");
+    await expect(fs.stat(temporary)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("bounds private staging names without changing a valid long destination", async () => {
+    const name = path.basename(await write(`${"é".repeat(97)}.json`));
+    for (const form of ["NFC", "NFD"]) expect(Buffer.byteLength(name.normalize(form))).toBeLessThanOrEqual(255);
+    expect(name).toMatch(/\.json\.part$/u);
+  });
+
+  it("rejects targets outside the root", async () => {
+    const root = await writeRoot("fs-safe-sibling-write-");
+    await expect(writeViaSiblingTempPath({
+      rootDir: path.join(root, "inner"), targetPath: path.join(root, "out.txt"), writeTemp: async () => {},
+    })).rejects.toThrow("Target path is outside the allowed root");
+  });
 });

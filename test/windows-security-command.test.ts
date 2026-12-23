@@ -51,6 +51,15 @@ function childReply(result: unknown, options: { defer?: boolean; envelope?: bool
   return { child, complete };
 }
 
+async function onWindows(run: () => void | Promise<void>) {
+  const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
+  try {
+    const result = run();
+    if (result) await result;
+  } finally { Object.defineProperty(process, "platform", descriptor); }
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   configureFsSafeNative({ mode: "off" });
@@ -145,13 +154,11 @@ describe("Windows security command facts", () => {
   it("preserves every raw flag bit in complete owner and DACL facts", () => {
     const aces = [ace("s-1-5-21-42", 0x1f01ff, 0xff)];
     syncReply(security({ aces }));
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-    try {
+    return onWindows(() => {
       expect(readOwnerAndDacl("C:\\private")).toMatchObject({
         status: "supported", aces, complete: true, unsupportedAceTypes: [],
       });
-    } finally { Object.defineProperty(process, "platform", descriptor); }
+    });
   });
 
   it("does not trust TrustedInstaller or subtract deny ACEs from broad grants", () => {
@@ -263,14 +270,12 @@ describe("Windows fallback admission", () => {
     __setNativeLoaderForTest(() => { throw new Error("package omitted"); });
     syncReply(security());
     childReply(creationReceipt);
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-    try {
+    return onWindows(async () => {
       expect(() => readOwnerAndDacl("C:\\private\0suffix")).toThrow(expect.objectContaining({ code: "EINVAL" }));
       await expect(createPrivateDirectory("C:\\private\0suffix")).rejects.toMatchObject({ code: "EINVAL" });
       expect(spawnSync).not.toHaveBeenCalled();
       expect(spawn).not.toHaveBeenCalled();
-    } finally { Object.defineProperty(process, "platform", descriptor); }
+    });
   });
 
   it.each(["off", "auto"] as const)("reads through the descriptor fallback in %s mode with a missing package", async mode => {
@@ -284,24 +289,20 @@ describe("Windows fallback admission", () => {
   it("retains require-mode rejection for a missing package without starting any command", async () => {
     configureFsSafeNative({ mode: "require" });
     __setNativeLoaderForTest(() => { throw new Error("package omitted"); });
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-    try {
+    return onWindows(async () => {
       expect(() => readOwnerAndDacl("C:\\private")).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
       await expect(createPrivateDirectory("C:\\private")).rejects.toMatchObject({ code: "helper-unavailable" });
       await expect(inspectSecureWindowsFile(params)).rejects.toMatchObject({ code: "permission-unverified" });
       expect(spawn).not.toHaveBeenCalled();
       expect(spawnSync).not.toHaveBeenCalled();
       expect(process.emitWarning).not.toHaveBeenCalled();
-    } finally { Object.defineProperty(process, "platform", descriptor); }
+    });
   });
 
   it("allows capability fallback in auto mode after the addon loaded successfully", async () => {
     configureFsSafeNative({ mode: "auto" });
     __setNativeLoaderForTest(() => ({ closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-    try {
+    return onWindows(async () => {
       syncReply(security());
       expect(readOwnerAndDacl("C:\\private")).toMatchObject({ status: "supported", complete: true });
       childReply(creationReceipt);
@@ -310,7 +311,7 @@ describe("Windows fallback admission", () => {
       await expect(inspectSecureWindowsFile(params)).resolves.toMatchObject({ source: "windows-acl", ownerTrusted: true });
       expect(spawn).toHaveBeenCalledTimes(2);
       expect(spawnSync).toHaveBeenCalledOnce();
-    } finally { Object.defineProperty(process, "platform", descriptor); }
+    });
   });
 
   it("uses a stale helper's missing capability without calling its pathname query", async () => {
@@ -371,11 +372,9 @@ describe("Windows fallback admission", () => {
 
   it("adapts fallback raw facts to the public owner/DACL contract", () => {
     syncReply(security());
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    Object.defineProperty(process, "platform", { ...descriptor, value: "win32" });
-    try {
+    return onWindows(() => {
       expect(readOwnerAndDacl("C:\\private")).toMatchObject({ status: "supported", complete: true, aces: [ace()] });
-    } finally { Object.defineProperty(process, "platform", descriptor); }
+    });
   });
 });
 

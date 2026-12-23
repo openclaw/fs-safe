@@ -3,11 +3,11 @@ import type { FileHandle } from "node:fs/promises";
 import { resolveCopyCloneMode, type CopyCloneMode } from "./copy-policy.js";
 import { FsSafeError } from "./errors.js";
 import { getNativeBinding, selectNativeBinding, type NativeBinding } from "./native.js";
-import { captureNativeFdClose, type NativeFileCopyResult } from "./native-binding.js";
+import { captureNativeFdClose, nativeCopyFailure, type NativeFileCopyResult } from "./native-binding.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { transferFileHandle } from "./file-handle-transfer.js";
 import type { CopyMetadata } from "./copy-metadata.js";
-import { annotateReadOnlyOpenError } from "./file-open-error.js";
+import { annotateNativeOpenError } from "./file-open-error.js";
 
 export type CopyFileInput = {
   kind: "file";
@@ -78,7 +78,7 @@ export async function createNativeCopyFile(
       nativeSignal,
     );
   } catch (error) {
-    annotateReadOnlyOpenError(error, targetPath);
+    annotateNativeOpenError(error, targetPath, "copy");
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code === "Cancelled" || code === "ABORT_ERR") input.signal?.throwIfAborted();
     if (code === "too-large") {
@@ -101,7 +101,7 @@ export function assertNativeCopyCompleted(input: CopyFileInput, copied?: NativeF
     throw new FsSafeError(
       copied.errorCode === "too-large" ? "too-large" : unsupported ? "unsupported-platform" : "helper-failed",
       copied.errorMessage ?? "native file copy failed",
-      { cause: Object.assign(new Error(copied.errorMessage ?? "native file copy failed"), { code: copied.errorCode }) },
+      { cause: nativeCopyFailure(copied, "native file copy failed") },
     );
   }
   input.signal?.throwIfAborted();

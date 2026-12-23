@@ -15,27 +15,46 @@ afterEach(() => {
   configureFsSafeNative({ mode: "auto" });
 });
 
-it.each(["async", "sync"] as const)("Root %s retries a publication hardlink without parsing or reclaiming it", async kind => {
-  configureFsSafeNative({ mode: "off" });
+async function paths(mode: "auto" | "off" = "off") {
+  configureFsSafeNative({ mode });
   const directory = await tempRoot("fs-safe-linked-publication-");
-  const target = path.join(directory, "state"), final = `${target}.lock`;
+  const target = path.join(directory, "state");
+  const final = `${target}.lock`;
+  return { directory, target, final, guard: `${final}.reclaim` };
+}
+
+function publish(final: string, owner: string) {
   const stage = sidecarStagingPath(final);
-  fs.writeFileSync(stage, '{"owner":"publisher"}');
+  fs.writeFileSync(stage, JSON.stringify({ owner }));
   fs.linkSync(stage, final);
+  return stage;
+}
+
+function finishOnRetry(stage: string, linked: string, check: () => void) {
+  const finish = vi.fn(() => {
+    check();
+    expect(fs.statSync(linked).nlink).toBe(2);
+    fs.unlinkSync(stage);
+    fs.unlinkSync(linked);
+  });
+  vi.spyOn(timing, "sleep").mockImplementation(async () => { finish(); });
+  vi.spyOn(timing, "sleepSync").mockImplementation(finish);
+  return finish;
+}
+
+const retryOnce = { timeoutMs: Infinity, retry: { retries: 1, minTimeout: 1, maxTimeout: 1 } };
+
+it.each(["async", "sync"] as const)("Root %s retries a publication hardlink without parsing or reclaiming it", async kind => {
+  const { directory, target, final } = await paths();
+  const stage = publish(final, "publisher");
   const parsePayload = vi.fn(JSON.parse), shouldReclaim = vi.fn(() => true);
-  const finishPublisher = vi.fn(() => {
+  const finishPublisher = finishOnRetry(stage, final, () => {
     expect(parsePayload).not.toHaveBeenCalled();
     expect(shouldReclaim).not.toHaveBeenCalled();
-    expect(fs.statSync(final).nlink).toBe(2);
-    fs.unlinkSync(stage);
-    fs.unlinkSync(final);
   });
-  vi.spyOn(timing, "sleep").mockImplementation(async () => { finishPublisher(); });
-  vi.spyOn(timing, "sleepSync").mockImplementation(finishPublisher);
   const options = {
     lockRoot: await root(directory), payload: () => ({ owner: "waiter" }),
-    parsePayload, shouldReclaim, staleMs: 0, timeoutMs: Infinity,
-    retry: { retries: 1, minTimeout: 1, maxTimeout: 1 },
+    parsePayload, shouldReclaim, staleMs: 0, ...retryOnce,
   };
   const owner = kind === "async" ? await acquireFileLock(target, options) : acquireFileLockSync(target, options);
   try {
@@ -46,9 +65,7 @@ it.each(["async", "sync"] as const)("Root %s retries a publication hardlink with
 });
 
 it.each(["async", "sync"] as const)("Root %s still rejects a foreign hardlink", async kind => {
-  configureFsSafeNative({ mode: "off" });
-  const directory = await tempRoot("fs-safe-foreign-linked-lock-");
-  const target = path.join(directory, "state"), final = `${target}.lock`;
+  const { directory, target, final } = await paths();
   const foreign = path.join(directory, "foreign");
   fs.writeFileSync(foreign, '{"owner":"foreign"}');
   fs.linkSync(foreign, final);
@@ -64,12 +81,9 @@ it.each(["async", "sync"] as const)("Root %s still rejects a foreign hardlink", 
 });
 
 it("Root readers discard a linked publication but do not admit it as a held owner", async () => {
-  configureFsSafeNative({ mode: "off" });
-  const directory = await tempRoot("fs-safe-linked-reader-");
-  const capability = await root(directory), final = path.join(directory, "state.lock");
-  const stage = sidecarStagingPath(final);
-  fs.writeFileSync(stage, '{"owner":"publisher"}');
-  fs.linkSync(stage, final);
+  const { directory, final } = await paths();
+  const capability = await root(directory);
+  const stage = publish(final, "publisher");
   expect(await openSidecarRoot(capability, "state.lock", "changed")).toBeNull();
   await expect(openSidecarRoot(capability, "state.lock")).rejects.toMatchObject({ code: "hardlink" });
   fs.unlinkSync(stage);
@@ -79,9 +93,7 @@ it("Root readers discard a linked publication but do not admit it as a held owne
 });
 
 it("Root sync release preserves a distinct successor during its publication interval", async () => {
-  configureFsSafeNative({ mode: "off" });
-  const directory = await tempRoot("fs-safe-linked-successor-");
-  const target = path.join(directory, "state"), final = `${target}.lock`;
+  const { directory, target, final } = await paths();
   const owner = acquireFileLockSync(target, { lockRoot: await root(directory), payload: () => ({ owner: "original" }) });
   const stage = sidecarStagingPath(final), raw = '{"owner":"successor"}';
   fs.writeFileSync(stage, raw);
@@ -96,12 +108,8 @@ it("Root sync release preserves a distinct successor during its publication inte
 });
 
 it("requires current Root mutation authority before cleaning an abandoned publication link", async () => {
-  configureFsSafeNative({ mode: "off" });
-  const directory = await tempRoot("fs-safe-linked-authority-");
-  const target = path.join(directory, "state"), final = `${target}.lock`;
-  const stage = sidecarStagingPath(final);
-  fs.writeFileSync(stage, '{"owner":"abandoned"}');
-  fs.linkSync(stage, final);
+  const { directory, target, final } = await paths();
+  const stage = publish(final, "abandoned");
   const failure = new Error("revoked cleanup authority");
   const capability = await root(directory, { assertBeforeMutation() { throw failure; } });
   vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("dead"), { code: "ESRCH" }); });
@@ -111,9 +119,7 @@ it("requires current Root mutation authority before cleaning an abandoned public
 });
 
 it("retries a publication that appears between the two Root create preflight checks", async () => {
-  configureFsSafeNative({ mode: "off" });
-  const directory = await tempRoot("fs-safe-linked-late-preflight-");
-  const target = path.join(directory, "state"), final = `${target}.lock`;
+  const { directory, target, final } = await paths();
   const capability = await root(directory), stage = sidecarStagingPath(final);
   fs.writeFileSync(stage, '{"owner":"publisher"}');
   const stat = fs.statSync;
@@ -139,3 +145,50 @@ it("retries a publication that appears between the two Root create preflight che
     expect(JSON.parse(fs.readFileSync(final, "utf8"))).toEqual({ owner: "waiter" });
   } finally { await owner.release(); }
 });
+
+it.each(["async", "sync"] as const)("Root %s waits for a reclaim guard's complete publication", async kind => {
+  const { directory, target, guard } = await paths();
+  const stage = publish(guard, "reclaimer");
+  const payload = vi.fn(() => ({ owner: "waiter" }));
+  const finish = finishOnRetry(stage, guard, () => {
+    expect(payload).not.toHaveBeenCalled();
+  });
+  const options = { lockRoot: await root(directory), payload, ...retryOnce };
+  const owner = kind === "async" ? await acquireFileLock(target, options) : acquireFileLockSync(target, options);
+  try {
+    expect(finish).toHaveBeenCalledOnce();
+    expect(await owner.verifyStillHeld()).toBe(true);
+  } finally { await owner.release(); }
+});
+
+it("Root sync still rejects a foreign hardlinked reclaim guard", async () => {
+  const { directory, target, guard } = await paths();
+  const foreign = path.join(directory, "foreign");
+  fs.writeFileSync(foreign, "foreign owner");
+  fs.linkSync(foreign, guard);
+  const lockRoot = await root(directory);
+  expect(() => acquireFileLockSync(target, { lockRoot, payload: () => ({}) })).toThrow(expect.objectContaining({ code: "hardlink" }));
+  expect(fs.readFileSync(foreign, "utf8")).toBe("foreign owner");
+});
+
+for (const mode of ["auto", "off"] as const) {
+  it.each(["async", "sync"].flatMap(kind => [false, true].map(linked => ({ kind, linked }))))(
+    `Root $kind protects denied abandoned stages (linked=$linked, native=${mode})`, async ({ kind, linked }) => {
+      const { directory, target, final } = await paths(mode);
+      const stage = sidecarStagingPath(final), bytes = '{"owner":"abandoned"}';
+      fs.writeFileSync(stage, bytes);
+      if (linked) fs.linkSync(stage, final);
+      const capability = await root(directory, { denyMutations: { paths: [stage] } });
+      vi.spyOn(process, "kill").mockImplementation(() => { throw Object.assign(new Error("absent"), { code: "ESRCH" }); });
+      const options = {
+        lockRoot: capability, payload: () => ({ owner: "new" }),
+        retry: { retries: 0 }, timeoutMs: 0,
+      };
+      const acquire = async () => kind === "async" ? await acquireFileLock(target, options) : acquireFileLockSync(target, options);
+      await expect(acquire()).rejects.toMatchObject({ code: "denied-path" });
+      expect(fs.readFileSync(stage, "utf8")).toBe(bytes);
+      expect(fs.statSync(stage).nlink).toBe(linked ? 2 : 1);
+      expect(fs.existsSync(final)).toBe(linked);
+    },
+  );
+}

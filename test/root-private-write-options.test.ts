@@ -4,15 +4,14 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { root, type Root } from "../src/root.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest } from "../src/native.js";
+import { __resetNativeLoaderForTest } from "../src/native.js";
 import * as compatibility from "../src/root-write-compatibility.js";
 import * as rootContext from "../src/root-context.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
-let nativeAvailable = false;
-try { nativeAvailable = Boolean(__loadBundledNativeForTest()); }
-catch (error) { if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error; }
+const nativeAvailable = Boolean(loadTestNative("required-env"));
 const modes = nativeAvailable ? ["off", "require"] as const : ["off"] as const;
 afterEach(() => {
   vi.restoreAllMocks();
@@ -63,27 +62,21 @@ for (const mode of modes) {
       return { directory, scoped: await root(directory, { durable: false, maxBytes: 0 }) };
     }
 
-    it.each(bufferedMethods)("%s ignores a stream byte cap in wider buffered options", async operation => {
-      const { directory, scoped } = await fixture();
-      const options = { durable: false, maxBytes: 0 };
-      await buffered(scoped, operation, options);
-      await complete(directory, operation);
-    });
-
-    it.each(["write", "writeJson"] as const)("%s does not select private creation from a wider options bag", async operation => {
-      const { directory, scoped } = await fixture();
-      const options = { durable: false, mode: 0o644, private: true };
-      await buffered(scoped, operation, options);
-      await complete(directory, operation);
-      if (process.platform !== "win32") expect((await fs.stat(path.join(directory, "target"))).mode & 0o777).toBe(0o644);
-    });
-
-    it.each(["write", "writeJson"] as const)("%s ignores create-only atomic metadata", async operation => {
-      const { directory, scoped } = await fixture();
-      const options = { durable: false, atomic: "snapshot" };
-      await buffered(scoped, operation, options);
-      await complete(directory, operation);
-    });
+    const writes = ["write", "writeJson"] as const;
+    for (const [title, methods, extra] of [
+      ["%s ignores a stream byte cap in wider buffered options", bufferedMethods, { maxBytes: 0 }],
+      ["%s does not select private creation from a wider options bag", writes, { mode: 0o644, private: true }],
+      ["%s ignores create-only atomic metadata", writes, { atomic: "snapshot" }],
+    ] as const) {
+      it.each(methods)(title, async operation => {
+        const { directory, scoped } = await fixture();
+        await buffered(scoped, operation, { durable: false, ...extra });
+        await complete(directory, operation);
+        if ("mode" in extra && process.platform !== "win32") {
+          expect((await fs.stat(path.join(directory, "target"))).mode & 0o777).toBe(0o644);
+        }
+      });
+    }
 
     it.skipIf(process.platform === "win32" && mode === "off").each(["write", "writeJson"] as const)("%s ignores strictFileSync on a pinned-writer route", async operation => {
       const { directory, scoped } = await fixture();

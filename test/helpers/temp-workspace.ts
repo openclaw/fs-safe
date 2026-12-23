@@ -1,7 +1,8 @@
-import fsSync from "node:fs";
+import fsSync, { type BigIntStats } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, vi } from "vitest";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../../src/native-config.js";
-import { __resetNativeLoaderForTest } from "../../src/native.js";
+import { __loadBundledNativeForTest, __resetNativeLoaderForTest } from "../../src/native.js";
 import { tempWorkspace, tempWorkspaceSync, type TempWorkspaceOptions } from "../../src/temp.js";
 import * as cleanup from "../../src/temp-cleanup.js";
 import { useRealTempDirs } from "./vitest.js";
@@ -45,8 +46,12 @@ export function workspaceCreators(variant: "sync" | "async") {
 }
 
 export function useWorkspaceFixture() {
-  const fixture = useRealTempDirs();
   beforeEach(() => configureFsSafeNative({ mode: "off" }));
+  return useCleanupFixture();
+}
+
+export function useCleanupFixture() {
+  const fixture = useRealTempDirs();
   afterEach(() => {
     vi.restoreAllMocks();
     cleanup.__cleanupRegisteredTempPathsForTest();
@@ -54,4 +59,40 @@ export function useWorkspaceFixture() {
     __resetFsSafeNativeConfigForTest();
   });
   return fixture;
+}
+
+export function isWorkspaceChild(rootDir: string, name: unknown): name is string {
+  return typeof name === "string" && path.dirname(name) === rootDir &&
+    path.basename(name).startsWith("workspace-");
+}
+
+export function observeFirstChild(rootDir: string, inspect: (dir: string, stat: BigIntStats) => void) {
+  const lstat = fsSync.lstatSync.bind(fsSync);
+  let observed = false;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
+    const stat = lstat(name, options);
+    if (!observed && isWorkspaceChild(rootDir, name) && typeof stat?.ino === "bigint") {
+      observed = true;
+      inspect(name, stat as BigIntStats);
+    }
+    return stat;
+  });
+}
+
+type SafeIdentity = Readonly<{ dev: number; ino: number }>;
+
+export function projectSafeIdentity(
+  stat: { dev: number | bigint; ino: number | bigint },
+  identity: SafeIdentity,
+): void {
+  stat.dev = typeof stat.dev === "bigint" ? BigInt(identity.dev) : identity.dev;
+  stat.ino = typeof stat.ino === "bigint" ? BigInt(identity.ino) : identity.ino;
+}
+
+export function bundledCleanupBinding() {
+  try {
+    return __loadBundledNativeForTest();
+  } catch {
+    return undefined;
+  }
 }

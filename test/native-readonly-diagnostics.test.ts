@@ -18,6 +18,52 @@ afterEach(() => {
   __resetFsSafeNativeConfigForTest();
 });
 
+it.runIf(native?.openBeneath && native.createStagedFile && process.getuid?.() !== 0)(
+  "retains the attempted path and errno when a profile is not writable", async () => {
+    configureFsSafeNative({ mode: "require" });
+    const directory = await fsp.realpath(await tempRoot("fs-safe-profile-"));
+    const target = path.join(directory, "config.json");
+    await fsp.writeFile(target, "{}");
+    const scoped = await root(directory);
+    const manager = createFileLockManager(`profile:${directory}`);
+    const denied = {
+      code: "EACCES", errno: 13, syscall: "open", path: expect.stringContaining(directory + path.sep),
+      message: expect.stringContaining(`EACCES: permission denied, open '${directory}/`),
+    };
+    await fsp.chmod(directory, 0o555);
+    try {
+      const lock = manager.acquire(target, { payload: () => ({ pid: process.pid }) });
+      await expect(lock).rejects.toMatchObject(denied);
+      await expect(lock).rejects.toThrow(/open.*os error 13/i);
+      await expect(lock).rejects.not.toThrow(/\.fs-safe-lock-.*\.fs-safe-lock-/);
+      await expect(scoped.write("config.json", "updated", { mkdir: false, overwrite: true })).rejects.toMatchObject({
+        code: "invalid-path", cause: denied,
+      });
+      if (process.platform === "linux") {
+        await expect(scoped.copyIn("copy.json", target, { clone: "auto" })).rejects.toMatchObject({
+          code: "helper-failed", cause: denied,
+        });
+      }
+    } finally {
+      await fsp.chmod(directory, 0o700);
+    }
+    expect(manager.heldEntries()).toEqual([]);
+    expect(await fsp.readdir(directory)).toEqual(["config.json"]);
+    expect(await fsp.readFile(target, "utf8")).toBe("{}");
+  },
+);
+
+it.runIf(native?.openBeneath)("retains native open diagnostics for a missing child", async () => {
+  const directory = await tempRoot("fs-safe-open-missing-");
+  const parent = fs.openSync(directory, fs.constants.O_RDONLY);
+  try {
+    const flags = fs.constants.O_RDONLY;
+    expect(() => native!.openBeneath!(parent, "missing", flags)).toThrow(expect.objectContaining({
+      code: "ENOENT", errno: expect.any(Number), path: "missing", operation: "openBeneath", flags,
+    }));
+  } finally { fs.closeSync(parent); }
+});
+
 it("names a read-only native lock creation without retrying or acquiring ownership", async () => {
   const directory = await tempRoot("fs-safe-readonly-lock-");
   const target = path.join(directory, "state\nname\nlock");
@@ -93,11 +139,13 @@ it.runIf(native?.createStagedFile)("keeps the Root lock error contract and names
   expect(await fsp.readdir(directory)).toEqual([]);
 });
 
-it.runIf(native?.copyFileExclusive)("names a read-only native copy stage before wrapping its error", async () => {
+it.runIf(native?.copyFileExclusive).each(["EROFS", "EIO"])("attributes only native copy stage failures (%s)", async code => {
   const directory = await fsp.realpath(await tempRoot("fs-safe-readonly-copy-"));
   const source = path.join(directory, "source");
   await fsp.writeFile(source, "source bytes");
-  const failure = Object.assign(new Error("create copy destination: read-only"), { code: "EROFS", errno: 30 });
+  const failure = code === "EROFS"
+    ? Object.assign(new Error("create copy destination: read-only"), { code, errno: 30 })
+    : Object.assign(new Error("retain copy source"), { code, errno: 5 });
   let stagePath: string | undefined;
   let attempts = 0;
   __setNativeLoaderForTest(() => ({
@@ -113,7 +161,12 @@ it.runIf(native?.copyFileExclusive)("names a read-only native copy stage before 
   const caught = await scoped.copyIn("target", source).catch((error: unknown) => error);
   expect(caught).toMatchObject({ code: "helper-failed", message: "native file copy failed", cause: failure });
   expect(stagePath).toBeDefined();
-  expect(failure).toMatchObject({ code: "EROFS", errno: 30, path: stagePath, syscall: "open" });
+  if (code === "EROFS") {
+    expect(failure).toMatchObject({ code, errno: 30, path: stagePath, syscall: "open" });
+  } else {
+    expect(failure).not.toHaveProperty("path");
+    expect(failure.message).toBe("retain copy source");
+  }
   expect(attempts).toBe(1);
   expect(await fsp.readdir(directory)).toEqual(["source"]);
   expect(await fsp.readFile(source, "utf8")).toBe("source bytes");
@@ -152,3 +205,22 @@ it.runIf(process.platform !== "win32" && native?.copyFileExclusiveSync && native
     expect(await fsp.readdir(directory)).toEqual(["source"]);
     expect(await fsp.readFile(source, "utf8")).toBe("source bytes");
   });
+
+it.runIf(native?.copyFileExclusive)("preserves a transfer errno without calling it an open failure", async () => {
+  const directory = await fsp.realpath(await tempRoot("fs-safe-copy-errno-"));
+  const source = path.join(directory, "source");
+  await fsp.writeFile(source, "contents");
+  __setNativeLoaderForTest(() => ({
+    ...native!,
+    async copyFileExclusive(...args) {
+      const result = await native!.copyFileExclusive!(...args);
+      return { ...result, errorCode: "ENOSPC", errorMessage: "write copy", errorErrno: 28 };
+    },
+  }));
+  configureFsSafeNative({ mode: "require" });
+  const scoped = await root(directory);
+  await expect(scoped.copyIn("target", source)).rejects.toMatchObject({
+    code: "helper-failed", cause: { code: "ENOSPC", errno: 28, message: "write copy" },
+  });
+  expect(await fsp.readdir(directory)).toEqual(["source"]);
+});

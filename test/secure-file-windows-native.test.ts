@@ -8,7 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   NativeBinding,
   NativeWindowsDescriptorSecurityFacts,
-  NativeWindowsSecurityFacts,
 } from "../src/native-binding.js";
 import {
   configureFsSafeNative,
@@ -22,6 +21,7 @@ import {
 } from "../src/native.js";
 import { readSecureFile } from "../src/secure-file.js";
 import { resolveWindowsSystemCommand } from "../src/windows-command.js";
+import { identity, security as safeSecurity } from "./helpers/windows-security.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -41,25 +41,7 @@ const nativeSupported = typeof realNative?.inspectWindowsSecureFileHandle === "f
 
 function exactIdentity(fd: number): string {
   const stat = fsSync.fstatSync(fd, { bigint: true });
-  return `${stat.dev.toString(16).padStart(8, "0")}:${stat.ino.toString(16).padStart(16, "0")}`;
-}
-
-function safeSecurity(): NativeWindowsSecurityFacts {
-  return {
-    ownerSid: "s-1-5-21-42",
-    currentUserSid: "s-1-5-21-42",
-    ownerClass: "current-user",
-    worldWritable: false,
-    groupWritable: false,
-    worldReadable: false,
-    groupReadable: false,
-    fallbackRequired: false,
-    daclPresent: true,
-    isLocal: true,
-    aceListComplete: true,
-    unsupportedAceTypes: [],
-    aces: [],
-  };
+  return identity(stat.dev, stat.ino);
 }
 
 async function privateFile(name: string): Promise<string> {

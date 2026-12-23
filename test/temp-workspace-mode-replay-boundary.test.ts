@@ -1,37 +1,21 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
+import { describe, expect, it, vi } from "vitest";
+import { tempWorkspaceSync } from "../src/temp.js";
 import * as cleanup from "../src/temp-cleanup.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
-import { observeSyncOpen, tempWorkspaceSyncWithUmask022 } from "./helpers/temp-workspace.js";
+import {
+  isWorkspaceChild, observeSyncOpen, tempWorkspaceSyncWithUmask022, useWorkspaceFixture, workspaceCreators,
+} from "./helpers/temp-workspace.js";
 
-const { tempRoot } = useRealTempDirs();
+const { tempRoot } = useWorkspaceFixture();
 const supportsDirectRequestedMode = process.platform === "linux" || process.platform === "darwin";
-
-beforeEach(() => configureFsSafeNative({ mode: "off" }));
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanup.__cleanupRegisteredTempPathsForTest();
-  __resetFsSafeNativeConfigForTest();
-});
 
 for (const variant of ["async", "sync"] as const) {
   const supportsReplay = process.platform === "linux" ||
     (process.platform === "darwin" && variant === "sync");
   describe.runIf(supportsReplay)(`${variant} temp workspace mode replay boundary`, () => {
-    async function create(rootDir: string) {
-      const options = { rootDir, prefix: "workspace-", dirMode: 0o750 };
-      if (variant === "async") return await tempWorkspace(options);
-      const previous = process.umask(0o077);
-      try {
-        return tempWorkspaceSync(options);
-      } finally {
-        process.umask(previous);
-      }
-    }
+    const { createWithModeCorrection: create } = workspaceCreators(variant);
 
     it("rejects a parent replacement after child validation and before chmod", async () => {
       const base = await tempRoot("fs-safe-workspace-mode-parent-replay-");
@@ -44,8 +28,7 @@ for (const variant of ["async", "sync"] as const) {
       const lstat = fsSync.lstatSync.bind(fsSync);
       vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
         const stat = lstat(name, options);
-        if (typeof name === "string" && path.dirname(name) === rootDir &&
-          path.basename(name).startsWith("workspace-")) {
+        if (isWorkspaceChild(rootDir, name)) {
           child = name;
           childObservations += 1;
           if (childObservations === replayObservation) {
@@ -77,12 +60,12 @@ for (const variant of ["async", "sync"] as const) {
       const lstat = fsSync.lstatSync.bind(fsSync);
       const lstatSpy = vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
         const stat = lstat(name, options);
-        if (typeof name === "string" && path.dirname(name) === rootDir &&
-          path.basename(name).startsWith("workspace-")) {
+        const parentObserved = name === rootDir;
+        if (isWorkspaceChild(rootDir, name)) {
           child = name;
           childObservations += 1;
           if (childObservations === validatedObservation) modeTargetValidated = true;
-        } else if (name === rootDir && modeTargetValidated && !replaced) {
+        } else if (parentObserved && modeTargetValidated && !replaced) {
           replacementChild = child;
           originalChild = `${replacementChild}.original`;
           fsSync.renameSync(replacementChild, originalChild);
@@ -116,24 +99,22 @@ for (const variant of ["async", "sync"] as const) {
         let exactFstats = 0;
         let numericFstats = 0;
         let initialMode: number | undefined;
-        const isChild = (name: unknown): name is string => typeof name === "string" &&
-          path.dirname(name) === rootDir && path.basename(name).startsWith("workspace-");
         const mkdir = fsSync.mkdirSync.bind(fsSync);
         vi.spyOn(fsSync, "mkdirSync").mockImplementation((...args) => {
           const result = mkdir(...args);
-          if (isChild(args[0])) initialMode = fsSync.statSync(args[0]).mode & 0o7777;
+          if (isWorkspaceChild(rootDir, args[0])) initialMode = fsSync.statSync(args[0]).mode & 0o7777;
           return result;
         });
         observeSyncOpen((args, fd) => {
-          if (isChild(args[0])) {
+          if (isWorkspaceChild(rootDir, args[0])) {
             child = args[0];
             childFd = fd;
           }
         });
         const lstat = fsSync.lstatSync.bind(fsSync);
         const lstatSpy = vi.spyOn(fsSync, "lstatSync").mockImplementation((name, options) => {
-          const stat = lstat(name, options);
-          if (!isChild(name)) return stat;
+          const stat = lstat(name, options)!;
+          if (!isWorkspaceChild(rootDir, name)) return stat;
           if (options?.bigint === true && typeof stat.dev === "bigint") {
             exactLstats += 1;
             stat.dev = unsafe;

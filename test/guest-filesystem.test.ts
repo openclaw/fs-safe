@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE } from "../src/guest.js";
-import { runGuest } from "./helpers/guest-filesystem.js";
+import { guestSuccess, runGuest } from "./helpers/guest-filesystem.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -66,7 +66,6 @@ describe.skipIf(process.platform === "win32")("guest parent creation races", () 
         competingParentSetup("directory"),
       );
 
-      expect(result.error).toBeUndefined();
       expect(result.status, result.stderr.toString()).toBe(0);
       expect(result.stderr.toString()).toContain("competing parent created");
       const nested = path.join(workspace, "raced", "nested");
@@ -99,8 +98,6 @@ describe.skipIf(process.platform === "win32")("guest parent creation races", () 
       competingParentSetup(kind),
     );
 
-    expect(result.error).toBeUndefined();
-    expect(result.signal).toBeNull();
     expect(result.status).toBe(1);
     expect(result.stderr.toString()).toContain("competing parent created");
     expect(result.stderr.toString()).toMatch(/NotADirectoryError|Not a directory|Too many levels/i);
@@ -121,9 +118,6 @@ describe.skipIf(process.platform === "win32")("guest parent creation races", () 
       const workspace = await tempRoot("fs-safe-guest-no-mkdir-");
       await fs.writeFile(path.join(workspace, "source.txt"), "payload");
       const result = runGuest(parentCreationArgs(operation, workspace, "0"));
-
-      expect(result.error).toBeUndefined();
-      expect(result.signal).toBeNull();
       expect(result.status).toBe(1);
       expect(result.stderr.toString()).toContain("FileNotFoundError");
       expect(await fs.readdir(workspace)).toEqual(["source.txt"]);
@@ -168,8 +162,6 @@ describe.skipIf(process.platform === "win32")("guest parent creation races", () 
       const result = runGuest(parentCreationArgs("write", workspace),
         kind === "directory" ? "payload" : undefined, setup);
 
-      expect(result.error).toBeUndefined();
-      expect(result.signal).toBeNull();
       expect(result.stderr.toString().match(/competing parent created/g)).toHaveLength(1);
       expect(result.stderr.toString()).toContain("competing parent changed");
       expect(result.status).toBe(kind === "directory" ? 0 : 1);
@@ -207,8 +199,6 @@ describe.skipIf(process.platform === "win32")("guest parent creation races", () 
       "os.mkdir = fail_parent_mkdir",
     ].join("\n");
     const result = runGuest(parentCreationArgs("create", workspace), undefined, setup);
-    expect(result.error).toBeUndefined();
-    expect(result.signal).toBeNull();
     expect(result.status).toBe(1);
     expect(result.stderr.toString().trimEnd().split("\n").at(-1))
       .toBe(`${exception}: [Errno ${code}] injected mkdir failure: 'raced'`);
@@ -220,45 +210,31 @@ describe.skipIf(process.platform === "win32")("guest filesystem protocol", () =>
   it("round-trips binary bytes and literal POSIX names across filesystem operations", async () => {
     // Instrumented macOS runs can exceed five seconds in an individual guest operation.
     const run = (args: string[], input?: Buffer | string) =>
-      runGuest(args, input, undefined, ROUND_TRIP_CHILD_TIMEOUT_MS);
+      guestSuccess(args, input, undefined, ROUND_TRIP_CHILD_TIMEOUT_MS);
     const root = await tempRoot("fs-safe-guest-roundtrip-");
     const basename = "-quoted ' name:$()\\literal.bin";
     const payload = Buffer.alloc(128 * 1024 + 17);
     for (let index = 0; index < payload.length; index += 1) payload[index] = index % 256;
 
-    const write = run(["write", root, "nested", basename, "1"], payload);
-    expect(write.error).toBeUndefined();
-    expect(write.status, write.stderr.toString()).toBe(0);
+    run(["write", root, "nested", basename, "1"], payload);
     const read = run(["read", root, "nested", basename, String(payload.length)]);
-    expect(read.error).toBeUndefined();
-    expect(read.status, read.stderr.toString()).toBe(0);
-    expect(read.stdout).toEqual(payload);
+    expect(read).toEqual(payload);
 
-    const copy = run(["copy", root, "nested", basename, root, "copies", "copy.bin", "1"]);
-    expect(copy.error).toBeUndefined();
-    expect(copy.status, copy.stderr.toString()).toBe(0);
-    const rename = run(["rename", root, "copies", "copy.bin", root, "moved", "copy.bin", "1"]);
-    expect(rename.error).toBeUndefined();
-    expect(rename.status, rename.stderr.toString()).toBe(0);
+    run(["copy", root, "nested", basename, root, "copies", "copy.bin", "1"]);
+    run(["rename", root, "copies", "copy.bin", root, "moved", "copy.bin", "1"]);
     expect(await fs.readFile(path.join(root, "moved", "copy.bin"))).toEqual(payload);
     await expect(fs.lstat(path.join(root, "copies", "copy.bin"))).rejects.toMatchObject({ code: "ENOENT" });
 
-    const mkdir = run(["mkdirp", root, "moved/deeper"]);
-    expect(mkdir.error).toBeUndefined();
-    expect(mkdir.status, mkdir.stderr.toString()).toBe(0);
+    run(["mkdirp", root, "moved/deeper"]);
     await fs.symlink("deeper", path.join(root, "moved", "alias"));
     const listing = run(["readdir", root, "moved"]);
-    expect(listing.error).toBeUndefined();
-    expect(listing.status, listing.stderr.toString()).toBe(0);
-    expect(JSON.parse(listing.stdout.toString()).sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))).toEqual([
+    expect(JSON.parse(listing.toString()).sort((a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name))).toEqual([
       { name: "alias", isDirectory: false, isFile: false },
       { name: "copy.bin", isDirectory: false, isFile: true },
       { name: "deeper", isDirectory: true, isFile: false },
     ]);
 
-    const remove = run(["remove", root, "", "moved", "1", "0"]);
-    expect(remove.error).toBeUndefined();
-    expect(remove.status, remove.stderr.toString()).toBe(0);
+    run(["remove", root, "", "moved", "1", "0"]);
     await expect(fs.lstat(path.join(root, "moved"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await fs.readFile(path.join(root, "nested", basename))).toEqual(payload);
   }, 7 * ROUND_TRIP_CHILD_TIMEOUT_MS + 5_000);
@@ -272,15 +248,11 @@ describe.skipIf(process.platform === "win32")("guest filesystem protocol", () =>
     await fs.writeFile(target, "before");
     await fs.chmod(target, mode);
 
-    const write = runGuest(["write", root, "", basename, "0"], "after");
-    expect(write.error).toBeUndefined();
-    expect(write.status, write.stderr.toString()).toBe(0);
+    guestSuccess(["write", root, "", basename, "0"], "after");
     expect(await fs.readFile(target, "utf8")).toBe("after");
     expect((await fs.stat(target)).mode & 0o777).toBe(mode);
 
-    const copy = runGuest(["copy", root, "", basename, root, "", "copy", "0"]);
-    expect(copy.error).toBeUndefined();
-    expect(copy.status, copy.stderr.toString()).toBe(0);
+    guestSuccess(["copy", root, "", basename, root, "", "copy", "0"]);
     expect((await fs.stat(path.join(root, "copy"))).mode & 0o777).toBe(mode);
     expect((await fs.readdir(root)).sort()).toEqual([basename, "copy"].sort());
   });
@@ -292,10 +264,7 @@ describe.skipIf(process.platform === "win32")("guest filesystem protocol", () =>
   ])("reads $name at the byte limit", async ({ content, limit }) => {
     const root = await tempRoot("fs-safe-guest-bounded-");
     await fs.writeFile(path.join(root, "value"), content);
-    const result = runGuest(["read", root, "", "value", String(limit)]);
-    expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr.toString()).toBe(0);
-    expect(result.stdout).toEqual(Buffer.from(content));
+    expect(guestSuccess(["read", root, "", "value", String(limit)])).toEqual(Buffer.from(content));
   });
 
   it.each(["oversized", "growth", "negative"])("rejects %s bounded reads", async (scenario) => {
@@ -316,7 +285,6 @@ describe.skipIf(process.platform === "win32")("guest filesystem protocol", () =>
       "os.fstat = fstat_then_grow",
     ].join("\n") : undefined;
     const result = runGuest(["read", root, "", "value", scenario === "negative" ? "-1" : scenario === "growth" ? "5" : "4"], undefined, setup);
-    expect(result.error).toBeUndefined();
     expect(result.status).not.toBe(0);
     expect(result.stdout).toHaveLength(0);
     expect(result.stderr.toString()).toContain(scenario === "negative" ? "non-negative" : "bounded read limit");
@@ -325,7 +293,6 @@ describe.skipIf(process.platform === "win32")("guest filesystem protocol", () =>
   it.each(["", "missing-parent"])("reserves missing-read status for parent %j", async (parent) => {
     const root = await tempRoot("fs-safe-guest-missing-");
     const result = runGuest(["read", root, parent, "missing"]);
-    expect(result.error).toBeUndefined();
     expect(GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE).toBe(2);
     expect(result.status).toBe(GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE);
     expect(result.stdout).toHaveLength(0);
@@ -334,7 +301,6 @@ describe.skipIf(process.platform === "win32")("guest filesystem protocol", () =>
   it.each(["", "missing-parent"])("checks negative read limits after parent admission and before leaf opening (%j)", async (parent) => {
     const root = await tempRoot("fs-safe-guest-read-limit-order-");
     const result = runGuest(["read", root, parent, "missing", "-1"]);
-    expect(result.error).toBeUndefined();
     expect(result.status).toBe(parent ? GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE : 1);
     expect(result.stdout).toHaveLength(0);
     if (!parent) expect(result.stderr.toString()).toContain("read limit must be non-negative");
@@ -364,10 +330,42 @@ describe.skipIf(process.platform === "win32")("guest basename admission", () => 
         "os.open = unexpected_open",
       ].join("\n");
       const result = runGuest(invocation, undefined, setup);
-      expect(result.error).toBeUndefined();
       expect(result.status).not.toBe(0);
       expect(result.stderr.toString()).toContain("invalid basename");
       expect(result.stderr.toString()).not.toContain("root opened before basename admission");
     }
   });
+});
+
+describe.skipIf(process.platform === "win32")("guest runtime dependencies", () => {
+  it.each(["write", "create", "copy", "cross-device directory move"])(
+    "%s works without Python cryptographic modules",
+    async (operation) => {
+      const root = await tempRoot("fs-safe-guest-runtime-");
+      const directory = operation === "cross-device directory move";
+      if (directory) await fs.mkdir(path.join(root, "source"));
+      const source = path.join(root, "source", ...(directory ? ["payload"] : []));
+      await fs.writeFile(source, "payload");
+      const setup = [
+        // The filesystem protocol needs OS randomness, not hashing or TLS.
+        "for module in ('hmac', 'hashlib', '_hashlib', 'ssl', '_ssl'):",
+        "    sys.modules[module] = None",
+        ...(directory ? [
+          "original_rename = os.rename",
+          "def cross_device(src, dst, **kwargs):",
+          "    if src == 'source':",
+          "        raise OSError(errno.EXDEV, 'simulated cross-device rename')",
+          "    return original_rename(src, dst, **kwargs)",
+          "os.rename = cross_device",
+        ] : []),
+      ].join("\n");
+      const args = operation === "write" || operation === "create"
+        ? [operation, root, "", "target", "0"]
+        : [directory ? "rename" : "copy", root, "", "source", root, "", "target", "0"];
+      guestSuccess(args, operation === "write" || operation === "create" ? "payload" : undefined, setup);
+      expect(await fs.readFile(path.join(root, "target", ...(directory ? ["payload"] : [])), "utf8"))
+        .toBe("payload");
+      expect((await fs.readdir(root)).sort()).toEqual(directory ? ["target"] : ["source", "target"]);
+    },
+  );
 });

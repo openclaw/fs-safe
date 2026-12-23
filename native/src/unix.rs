@@ -53,7 +53,7 @@ pub(crate) fn os_error(error: rustix::io::Errno, operation: &str) -> crate::Nati
         }
         _ => "EIO",
     };
-    native_error(code, format!("{operation}: {error}"))
+    native_error(code, format!("{operation}: {error}")).with_errno(error.raw_os_error())
 }
 
 pub fn close_owned_fd(fd: i32) -> NativeResult<()> {
@@ -486,6 +486,7 @@ pub fn read_at(reader: &IndependentReader, buffer: &mut [u8], offset: u64) -> Na
 pub(crate) fn create_exclusive_target(root_fd: i32, rel_path: &str) -> NativeResult<OwnedFd> {
     let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC;
     open_owned_beneath(root_fd, rel_path, flags.bits() as i32)
+        .map_err(|error| error.with_open_context(rel_path, "createCopyStage", flags.bits() as i32))
 }
 
 pub(crate) fn validate_child_basename(name: &str) -> NativeResult<()> {
@@ -1496,7 +1497,10 @@ mod macos {
     static RESOLVE_BENEATH_AVAILABLE: OnceLock<bool> = OnceLock::new();
 
     fn last_error(operation: &str) -> crate::NativeError {
-        let error = std::io::Error::last_os_error();
+        open_error(operation, std::io::Error::last_os_error())
+    }
+
+    fn open_error(operation: &str, error: std::io::Error) -> crate::NativeError {
         let code = match error.raw_os_error() {
             Some(libc::EEXIST) => "EEXIST",
             Some(libc::ENOENT) => "ENOENT",
@@ -1506,7 +1510,7 @@ mod macos {
             Some(libc::EPERM) => "EPERM",
             _ => "EIO",
         };
-        native_error(code, format!("{operation}: {error}"))
+        native_error(code, format!("{operation}: {error}")).with_errno(error.raw_os_error().unwrap_or(libc::EIO))
     }
 
     fn root_path(fd: RawFd) -> NativeResult<String> {
@@ -1664,7 +1668,7 @@ mod macos {
             if !matches!(errno, Some(libc::ELOOP) | Some(libc::ENOTDIR))
                 || (is_final && flags & libc::O_NOFOLLOW != 0)
             {
-                return Err(last_error("open path beneath root"));
+                return Err(open_error("open path beneath root", error));
             }
             followed += 1;
             if followed > MAX_SYMLINKS {
@@ -1672,17 +1676,7 @@ mod macos {
             }
             let target = match read_link(current.as_raw_fd(), &name) {
                 Ok(target) => target,
-                Err(_) => {
-                    let code = if errno == Some(libc::ENOTDIR) {
-                        "ENOTDIR"
-                    } else {
-                        "ELOOP"
-                    };
-                    return Err(native_error(
-                        code,
-                        format!("open path beneath root: {error}"),
-                    ));
-                }
+                Err(_) => return Err(open_error("open path beneath root", error)),
             };
             let resolved = if target.starts_with('/') {
                 absolute_target_segments(root_fd, &target)?

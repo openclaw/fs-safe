@@ -15,6 +15,21 @@ export function managerState<H = unknown>(key: string): ManagerState<H> {
   return managers.get(key)!;
 }
 
+export function syncHeldLocks(): Map<string, unknown> {
+  return Reflect.get(globalThis, Symbol.for("fsSafe.syncSidecarLocks"));
+}
+
+export function syncAdmissions(): Map<string, object> {
+  return Reflect.get(globalThis, Symbol.for("fsSafe.syncSidecarLockAdmissions"));
+}
+
+export function clearSyncAdmission() {
+  const cleanup = Reflect.get(globalThis, Symbol.for("fsSafe.syncSidecarLockCleanupHandler"));
+  cleanup?.();
+  syncHeldLocks()?.clear();
+  syncAdmissions()?.clear();
+}
+
 export async function rejection(promise: Promise<unknown>): Promise<unknown> {
   return await promise.then(
     () => { throw new Error("expected acquisition to reject"); },

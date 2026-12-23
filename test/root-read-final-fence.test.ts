@@ -208,22 +208,24 @@ itPosix.each([
   }
 });
 
-itPosix("closes without reading when the fresh canonical target disappears", async () => {
-  const fixture = await replacementFixture("fs-safe-root-read-final-missing-");
-  const observed = observeOpenedHandle(fixture.filePath);
+function disappearAtFinalFence(filePath: string) {
   const realpath = realpathOwner.realpathNative;
   let finalFence = false;
   vi.spyOn(realpathOwner, "realpathNative").mockImplementation(async (...args) => {
-    if (finalFence && String(args[0]) === fixture.filePath) {
+    if (finalFence && String(args[0]) === filePath) {
       throw Object.assign(new Error("final canonical target disappeared"), { code: "ENOENT" });
     }
     return realpath(...args);
   });
+  return () => { finalFence = true; };
+}
+
+itPosix("closes without reading when the fresh canonical target disappears", async () => {
+  const fixture = await replacementFixture("fs-safe-root-read-final-missing-");
+  const observed = observeOpenedHandle(fixture.filePath);
   __setFsSafeTestHooksForTest({
     afterOpen: observed.hook,
-    beforeRootReadFinalFence() {
-      finalFence = true;
-    },
+    beforeRootReadFinalFence: disappearAtFinalFence(fixture.filePath),
   });
 
   await expect(fixture.scoped.readText(fixture.relativePath)).rejects.toMatchObject({ code: "not-found" });
@@ -233,25 +235,15 @@ itPosix("closes without reading when the fresh canonical target disappears", asy
 itPosix("preserves a fresh canonical failure when descriptor close also fails", async () => {
   const fixture = await replacementFixture("fs-safe-root-read-final-close-failure-");
   const observed = observeOpenedHandle(fixture.filePath);
-  const realpath = realpathOwner.realpathNative;
   const closeFailure = new Error("injected close failure");
-  let finalFence = false;
   let actualClose: (() => Promise<void>) | undefined;
-  vi.spyOn(realpathOwner, "realpathNative").mockImplementation(async (...args) => {
-    if (finalFence && String(args[0]) === fixture.filePath) {
-      throw Object.assign(new Error("final canonical target disappeared"), { code: "ENOENT" });
-    }
-    return realpath(...args);
-  });
   __setFsSafeTestHooksForTest({
     afterOpen(candidate, handle) {
       actualClose = handle.close.bind(handle);
       observed.hook(candidate, handle);
       observed.close!.mockRejectedValueOnce(closeFailure);
     },
-    beforeRootReadFinalFence() {
-      finalFence = true;
-    },
+    beforeRootReadFinalFence: disappearAtFinalFence(fixture.filePath),
   });
 
   try {

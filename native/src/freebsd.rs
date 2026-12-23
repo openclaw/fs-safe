@@ -1,4 +1,4 @@
-use napi::{Env, Error, Result, Status};
+use napi::{Env, Result};
 use napi_derive::napi;
 
 fn close(fd: i32) -> std::result::Result<(), rustix::io::Errno> {
@@ -12,14 +12,11 @@ fn close(fd: i32) -> std::result::Result<(), rustix::io::Errno> {
 
 #[napi(js_name = "closeOwnedFd")]
 pub fn close_owned_fd(env: Env, fd: i32) -> Result<()> {
-    close(fd).map_err(|error| {
+    crate::into_napi(env, close(fd).map_err(|error| {
         let code = if error == rustix::io::Errno::BADF { "EBADF" } else { "EIO" };
-        let message = format!("close native-owned file descriptor: {error}");
-        match env.throw_error(&message, Some(code)) {
-            Ok(()) => Error::new(Status::PendingException, message),
-            Err(error) => error,
-        }
-    })
+        crate::native_error(code, format!("close native-owned file descriptor: {error}"))
+            .with_errno(error.raw_os_error())
+    }))
 }
 
 #[cfg(test)]
