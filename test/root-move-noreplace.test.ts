@@ -22,6 +22,13 @@ afterEach(() => {
   __resetNativeLoaderForTest();
 });
 
+function installAdapter(...args: Parameters<typeof noReplaceAdapter>) {
+  const adapter = noReplaceAdapter(...args);
+  __setNativeLoaderForTest(() => adapter.binding);
+  configureFsSafeNative({ mode: "require" });
+  return adapter;
+}
+
 it("snapshots overwrite before awaited move admission", async () => {
   const directory = await tempRoot("fs-safe-root-move-overwrite-snapshot-");
   const source = path.join(directory, "source");
@@ -49,16 +56,19 @@ it("snapshots overwrite before awaited move admission", async () => {
   expect(await fs.readFile(target, "utf8")).toBe("existing target");
 });
 
-it("preserves a competitor target created after no-replace move admission", async () => {
-  const directory = await tempRoot("fs-safe-root-move-race-");
+async function separateParents() {
+  const directory = await tempRoot("fs-safe-root-move-parents-");
   await fs.mkdir(path.join(directory, "incoming"));
   await fs.mkdir(path.join(directory, "archive"));
   const source = path.join(directory, "incoming", "source.txt");
   const target = path.join(directory, "archive", "target.txt");
   await fs.writeFile(source, "source");
-  const adapter = noReplaceAdapter(directory);
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  return { directory, source, target };
+}
+
+it("preserves a competitor target created after no-replace move admission", async () => {
+  const { directory, source, target } = await separateParents();
+  const adapter = installAdapter(directory);
   __setFsSafeTestHooksForTest({
     beforeRootFallbackMutation: async (operation) => {
       if (operation !== "move") return;
@@ -77,16 +87,9 @@ it("preserves a competitor target created after no-replace move admission", asyn
 });
 
 it("dispatches successful no-replace moves through admitted native parent descriptors", async () => {
-  const directory = await tempRoot("fs-safe-root-move-native-");
-  await fs.mkdir(path.join(directory, "incoming"));
-  await fs.mkdir(path.join(directory, "archive"));
-  const source = path.join(directory, "incoming", "source.txt");
-  const target = path.join(directory, "archive", "target.txt");
-  await fs.writeFile(source, "source");
+  const { directory, source, target } = await separateParents();
   const events: string[] = [];
-  const adapter = noReplaceAdapter(directory, () => events.push("renameNoReplace"));
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  const adapter = installAdapter(directory, () => events.push("renameNoReplace"));
 
   const scoped = await root(directory);
   await scoped.move("incoming/source.txt", "archive/target.txt", {
@@ -108,9 +111,7 @@ it("dispatches successful no-replace moves through admitted native parent descri
 it("reuses the retained Root for an exact same-parent move", async () => {
   const directory = await tempRoot("fs-safe-root-move-same-parent-");
   await fs.writeFile(path.join(directory, "source.txt"), "source");
-  const adapter = noReplaceAdapter(directory);
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  const adapter = installAdapter(directory);
 
   const scoped = await root(directory);
   await scoped.move("source.txt", "target.txt");
@@ -128,9 +129,7 @@ it("keeps the requested basename under an admitted contained parent alias", asyn
   await fs.mkdir(actual);
   await fs.writeFile(path.join(actual, "source.txt"), "source");
   await fs.symlink(actual, path.join(directory, "alias"), process.platform === "win32" ? "junction" : "dir");
-  const adapter = noReplaceAdapter(directory);
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  const adapter = installAdapter(directory);
 
   const scoped = await root(directory);
   await scoped.move("alias/source.txt", "target.txt", {
@@ -148,49 +147,36 @@ it("keeps the requested basename under an admitted contained parent alias", asyn
   await expect(fs.readFile(path.join(directory, "target.txt"), "utf8")).resolves.toBe("source");
 });
 
-it("fails closed when no native no-replace move helper is available", async () => {
-  const directory = await tempRoot("fs-safe-root-move-unavailable-");
-  const source = path.join(directory, "source.txt");
-  const target = path.join(directory, "target.txt");
-  await fs.writeFile(source, "source");
-  const loader = vi.fn(() => noReplaceAdapter(directory).binding);
-  __setNativeLoaderForTest(loader);
-  configureFsSafeNative({ mode: "off" });
+for (const [mode, title] of [
+  ["off", "fails closed when no native no-replace move helper is available"],
+  ["require", "fails closed when the loaded binding lacks bounded parent admission"],
+] as const) {
+  it(title, async () => {
+    const directory = await tempRoot("fs-safe-root-move-unavailable-");
+    const source = path.join(directory, "source.txt");
+    const target = path.join(directory, "target.txt");
+    await fs.writeFile(source, "source");
+    const loader = vi.fn(() => noReplaceAdapter(directory).binding);
+    const renameNoReplace = vi.fn();
+    __setNativeLoaderForTest(mode === "off" ? loader :
+      () => ({ renameNoReplace, closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
+    configureFsSafeNative({ mode });
 
-  const scoped = await root(directory);
-  await expect(scoped.move("source.txt", "target.txt"))
-    .rejects.toMatchObject({ code: "helper-unavailable" });
+    const scoped = await root(directory);
+    await expect(scoped.move("source.txt", "target.txt"))
+      .rejects.toMatchObject({ code: "helper-unavailable" });
 
-  expect(loader).not.toHaveBeenCalled();
-  await expect(fs.readFile(source, "utf8")).resolves.toBe("source");
-  await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
-});
-
-it("fails closed when the loaded binding lacks bounded parent admission", async () => {
-  const directory = await tempRoot("fs-safe-root-move-unbounded-");
-  const source = path.join(directory, "source.txt");
-  const target = path.join(directory, "target.txt");
-  await fs.writeFile(source, "source");
-  const renameNoReplace = vi.fn();
-  __setNativeLoaderForTest(() => ({ renameNoReplace, closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
-  configureFsSafeNative({ mode: "require" });
-
-  const scoped = await root(directory);
-  await expect(scoped.move("source.txt", "target.txt"))
-    .rejects.toMatchObject({ code: "helper-unavailable" });
-
-  expect(renameNoReplace).not.toHaveBeenCalled();
-  await expect(fs.readFile(source, "utf8")).resolves.toBe("source");
-  await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
-});
+    expect(mode === "off" ? loader : renameNoReplace).not.toHaveBeenCalled();
+    await expect(fs.readFile(source, "utf8")).resolves.toBe("source");
+    await expect(fs.lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+}
 
 it("maps renameNoReplace EINVAL to helper-unavailable only at native dispatch", async () => {
   const directory = await tempRoot("fs-safe-root-move-unsupported-fs-");
   await fs.writeFile(path.join(directory, "source.txt"), "source");
   const nativeFailure = Object.assign(new Error("renameat2 unsupported by filesystem"), { code: "EINVAL" });
-  const adapter = noReplaceAdapter(directory, () => { throw nativeFailure; });
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  installAdapter(directory, () => { throw nativeFailure; });
 
   const scoped = await root(directory);
   await expect(scoped.move("source.txt", "target.txt")).rejects.toMatchObject({
@@ -210,9 +196,7 @@ it("preserves move and close failures without a global SuppressedError construct
   await fs.writeFile(path.join(directory, "source.txt"), "source");
   const operationFailure = Object.assign(new Error("rename failed"), { code: "EIO" });
   const closeFailure = Object.assign(new Error("close failed"), { code: "EIO" });
-  const adapter = noReplaceAdapter(directory, () => { throw operationFailure; });
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  installAdapter(directory, () => { throw operationFailure; });
   const realClose = fsSync.closeSync.bind(fsSync);
   let injectCloseFailure = true;
   vi.spyOn(fsSync, "closeSync").mockImplementation((fd) => {
@@ -262,9 +246,7 @@ it("keeps overwrite moves on the existing JavaScript rename path", async () => {
 it("dispatches no-replace directory moves through retained parents", async () => {
   const directory = await tempRoot("fs-safe-root-move-directory-");
   await fs.mkdir(path.join(directory, "source"));
-  const adapter = noReplaceAdapter(directory);
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
+  const adapter = installAdapter(directory);
 
   const scoped = await root(directory);
   await scoped.move("source", "target");
@@ -285,7 +267,7 @@ it.skipIf(process.platform === "win32").each(["source", "target"] as const)(
     await fs.writeFile(path.join(denied, "source"), "protected source");
     await fs.writeFile(path.join(incoming, "source"), "incoming source");
     let redirected = false;
-    const adapter = noReplaceAdapter(directory, undefined, relativePath => {
+    const adapter = installAdapter(directory, undefined, relativePath => {
       if (redirected || relativePath !== "allowed") return;
       fsSync.renameSync(allowed, path.join(directory, "parked-allowed"));
       // POSIX openBeneath permits contained ordinary symlinks; the denied
@@ -293,8 +275,6 @@ it.skipIf(process.platform === "win32").each(["source", "target"] as const)(
       fsSync.symlinkSync("denied", allowed, "dir");
       redirected = true;
     });
-    __setNativeLoaderForTest(() => adapter.binding);
-    configureFsSafeNative({ mode: "require" });
     const scoped = await root(directory, { denyMutations: { prefixes: [denied] } });
 
     await expect(scoped.move(
@@ -333,14 +313,12 @@ it.skipIf(process.platform === "win32").each(
   await fs.writeFile(alternateSource, "alternate source");
   await fs.writeFile(path.join(incoming, "source"), "incoming source");
   let redirected = false;
-  const adapter = noReplaceAdapter(directory, undefined, relativePath => {
+  const adapter = installAdapter(directory, undefined, relativePath => {
     if (redirected || (relativePath !== "allowed" && relativePath !== "allowed/deep")) return;
     fsSync.renameSync(allowed, path.join(directory, "parked-allowed"));
     fsSync.symlinkSync("alternate", allowed, "dir");
     redirected = true;
   });
-  __setNativeLoaderForTest(() => adapter.binding);
-  configureFsSafeNative({ mode: "require" });
   const scoped = await root(directory);
   const relativeParent = nested ? "allowed/deep" : "allowed";
   const pending = scoped.move(

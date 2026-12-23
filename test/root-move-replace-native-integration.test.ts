@@ -3,13 +3,12 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
-let native: NativeBinding | undefined;
-try { native = __loadBundledNativeForTest(); }
-catch (error) { if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error; }
+const native = loadTestNative("required-env");
 if (process.env.FS_SAFE_NATIVE_MODE === "require" && typeof native?.renameReplaceWithIdentity !== "function") {
   throw new Error("Native overwrite Root move tests require the host replacement binding");
 }
@@ -29,11 +28,15 @@ it("keeps auto overwrite move on its existing path with native replacement avail
   expect(nativeMutation).not.toHaveBeenCalled();
 });
 
+function nativeDirectory(prefix: string) {
+  __setNativeLoaderForTest(() => native!);
+  configureFsSafeNative({ mode: "require" });
+  return tempRoot(prefix);
+}
+
 describe.runIf(native?.renameReplaceWithIdentity)("native overwrite Root move", () => {
   it.each([undefined, "follow-parents-within-root"] as const)("rechecks an original source alias after the authority callback (%s)", async mutationSymlinks => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-move-alias-");
+    const directory = await nativeDirectory("fs-safe-native-move-alias-");
     const outside = await tempRoot("fs-safe-native-move-alias-outside-");
     await fs.mkdir(path.join(directory, "actual"));
     await fs.writeFile(path.join(directory, "actual/source"), "inside");
@@ -55,18 +58,14 @@ describe.runIf(native?.renameReplaceWithIdentity)("native overwrite Root move", 
   });
 
   it.skipIf(process.platform === "win32")("preserves invalid-rename errors instead of reporting missing native support", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-move-invalid-");
+    const directory = await nativeDirectory("fs-safe-native-move-invalid-");
     await fs.mkdir(path.join(directory, "source"));
     const scoped = await root(directory);
     await expect(scoped.move("source", "source/child", { overwrite: true })).rejects.toMatchObject({ code: "EINVAL" });
     expect(await fs.readdir(directory)).toEqual(["source"]);
   });
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("renames without requiring directory-content read access", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-move-search-");
+    const directory = await nativeDirectory("fs-safe-native-move-search-");
     await fs.writeFile(path.join(directory, "source"), "inside");
     const scoped = await root(directory);
     await fs.chmod(directory, 0o300);
@@ -97,9 +96,7 @@ describe.runIf(native?.renameReplaceWithIdentity)("native overwrite Root move", 
   });
 
   it("moves a directory over an empty directory", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-move-directory-");
+    const directory = await nativeDirectory("fs-safe-native-move-directory-");
     await fs.mkdir(path.join(directory, "source"));
     await fs.mkdir(path.join(directory, "target"));
     await fs.writeFile(path.join(directory, "source/value"), "inside");

@@ -30,11 +30,18 @@ async function fixture(content: string | Buffer = "complete source bytes") {
   const sourcePath = path.join(sourceDirectory, "input");
   const target = path.join(destinationDirectory, "target");
   await fs.writeFile(sourcePath, content);
+  const source = await root(sourceDirectory);
   return {
-    directory, sourceDirectory, destinationDirectory, sourcePath, target, content,
-    source: await root(sourceDirectory),
+    directory, sourceDirectory, destinationDirectory, sourcePath, target, content, source,
+    input: { root: source, relativePath: "input" },
     destination: await root(destinationDirectory),
   };
+}
+
+async function expectIndependentCopy(copy: Awaited<ReturnType<typeof fixture>>, content: Buffer) {
+  await fs.writeFile(copy.target, "independent destination");
+  expect((await fs.readFile(copy.sourcePath)).equals(content)).toBe(true);
+  expect(await fs.readdir(copy.destinationDirectory)).toEqual(["target"]);
 }
 
 function afterFirstSourceRead(sourcePath: string, afterRead: () => Promise<void> | void) {
@@ -73,24 +80,18 @@ describe("Root.copyIn source and clone options", () => {
         },
       });
 
-      await copy.destination.copyIn("target", source === "path" ? copy.sourcePath : {
-        root: copy.source, relativePath: "input",
-      }, { clone, mode: 0o640 });
+      await copy.destination.copyIn("target", source === "path" ? copy.sourcePath : copy.input, { clone, mode: 0o640 });
 
       expect(admitted?.fd).toBe(-1);
       expect((await fs.readFile(copy.target)).equals(content)).toBe(true);
       if (process.platform !== "win32") expect((await fs.stat(copy.target)).mode & 0o777).toBe(0o640);
-      await fs.writeFile(copy.target, "independent destination");
-      expect((await fs.readFile(copy.sourcePath)).equals(content)).toBe(true);
-      expect(await fs.readdir(copy.destinationDirectory)).toEqual(["target"]);
+      await expectIndependentCopy(copy, content);
     },
   );
 
   it("fails clone=always without native support before creating the destination", async () => {
     const copy = await fixture();
-    await expect(copy.destination.copyIn("nested/target", {
-      root: copy.source, relativePath: "input",
-    }, { clone: "always", mkdir: true })).rejects.toMatchObject({ code: "helper-unavailable" });
+    await expect(copy.destination.copyIn("nested/target", copy.input, { clone: "always", mkdir: true })).rejects.toMatchObject({ code: "helper-unavailable" });
     expect(await fs.readdir(copy.destinationDirectory)).toEqual([]);
     expect(await fs.readFile(copy.sourcePath, "utf8")).toBe(copy.content);
   });
@@ -113,7 +114,7 @@ describe("Root.copyIn source and clone options", () => {
     const copy = await fixture();
     await fs.chmod(copy.sourcePath, 0o751);
     const destination = await root(copy.destinationDirectory, { mode: defaultMode });
-    await destination.copyIn("target", { root: copy.source, relativePath: "input" }, {
+    await destination.copyIn("target", copy.input, {
       preserveSourceMode: true, mode,
     });
     expect((await fs.stat(copy.target)).mode & 0o7777).toBe(expected);
@@ -194,9 +195,7 @@ describe("Root.copyIn exclusive publication", () => {
       }
       const before = outcome !== "competing writer" ? await fs.stat(copy.target, { bigint: true }) : undefined;
       try {
-        await expect(copy.destination.copyIn("target", {
-          root: copy.source, relativePath: "input",
-        }, { overwrite: false, onDestinationPublished })).rejects.toMatchObject({ code: "already-exists" });
+        await expect(copy.destination.copyIn("target", copy.input, { overwrite: false, onDestinationPublished })).rejects.toMatchObject({ code: "already-exists" });
         if (before) {
           const after = await fs.stat(copy.target, { bigint: true });
           expect({ ino: after.ino, dev: after.dev, mode: after.mode }).toEqual({
@@ -223,9 +222,7 @@ describe("Root.copyIn exclusive publication", () => {
       grew = true;
     });
     const onDestinationPublished = vi.fn();
-    await expect(copy.destination.copyIn("target", {
-      root: copy.source, relativePath: "input",
-    }, { overwrite: false, maxBytes: 4, onDestinationPublished })).rejects.toMatchObject({ code: "too-large" });
+    await expect(copy.destination.copyIn("target", copy.input, { overwrite: false, maxBytes: 4, onDestinationPublished })).rejects.toMatchObject({ code: "too-large" });
     expect(grew).toBe(true);
     expect(onDestinationPublished).not.toHaveBeenCalled();
     expect(await fs.readdir(copy.destinationDirectory)).toEqual([]);
@@ -245,9 +242,7 @@ describe("Root.copyIn exclusive publication", () => {
       await release.promise;
     });
     let settled = false;
-    const pending = copy.destination.copyIn("target", {
-      root: copy.source, relativePath: "input",
-    }, { overwrite: false, signal: controller.signal, onDestinationPublished }).then(
+    const pending = copy.destination.copyIn("target", copy.input, { overwrite: false, signal: controller.signal, onDestinationPublished }).then(
       () => { settled = true; return undefined; },
       error => { settled = true; return error; },
     );
@@ -292,9 +287,7 @@ describe("Root.copyIn exclusive publication", () => {
     let revoked = false;
     afterFirstSourceRead(copy.sourcePath, () => { active = false; revoked = true; });
     const onDestinationPublished = vi.fn();
-    await expect(copy.destination.copyIn("target", {
-      root: copy.source, relativePath: "input",
-    }, {
+    await expect(copy.destination.copyIn("target", copy.input, {
       overwrite: false,
       assertBeforeMutation: () => { if (!active) throw expired; },
       onDestinationPublished,
@@ -330,9 +323,7 @@ describe("Root.copyIn exclusive publication", () => {
           if (failure === "observer") throw failed;
         },
       };
-      const pending = copy.destination.copyIn("target", {
-        root: copy.source, relativePath: "input",
-      }, options);
+      const pending = copy.destination.copyIn("target", copy.input, options);
       options.onDestinationPublished = () => { throw new Error("successor observer must not run"); };
       if (failure === "observer") await expect(pending).rejects.toBe(failed);
       else await expect(pending).rejects.toMatchObject({ cause: failed });
@@ -355,7 +346,7 @@ describe.each(["off", "require"] as const)("Root.copyIn publication callbacks wi
     const observer = vi.fn(kind === "sync"
       ? function* (_receipt: RootCopyPublicationReceipt) { body(); throw new Error("deferred observer"); }
       : async function* (_receipt: RootCopyPublicationReceipt) { body(); throw new Error("deferred observer"); });
-    const operation = copy.destination.copyIn("target", { root: copy.source, relativePath: "input" }, {
+    const operation = copy.destination.copyIn("target", copy.input, {
       overwrite, onDestinationPublished: observer,
     });
     await expect(operation).rejects.toBeInstanceOf(TypeError);
@@ -405,9 +396,7 @@ describe.skipIf(!nativeAvailable)("Root.copyIn native transfer", () => {
         if (candidate === copy.sourcePath) await handle.read(Buffer.alloc(31), 0, 31, null);
       },
     });
-    await copy.destination.copyIn("target", {
-      root: copy.source, relativePath: "input",
-    }, { overwrite: false, clone });
+    await copy.destination.copyIn("target", copy.input, { overwrite: false, clone });
     expect((await fs.readFile(copy.target)).equals(content)).toBe(true);
     if (copyFile) {
       if (clone === "never") expect(method).toBe("copy");
@@ -415,9 +404,7 @@ describe.skipIf(!nativeAvailable)("Root.copyIn native transfer", () => {
         expect(method).toBe("clone");
       }
     }
-    await fs.writeFile(copy.target, "independent destination");
-    expect((await fs.readFile(copy.sourcePath)).equals(content)).toBe(true);
-    expect(await fs.readdir(copy.destinationDirectory)).toEqual(["target"]);
+    await expectIndependentCopy(copy, content);
   });
 
   it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
@@ -437,9 +424,7 @@ describe.skipIf(!nativeAvailable)("Root.copyIn native transfer", () => {
         },
       );
       await fs.rm(probe, { force: true });
-      const pending = copy.destination.copyIn("target", {
-        root: copy.source, relativePath: "input",
-      }, { overwrite: false, clone: "always" });
+      const pending = copy.destination.copyIn("target", copy.input, { overwrite: false, clone: "always" });
       if (supported) {
         await expect(pending).resolves.toBeUndefined();
         expect((await fs.readFile(copy.target)).equals(content)).toBe(true);

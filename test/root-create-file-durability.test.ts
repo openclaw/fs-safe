@@ -4,17 +4,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative, root } from "../src/index.js";
 import { __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest } from "../src/native.js";
+import { __resetNativeLoaderForTest } from "../src/native.js";
 import { createSecretFileAtomic } from "../src/secret.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
-let nativeAvailable = false;
-try {
-  nativeAvailable = Boolean(__loadBundledNativeForTest());
-} catch (error) {
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-}
+const nativeAvailable = Boolean(loadTestNative("required-env"));
 afterEach(() => {
   vi.restoreAllMocks();
   __resetFsSafeNativeConfigForTest();
@@ -98,32 +94,32 @@ for (const native of [false, true]) {
       },
     );
 
-    it.each(["stream", "atomic-buffer", "atomic-json", "secret"] as const)("%s preserves boolean durability's EPERM compatibility", async input => {
-      configureFsSafeNative({ mode: native ? "require" : "off" });
-      const directory = await tempRoot("fs-safe-create-compatible-sync-");
-      const scoped = await root(directory);
-      failSync("file", Object.assign(new Error("file flush denied"), { code: "EPERM" }));
-      await create(scoped, input, { durable: true });
-      await expectCompleteTarget(directory, input);
-    });
-
-    it.each(["atomic-buffer", "atomic-json", "secret"] as const)("%s skips file synchronization with durable false", async input => {
-      configureFsSafeNative({ mode: native ? "require" : "off" });
-      const directory = await tempRoot("fs-safe-create-disabled-sync-");
-      const scoped = await root(directory);
-      failSync("file", Object.assign(new Error("file synchronization must be disabled"), { code: "EIO" }));
-      await create(scoped, input, { durable: false });
-      await expectCompleteTarget(directory, input);
-    });
-
-    it.each(["stream", "atomic-buffer", "atomic-json", "secret"] as const)("%s keeps directory synchronization best effort when the file flush is required", async input => {
-      configureFsSafeNative({ mode: native ? "require" : "off" });
-      const directory = await tempRoot("fs-safe-create-directory-sync-");
-      const scoped = await root(directory);
-      failSync("directory", Object.assign(new Error("directory flush unsupported"), { code: "EPERM" }));
-      await create(scoped, input, { mode: 0o400, durable: "file" });
-      await expectCompleteTarget(directory, input);
-    });
+    const atomicInputs = ["atomic-buffer", "atomic-json", "secret"] as const;
+    const streamedInputs = ["stream", ...atomicInputs] as const;
+    for (const { title, inputs, kind, code, message, options } of [
+      {
+        title: "%s preserves boolean durability's EPERM compatibility",
+        inputs: streamedInputs, kind: "file", code: "EPERM", message: "file flush denied", options: { durable: true },
+      },
+      {
+        title: "%s skips file synchronization with durable false",
+        inputs: atomicInputs, kind: "file", code: "EIO", message: "file synchronization must be disabled", options: { durable: false },
+      },
+      {
+        title: "%s keeps directory synchronization best effort when the file flush is required",
+        inputs: streamedInputs, kind: "directory", code: "EPERM", message: "directory flush unsupported",
+        options: { mode: 0o400, durable: "file" },
+      },
+    ] as const) {
+      it.each(inputs)(title, async input => {
+        configureFsSafeNative({ mode: native ? "require" : "off" });
+        const directory = await tempRoot("fs-safe-create-durability-");
+        const scoped = await root(directory);
+        failSync(kind, Object.assign(new Error(message), { code }));
+        await create(scoped, input, { ...options });
+        await expectCompleteTarget(directory, input);
+      });
+    }
   });
 }
 

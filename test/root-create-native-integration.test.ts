@@ -4,14 +4,21 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
-let native: NativeBinding | undefined;
-try { native = __loadBundledNativeForTest(); } catch { /* Native lanes build the binding. */ }
+const native = loadTestNative("optional");
 const { tempRoot } = useRealTempDirs();
 afterEach(() => { vi.restoreAllMocks(); configureFsSafeNative({ mode: "auto" }); __resetNativeLoaderForTest(); });
+
+async function nativeRoot(prefix: string) {
+  __setNativeLoaderForTest(() => native!);
+  configureFsSafeNative({ mode: "require" });
+  const directory = await tempRoot(prefix);
+  return { directory, scoped: await root(directory) };
+}
 
 it("keeps auto mkdir and open-create on their existing paths with native creation available", async () => {
   const nativeMutation = vi.fn(() => { throw new Error("require-only primitive"); });
@@ -149,10 +156,7 @@ describe.runIf(native?.removeStagedFile && native?.openCreateBeneath)("native Ro
   });
 
   it("preserves FileHandle behavior and requested permissions for newly created files", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-create-handle-");
-    const scoped = await root(directory);
+    const { directory, scoped } = await nativeRoot("fs-safe-native-create-handle-");
     const opened = await scoped.openWritable("new/file", { writeMode: "append", mode: 0o640 });
     try {
       expect(opened.createdForWrite).toBe(true);
@@ -166,10 +170,7 @@ describe.runIf(native?.removeStagedFile && native?.openCreateBeneath)("native Ro
   });
 
   it("cleans an aborted empty append through the retained creation identity", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-create-abort-");
-    const scoped = await root(directory);
+    const { directory, scoped } = await nativeRoot("fs-safe-native-create-abort-");
     const reason = new Error("revoked");
     await expect(scoped.append("new", "data", { durable: false, assertBeforeMutation() {
       if (fsSync.existsSync(path.join(directory, "new"))) throw reason;
@@ -178,10 +179,7 @@ describe.runIf(native?.removeStagedFile && native?.openCreateBeneath)("native Ro
   });
 
   it.skipIf(process.platform === "win32")("fails closed under restrictive umask without widening creation permissions", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-create-umask-");
-    const scoped = await root(directory);
+    const { directory, scoped } = await nativeRoot("fs-safe-native-create-umask-");
     const previous = process.umask(0o777);
     try {
       await expect(scoped.append("required", "data", { mkdir: false, durable: false }))
@@ -194,10 +192,7 @@ describe.runIf(native?.removeStagedFile && native?.openCreateBeneath)("native Ro
   });
 
   it.skipIf(process.platform === "win32")("preserves restrictive creation modes through auto fallback and fails closed in require", async () => {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-    const directory = await tempRoot("fs-safe-native-create-mode-");
-    const scoped = await root(directory);
+    const { directory, scoped } = await nativeRoot("fs-safe-native-create-mode-");
     await expect(scoped.openWritable("required", { mkdir: false, mode: 0o400 }))
       .rejects.toMatchObject({ code: "helper-unavailable" });
     expect(await fs.readdir(directory)).toEqual([]);
