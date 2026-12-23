@@ -152,69 +152,41 @@ describe("synchronous Root-backed file-lock authority", () => {
     }
   });
 
-  it("rejects structural Root lookalikes before payload or filesystem effects", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-structural-");
-    const genuine = await root(directory);
-    const structural = Object.create(genuine) as Root;
-    const payload = vi.fn(() => ({ owner: "test" }));
+  it.each([
+    ["structural Root", "helper-unavailable"],
+    ["denied path", "denied-path"],
+  ] as const)("rejects a %s before payload or filesystem effects", async (scenario, code) => {
+    const directory = await tempRoot("fs-safe-sync-root-validation-");
     const lockPath = path.join(directory, "state.lock");
+    const lockRoot = scenario === "structural Root"
+      ? Object.create(await root(directory)) as Root
+      : await root(directory, { denyMutations: { paths: [lockPath] } });
+    const payload = vi.fn(() => ({ owner: "test" }));
     expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
-      ...immediate,
-      lockPath,
-      lockRoot: structural,
-      payload,
-    })).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
+      ...immediate, lockPath, lockRoot, payload,
+    })).toThrow(expect.objectContaining({ code }));
     expect(payload).not.toHaveBeenCalled();
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 
-  it("applies denyMutations before payload evaluation or mutation", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-deny-");
-    const lockPath = path.join(directory, "state.lock");
-    const lockRoot = await root(directory, { denyMutations: { paths: [lockPath] } });
-    const payload = vi.fn(() => ({ owner: "test" }));
-    expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
-      ...immediate,
-      lockPath,
-      lockRoot,
-      payload,
-    })).toThrow(expect.objectContaining({ code: "denied-path" }));
-    expect(payload).not.toHaveBeenCalled();
-    expect(fs.existsSync(lockPath)).toBe(false);
-  });
-
-  it("runs the retained mutation assertion before payload evaluation", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-assert-");
-    const refusal = new Error("lease expired");
-    const assertBeforeMutation = vi.fn(() => { throw refusal; });
-    const lockRoot = await root(directory, { assertBeforeMutation });
-    const payload = vi.fn(() => ({ owner: "test" }));
-    const lockPath = path.join(directory, "state.lock");
-    expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
-      lockPath,
-      lockRoot,
-      payload,
-    })).toThrow(refusal);
-    expect(assertBeforeMutation).toHaveBeenCalledTimes(1);
-    expect(payload).not.toHaveBeenCalled();
-    expect(fs.existsSync(lockPath)).toBe(false);
-  });
-
-  it("rejects asynchronous Root mutation assertions before payload evaluation", async () => {
-    const directory = await tempRoot("fs-safe-sync-root-async-assert-");
-    const assertBeforeMutation = vi.fn(async () => undefined);
-    const lockRoot = await root(directory, { assertBeforeMutation });
-    const payload = vi.fn(() => ({ owner: "test" }));
-    const lockPath = path.join(directory, "state.lock");
-    expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
-      lockPath,
-      lockRoot,
-      payload,
-    })).toThrow(TypeError);
-    expect(assertBeforeMutation).toHaveBeenCalledTimes(1);
-    expect(payload).not.toHaveBeenCalled();
-    expect(fs.existsSync(lockPath)).toBe(false);
-  });
+  it.each(["throwing", "async"] as const)(
+    "rejects a %s Root mutation assertion before payload evaluation", async (kind) => {
+      const directory = await tempRoot("fs-safe-sync-root-assert-");
+      const refusal = new Error("lease expired");
+      const assertBeforeMutation = kind === "async"
+        ? vi.fn(async () => undefined)
+        : vi.fn(() => { throw refusal; });
+      const lockRoot = await root(directory, { assertBeforeMutation });
+      const payload = vi.fn(() => ({ owner: "test" }));
+      const lockPath = path.join(directory, "state.lock");
+      expect(() => acquireFileLockSync(path.join(directory, "state.json"), {
+        lockPath, lockRoot, payload,
+      })).toThrow(kind === "async" ? TypeError : refusal);
+      expect(assertBeforeMutation).toHaveBeenCalledTimes(1);
+      expect(payload).not.toHaveBeenCalled();
+      expect(fs.existsSync(lockPath)).toBe(false);
+    },
+  );
 
   it("rechecks retained Root authority after a payload callback race", async () => {
     const directory = await tempRoot("fs-safe-sync-root-payload-race-");
