@@ -30,7 +30,9 @@ unsafe extern "C" {
     fn filesec_init() -> *mut c_void;
     fn filesec_free(filesec: *mut c_void);
     fn filesec_get_property(filesec: *mut c_void, property: i32, value: *mut c_void) -> i32;
+    fn filesec_set_property(filesec: *mut c_void, property: i32, value: *const c_void) -> i32;
     fn filesec_query_property(filesec: *mut c_void, property: i32, valid: *mut i32) -> i32;
+    fn fchmodx_np(fd: i32, filesec: *mut c_void) -> i32;
     #[cfg_attr(target_arch = "x86_64", link_name = "fstatx_np$INODE64")]
     fn fstatx_np(fd: i32, stat: *mut libc::stat, filesec: *mut c_void) -> i32;
 }
@@ -324,6 +326,26 @@ pub(crate) fn inspect_security(fd: BorrowedFd<'_>) -> NativeResult<DarwinSecurit
     let (stat, filesec) = read_descriptor_security(fd.as_raw_fd())?;
     let acl = filesec_acl_state(&filesec, None)?;
     Ok(DarwinSecurityReceipt::from_stat(&stat, acl))
+}
+
+pub(crate) fn set_owner_group_mode(fd: BorrowedFd<'_>, uid: u32, gid: u32, mode: u32) -> NativeResult<()> {
+    let raw = unsafe { filesec_init() };
+    let filesec = OwnedFileSec(NonNull::new(raw)
+        .ok_or_else(|| acl_error(std::io::Error::last_os_error(), "allocate directory security policy"))?);
+    let mode = mode as libc::mode_t;
+    for (property, value) in [
+        (FILESEC_OWNER, std::ptr::from_ref(&uid).cast::<c_void>()),
+        (FILESEC_GROUP, std::ptr::from_ref(&gid).cast::<c_void>()),
+        (FILESEC_MODE, std::ptr::from_ref(&mode).cast::<c_void>()),
+    ] {
+        if unsafe { filesec_set_property(filesec.0.as_ptr(), property, value) } != 0 {
+            return Err(acl_error(std::io::Error::last_os_error(), "prepare directory security policy"));
+        }
+    }
+    if unsafe { fchmodx_np(fd.as_raw_fd(), filesec.0.as_ptr()) } != 0 {
+        return Err(acl_error(std::io::Error::last_os_error(), "apply directory owner, group and mode"));
+    }
+    Ok(())
 }
 
 pub(crate) fn require_receipt_no_acl(

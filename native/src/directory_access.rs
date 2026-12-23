@@ -106,8 +106,14 @@ fn supports_darwin_ownership(name: &[u8], flags: u32, euid: u32) -> bool {
         flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
 }
 
+#[cfg(target_os = "macos")]
+fn supports_darwin_observed(name: &[u8], flags: u32) -> bool {
+    name == b"apfs" && flags & libc::MNT_LOCAL as u32 != 0 &&
+        flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
+}
+
 #[allow(clippy::unnecessary_cast)]
-fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
+fn snapshot(fd: BorrowedFd<'_>, _observed: bool) -> NativeResult<Access> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         let filesystem = rustix::fs::fstatfs(fd).map_err(|e| os_error(e, "inspect directory ACL filesystem"))?;
@@ -127,8 +133,22 @@ fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
     let acl = {
         let filesystem = rustix::fs::fstatfs(fd).map_err(|e| os_error(e, "inspect directory ownership filesystem"))?;
         let name: Vec<u8> = filesystem.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-        if !supports_darwin_ownership(&name, filesystem.f_flags, unsafe { libc::geteuid() }) {
+        let supported = if _observed {
+            supports_darwin_observed(&name, filesystem.f_flags)
+        } else {
+            supports_darwin_ownership(&name, filesystem.f_flags, unsafe { libc::geteuid() })
+        };
+        if !supported {
             return Err(native_error("ENOTSUP", "directory access preservation requires root and local APFS or HFS with ownership enabled"));
+        }
+        if _observed {
+            let owner = (before.st_mode >> 6) & 7;
+            let group = (before.st_mode >> 3) & 7;
+            let other = before.st_mode & 7;
+            if matches!(before.st_uid, 99 | u32::MAX) || matches!(before.st_gid, 99 | u32::MAX) ||
+                owner & group != group || group & other != other {
+                return Err(native_error("permission-unverified", "caller-observed directory access requires known IDs and conventional permissions"));
+            }
         }
         let receipt = crate::darwin_security::inspect_security(fd)?;
         crate::darwin_security::require_receipt_no_acl(&receipt, "directory access preservation")?;
@@ -158,11 +178,19 @@ fn install_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr, value: &Option<Vec<u8>
     result.map_err(|e| os_error(e, "preserve directory ACL"))
 }
 
+fn set_owner(target: i32, access: &Access) -> NativeResult<()> {
+    if unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
+        let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+        return Err(os_error(rustix::io::Errno::from_raw_os_error(error), "preserve directory ownership"));
+    }
+    Ok(())
+}
+
 fn copy(source: i32, target: i32) -> NativeResult<()> {
     nonnegative_fd(source, "directory access source")?;
     nonnegative_fd(target, "directory access target")?;
-    let access = snapshot(borrowed(source))?;
-    let target_access = snapshot(borrowed(target))?;
+    let access = snapshot(borrowed(source), false)?;
+    let target_access = snapshot(borrowed(target), false)?;
     rustix::fs::fchmod(borrowed(target), Mode::empty())
         .map_err(|e| os_error(e, "restrict directory while preserving access"))?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -173,17 +201,13 @@ fn copy(source: i32, target: i32) -> NativeResult<()> {
     #[cfg(target_os = "macos")]
     crate::darwin_security::clear_private_clone_acl(borrowed(target))?;
     if target_access.uid != access.uid || target_access.gid != access.gid {
-        // SAFETY: both descriptors remain borrowed for this synchronous call.
-        if unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
-            let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
-            return Err(os_error(rustix::io::Errno::from_raw_os_error(error), "preserve directory ownership"));
-        }
+        set_owner(target, &access)?;
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     install_acl(borrowed(target), c"system.posix_acl_access", &access.acl.access)?;
     rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode as _))
         .map_err(|e| os_error(e, "preserve directory mode"))?;
-    if snapshot(borrowed(source))? != access || snapshot(borrowed(target))? != access {
+    if snapshot(borrowed(source), false)? != access || snapshot(borrowed(target), false)? != access {
         return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
     }
     Ok(())
@@ -199,8 +223,39 @@ pub fn directory_access_equals(env: Env, source: i32, target: i32) -> Result<boo
     into_napi(env, (|| {
         nonnegative_fd(source, "directory access source")?;
         nonnegative_fd(target, "directory access target")?;
-        Ok(snapshot(borrowed(source))? == snapshot(borrowed(target))?)
+        Ok(snapshot(borrowed(source), false)? == snapshot(borrowed(target), false)?)
     })())
+}
+
+#[cfg(target_os = "macos")]
+fn preserve_observed(source: i32, target: i32, match_existing: bool) -> NativeResult<bool> {
+    nonnegative_fd(source, "directory access source")?;
+    nonnegative_fd(target, "directory access target")?;
+    let access = snapshot(borrowed(source), true)?;
+    let target_access = snapshot(borrowed(target), true)?;
+    if match_existing && access != target_access {
+        return Ok(false);
+    }
+    let source_identity = stat(borrowed(source))?;
+    let target_identity = stat(borrowed(target))?;
+    if source_identity.st_dev == target_identity.st_dev && source_identity.st_ino == target_identity.st_ino {
+        return Ok(true);
+    }
+    crate::darwin_security::set_owner_group_mode(borrowed(target), access.uid, access.gid, access.mode)?;
+    if snapshot(borrowed(source), true)? != access || snapshot(borrowed(target), true)? != access {
+        return Err(native_error("permission-unverified", "observed directory access did not remain equivalent"));
+    }
+    Ok(true)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn preserve_observed(_source: i32, _target: i32, _match_existing: bool) -> NativeResult<bool> {
+    Err(native_error("ENOTSUP", "caller-observed directory access requires local APFS with ownership enabled"))
+}
+
+#[napi(js_name = "preserveObservedDirectoryAccess")]
+pub fn preserve_observed_directory_access(env: Env, source: i32, target: i32, match_existing: bool) -> Result<bool> {
+    into_napi(env, preserve_observed(source, target, match_existing))
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "android")))]
@@ -231,7 +286,7 @@ mod tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod darwin_tests {
-    use super::supports_darwin_ownership;
+    use super::{supports_darwin_observed, supports_darwin_ownership};
 
     #[test]
     fn rejects_disabled_or_unverified_volume_ownership() {
@@ -243,5 +298,9 @@ mod darwin_tests {
         assert!(!supports_darwin_ownership(b"apfs", local | libc::MNT_IGNORE_OWNERSHIP as u32, 0));
         assert!(!supports_darwin_ownership(b"nfs", local, 0));
         assert!(!supports_darwin_ownership(b"apfs", 0, 0));
+        assert!(supports_darwin_observed(b"apfs", local));
+        assert!(!supports_darwin_observed(b"hfs", local));
+        assert!(!supports_darwin_observed(b"apfs", local | libc::MNT_IGNORE_OWNERSHIP as u32));
+        assert!(!supports_darwin_observed(b"apfs", 0));
     }
 }

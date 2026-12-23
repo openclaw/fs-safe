@@ -124,7 +124,7 @@ must be relative to the same Root, without `..` segments or symlinks, and direct
 metadata snapshots require readable directories. Missing
 parents use ordinary `mkdir` semantics. The new directory is created with owner-only
 access, given the source access policy, and published without replacement; an existing destination succeeds only when
-its access settings already match. Existing entries and their contents are never
+its access settings already match. Under the default `ownership: "exact"`, existing entries and their contents are never
 modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
 
@@ -135,6 +135,21 @@ the temporary directories' contents, for the entire operation. This is a
 required precondition for this migration operation, not a lock acquired by
 fs-safe. Use an existing lifecycle owner to stop untrusted writers before the
 call; `assertBeforeMutation` can recheck that owner's admission guard.
+
+Migration owners on local, ownership-enabled APFS can explicitly select
+`accessFrom: { path: sourceRel, exclusiveAccess: true, ownership: "caller-observed" }`.
+This mode accepts the ownership visible to the calling process because macOS can
+report stored unknown IDs as the caller's effective IDs. It requires no extended
+ACL and permission bits where the owner includes every group permission and the
+group includes every other-user permission. It writes the observed IDs to the
+destination, including an existing destination whose observed policy already
+matches. A mismatched destination remains untouched. The source is never
+normalized or changed, including when both paths name the same directory.
+Owner, group, and mode are submitted together through Darwin's descriptor-bound
+security operation, so the kernel decides whether the complete policy is allowed.
+This mode is intended only for migration-owned directories and can narrow
+historically ambiguous ownership; use the default when exact stored ownership
+must be retained. Other filesystems and unsupported policies fail explicitly.
 
 Access preservation requires the native helper. Linux and Android preserve
 POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and

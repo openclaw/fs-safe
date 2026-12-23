@@ -73,12 +73,19 @@ export async function mkdirWithAccessFrom(
     throw new TypeError("accessFrom requires a relative path and caller-held exclusiveAccess");
   }
   if (options.private) throw new TypeError("accessFrom cannot be combined with private creation");
+  if (accessFrom.ownership !== undefined && accessFrom.ownership !== "exact" && accessFrom.ownership !== "caller-observed") {
+    throw new TypeError("accessFrom ownership must be exact or caller-observed");
+  }
+  const observed = accessFrom.ownership === "caller-observed";
   validatePinnedRelativePath(relativePath);
   validatePinnedRelativePath(sourceRelative);
   const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "renameNoReplace", "rootRemovalStat", "rootRemovalUnlink");
-  if (!binding) {
+  if (!binding || (observed && typeof binding.preserveObservedDirectoryAccess !== "function")) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
+  const accessEquals = (sourceFd: number, targetFd: number) => observed
+    ? binding.preserveObservedDirectoryAccess!(sourceFd, targetFd, true)
+    : binding.directoryAccessEquals!(sourceFd, targetFd);
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
   const sourcePath = (await resolvePathInRoot(root, sourceRelative, { rejectSymlinks: true, resolveCanonical: true })).resolved;
   using source = openDirectory(root, sourcePath);
@@ -93,9 +100,10 @@ export async function mkdirWithAccessFrom(
     try { target = openDirectory(root, targetPath); }
     catch (error) { if (isMissing(error)) return false; throw error; }
     using held = target;
+    if (observed) options.assertBeforeMutation?.();
     assertSource();
     assertRoute(root, targetPath, held.identity);
-    if (!preserveAccess(() => binding.directoryAccessEquals!(source.fd, held.fd))) {
+    if (!preserveAccess(() => accessEquals(source.fd, held.fd))) {
       throw new FsSafeError("permission-unverified", "existing directory access differs from source");
     }
     assertSource();
@@ -131,7 +139,7 @@ export async function mkdirWithAccessFrom(
     assertParent();
     assertRoute(root, stagePath, stage.stat);
     if (preparedFd !== undefined) {
-      if (!preserveAccess(() => binding.directoryAccessEquals!(source.fd, preparedFd!))) {
+      if (!preserveAccess(() => accessEquals(source.fd, preparedFd!))) {
         throw new FsSafeError("permission-unverified", "source directory access changed before publication");
       }
     }
@@ -143,7 +151,9 @@ export async function mkdirWithAccessFrom(
       throw new FsSafeError("path-mismatch", "created directory changed before access preservation");
     }
     assertStage();
-    preserveAccess(() => binding.copyDirectoryAccess!(source.fd, held.fd));
+    preserveAccess(() => observed
+      ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)
+      : binding.copyDirectoryAccess!(source.fd, held.fd));
     preparedFd = held.fd;
     assertStage();
     let published = false;

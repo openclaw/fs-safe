@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add opt-in caller-observed directory access preservation for unprivileged migrations on ownership-enabled local APFS. Keep exact ownership preservation as the default.
 - Show the attempted path and preserve OS error numbers when native file opens and writes fail, including lock creation in a non-writable directory.
 - Keep the selected `accessFrom` policy in `mkdir` and `ensureRoot`, and reject conflicting `private: true` even when inherited.
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
