@@ -14,8 +14,26 @@ import { managerState, rejection } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
 
-function expectedTarget(directory: string, targetPath: string): string {
-  return path.join(fsSync.realpathSync.native(directory), path.basename(targetPath));
+const unbounded = { timeoutMs: Infinity, retry: {} };
+
+async function cycle(authority: "raw" | "root", mode: "auto" | "off") {
+  configureFsSafeNative({ mode });
+  const directory = await tempRoot("fs-safe-async-cycle-");
+  const targetPath = path.join(directory, "state.json");
+  const lockRoot = authority === "root" ? await root(directory) : undefined;
+  const manager = createSidecarLockManager(directory);
+  const nestedPayload = vi.fn(async () => ({ owner: "nested" }));
+  const nestedLockPath = path.join(directory, "nested.lock");
+  const outerOptions = {
+    targetPath, staleMs: 30_000, lockPath: path.join(directory, "outer.lock"),
+    ...(lockRoot ? { lockRoot } : {}),
+  };
+  const nestedOptions = { ...outerOptions, ...unbounded, lockPath: nestedLockPath, payload: nestedPayload };
+  const timeout = {
+    code: "file_lock_timeout", lockPath: nestedLockPath,
+    normalizedTargetPath: path.join(fsSync.realpathSync.native(directory), "state.json"),
+  };
+  return { key: directory, manager, lockRoot, outerOptions, nestedOptions, nestedPayload, timeout };
 }
 
 afterEach(() => {
@@ -32,41 +50,19 @@ describe("async sidecar admission callback ancestry", () => {
   ] as const)(
     "rejects unbounded $authority/$mode payload reentry $stage without backoff",
     async ({ authority, mode, stage }) => {
-      configureFsSafeNative({ mode });
-      const directory = await tempRoot(`fs-safe-async-cycle-${authority}-${mode}-`);
-      const targetPath = path.join(directory, "state.json");
-      const nestedLockPath = path.join(directory, "nested.lock");
-      const lockRoot = authority === "root" ? await root(directory) : undefined;
-      const key = `async-cycle:${authority}:${mode}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const nestedPayload = vi.fn(async () => ({ owner: "nested" }));
+      const { key, manager, outerOptions, nestedOptions, nestedPayload, timeout } = await cycle(authority, mode);
       let nestedError: unknown;
       let outer: SidecarLockHandle | undefined;
       try {
         outer = await manager.acquire({
-          targetPath,
-          lockPath: path.join(directory, "outer.lock"),
-          lockRoot,
-          staleMs: 30_000,
+          ...outerOptions,
           payload: async () => {
             if (stage === "after-await") await Promise.resolve();
-            nestedError = await rejection(manager.acquire({
-              targetPath: path.join(directory, ".", "state.json"),
-              lockPath: nestedLockPath,
-              lockRoot,
-              staleMs: 30_000,
-              timeoutMs: Number.POSITIVE_INFINITY,
-              retry: {},
-              payload: nestedPayload,
-            }));
+            nestedError = await rejection(manager.acquire(nestedOptions));
             return { owner: "outer" };
           },
         });
-        expect(nestedError).toMatchObject({
-          code: "file_lock_timeout",
-          lockPath: nestedLockPath,
-          normalizedTargetPath: expectedTarget(directory, targetPath),
-        });
+        expect(nestedError).toMatchObject(timeout);
         expect(nestedPayload).not.toHaveBeenCalled();
         expect(managerState<HeldSidecarLock>(key).admissions.size).toBe(0);
         expect(managerState<HeldSidecarLock>(key).held.size).toBe(1);
@@ -81,55 +77,29 @@ describe("async sidecar admission callback ancestry", () => {
   it.each(["payload-accessor", "metadata", "onCompromised", "parsePayload"] as const)(
     "keeps %s getter reentry inside the reservation scope",
     async (stage) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot(`fs-safe-async-getter-cycle-${stage}-`);
-      const targetPath = path.join(directory, "state.json");
-      const nestedLockPath = path.join(directory, "nested.lock");
-      const key = `getter-cycle:${stage}:${directory}`;
-      const manager = createSidecarLockManager(key);
-      const nestedPayload = vi.fn(async () => ({ owner: "nested" }));
+      const { key, manager, outerOptions, nestedOptions, nestedPayload, timeout } = await cycle("raw", "off");
       let nested: Promise<PromiseSettledResult<SidecarLockHandle>[]> | undefined;
-      const launch = () => {
-        nested ??= Promise.allSettled([manager.acquire({
-          targetPath,
-          lockPath: nestedLockPath,
-          staleMs: 30_000,
-          timeoutMs: Number.POSITIVE_INFINITY,
-          retry: {},
-          payload: nestedPayload,
-        })]);
-      };
       const options = {
-        targetPath,
-        lockPath: path.join(directory, "outer.lock"),
-        staleMs: 30_000,
+        ...outerOptions,
         payload: () => ({ owner: "outer" }),
       };
-      if (stage === "payload-accessor") {
-        Object.defineProperty(options, "payload", {
-          get: () => { launch(); return () => ({ owner: "outer" }); },
-        });
-      } else {
-        Object.defineProperty(options, stage, {
-          get: () => {
-            launch();
-            if (stage === "metadata") return {};
-            if (stage === "onCompromised") return () => undefined;
-            return (raw: string) => JSON.parse(raw) as unknown;
-          },
-        });
-      }
+      const property = stage === "payload-accessor" ? "payload" : stage;
+      Object.defineProperty(options, property, {
+        get() {
+          nested ??= Promise.allSettled([manager.acquire(nestedOptions)]);
+          if (property === "payload") return () => ({ owner: "outer" });
+          if (property === "metadata") return {};
+          if (property === "onCompromised") return () => undefined;
+          return (raw: string) => JSON.parse(raw) as unknown;
+        },
+      });
       let outer: SidecarLockHandle | undefined;
       try {
         outer = await manager.acquire(options);
         expect(nested).toBeDefined();
         expect(await nested).toMatchObject([{
           status: "rejected",
-          reason: {
-            code: "file_lock_timeout",
-            lockPath: nestedLockPath,
-            normalizedTargetPath: expectedTarget(directory, targetPath),
-          },
+          reason: timeout,
         }]);
         expect(nestedPayload).not.toHaveBeenCalled();
         expect(managerState<HeldSidecarLock>(key).admissions.size).toBe(0);
@@ -147,11 +117,8 @@ describe("async sidecar admission callback ancestry", () => {
   );
 
   it("retains ancestry captured by toJSON while target normalization is delayed", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-json-normalization-cycle-");
-    const targetPath = path.join(directory, "state.json");
-    const nestedLockPath = path.join(directory, "nested.lock");
-    const lockRoot = await root(directory);
+    const { key, manager, lockRoot, outerOptions, nestedOptions, nestedPayload } = await cycle("root", "off");
+    if (!lockRoot) throw new Error("expected Root authority");
     const originalResolve = lockRoot.resolve.bind(lockRoot);
     const childEntered = deferred();
     const resumeChild = deferred();
@@ -164,28 +131,14 @@ describe("async sidecar admission callback ancestry", () => {
       }
       return await originalResolve(relativePath);
     });
-    const key = `json-normalization-cycle:${directory}`;
-    const manager = createSidecarLockManager(key);
-    const nestedPayload = vi.fn(async () => ({ owner: "nested" }));
     let nested: Promise<SidecarLockHandle> | undefined;
     let outer: SidecarLockHandle | undefined;
     try {
       outer = await manager.acquire({
-        targetPath,
-        lockPath: path.join(directory, "outer.lock"),
-        lockRoot,
-        staleMs: 30_000,
+        ...outerOptions,
         payload: async () => ({
           toJSON() {
-            nested = manager.acquire({
-              targetPath,
-              lockPath: nestedLockPath,
-              lockRoot,
-              staleMs: 30_000,
-              timeoutMs: Number.POSITIVE_INFINITY,
-              retry: {},
-              payload: nestedPayload,
-            });
+            nested = manager.acquire(nestedOptions);
             return { owner: "outer" };
           },
         }),
@@ -215,19 +168,16 @@ describe("async sidecar admission callback ancestry", () => {
     let outer: SidecarLockHandle | undefined;
     try {
       outer = await manager.acquire({
-        targetPath: targetA,
-        staleMs: 30_000,
+        targetPath: targetA, staleMs: 30_000,
         payload: async () => {
           const middle = await manager.acquire({
-            targetPath: targetB,
-            staleMs: 30_000,
+            targetPath: targetB, staleMs: 30_000,
             payload: async () => {
               innermostError = await rejection(manager.acquire({
                 targetPath: targetA,
                 lockPath: path.join(directory, "inner-a.lock"),
                 staleMs: 30_000,
-                timeoutMs: Number.POSITIVE_INFINITY,
-                retry: {},
+                ...unbounded,
                 payload: innermostPayload,
               }));
               return { owner: "middle-b" };
@@ -299,15 +249,13 @@ describe("async sidecar admission callback ancestry", () => {
     let outer: SidecarLockHandle | undefined;
     let contender: SidecarLockHandle | undefined;
     const outerAcquisition = manager.acquire({
-      targetPath,
-      staleMs: 30_000,
+      targetPath, staleMs: 30_000,
       reentrantOwner: "outer",
       payload: async () => { entered.resolve(); await resume.promise; return { owner: "outer" }; },
     });
     await entered.promise;
     const contenderAcquisition = manager.acquire({
-      targetPath,
-      staleMs: 30_000,
+      targetPath, staleMs: 30_000,
       timeoutMs: 2_000,
       retry: { minTimeout: 1, maxTimeout: 1 },
       payload: async () => ({ owner: "contender" }),
@@ -316,8 +264,7 @@ describe("async sidecar admission callback ancestry", () => {
     try {
       outer = await outerAcquisition;
       const reentrant = await manager.acquire({
-        targetPath,
-        staleMs: 30_000,
+        targetPath, staleMs: 30_000,
         reentrantOwner: "outer",
         payload: async () => ({ unused: true }),
       });
@@ -349,14 +296,11 @@ describe("async sidecar admission callback ancestry", () => {
     let outer: SidecarLockHandle | undefined;
     try {
       outer = await first.acquire({
-        targetPath,
-        staleMs: 30_000,
+        targetPath, staleMs: 30_000,
         payload: async () => {
           nestedError = await rejection(second.acquire({
-            targetPath,
-            staleMs: 30_000,
-            timeoutMs: Number.POSITIVE_INFINITY,
-            retry: {},
+            targetPath, staleMs: 30_000,
+            ...unbounded,
             payload: nestedPayload,
           }));
           return { owner: "outer" };
@@ -381,14 +325,12 @@ describe("async sidecar admission callback ancestry", () => {
     const startDetached = deferred();
     let detached: Promise<SidecarLockHandle> | undefined;
     const outer = await manager.acquire({
-      targetPath,
-      staleMs: 30_000,
+      targetPath, staleMs: 30_000,
       payload: async () => {
         detached = Promise.resolve().then(async () => {
           await startDetached.promise;
           return await manager.acquire({
-            targetPath,
-            staleMs: 30_000,
+            targetPath, staleMs: 30_000,
             payload: async () => ({ owner: "detached" }),
           });
         });
@@ -413,8 +355,7 @@ describe("async sidecar admission callback ancestry", () => {
     const key = `release-cycle:${directory}`;
     const manager = createSidecarLockManager(key);
     const holder = await manager.acquire({
-      targetPath,
-      staleMs: 30_000,
+      targetPath, staleMs: 30_000,
       reentrantOwner: "holder",
       payload: async () => ({ owner: "holder" }),
     });
@@ -427,16 +368,13 @@ describe("async sidecar admission callback ancestry", () => {
     let nestedError: unknown;
     try {
       const failed = manager.acquire({
-        targetPath,
-        staleMs: 30_000,
+        targetPath, staleMs: 30_000,
         reentrantOwner: "candidate",
         payload: async () => {
           nestedError = await rejection(manager.acquire({
-            targetPath,
-            staleMs: 30_000,
+            targetPath, staleMs: 30_000,
             reentrantOwner: "holder",
-            timeoutMs: Number.POSITIVE_INFINITY,
-            retry: {},
+            ...unbounded,
             payload: async () => ({ unused: true }),
           }));
           throw outerError;
