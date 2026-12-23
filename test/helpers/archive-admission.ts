@@ -112,7 +112,7 @@ export function manifestMember(extension: "GNU" | "PAX", effective = nearMaxPath
   ], false);
 }
 
-export const manifestMemberCount = 33;
+const manifestMemberCount = 33;
 export function manifestArchive(extension: "GNU" | "PAX"): Buffer {
   return Buffer.concat([...Array.from({ length: manifestMemberCount }, (_, index) =>
     manifestMember(extension, nearMaxPath.slice(0, -3) + String(index).padStart(3, "0"))), Buffer.alloc(1024)]);

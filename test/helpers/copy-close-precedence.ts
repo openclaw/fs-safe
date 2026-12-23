@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fsp, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
+import { bindHandle } from "./file-handle-proxy.js";
 import type { NativeBinding } from "../../src/native.js";
 
 export const FALSY_FAILURES = [undefined, null, false, 0, -0, 0n, "", Number.NaN] as const;
@@ -18,16 +19,6 @@ export const fails = (value: unknown): Failure => ({ enabled: true, value });
 export function pathKey(value: fsSync.PathLike): string {
   const resolved = path.resolve(String(value));
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-function bindHandle(handle: FileHandle, overrides: Partial<FileHandle>): FileHandle {
-  return new Proxy(handle, {
-    get(target, property) {
-      if (property in overrides) return overrides[property as keyof FileHandle];
-      const value = Reflect.get(target, property, target);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
 }
 
 export async function capture(run: () => Promise<unknown>): Promise<Settlement> {

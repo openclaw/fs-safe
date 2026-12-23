@@ -3,6 +3,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errno } from "./helpers/errno.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import { __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { extractArchive } from "../src/archive.js";
@@ -27,14 +28,13 @@ import { movePathToTrash } from "../src/trash.js";
 const { tempRoot } = useTempDirs();
 const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
 
-
 async function writeOldFile(filePath: string, content = "old"): Promise<void> {
   await fsp.writeFile(filePath, content);
   const old = new Date(Date.now() - 60_000);
   await fsp.utimes(filePath, old, old);
 }
 
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", originalPlatformDescriptor);
   __resetFsSafeNativeConfigForTest();
@@ -270,7 +270,7 @@ describe("security finding regressions", () => {
     vi.spyOn(fsSync, "renameSync").mockImplementation((from, to) => {
       if (!forced && to === target) {
         forced = true;
-        throw Object.assign(new Error("forced EPERM"), { code: "EPERM" });
+        throw errno("EPERM", "forced EPERM");
       }
       return originalRenameSync.call(fsSync, from, to);
     });
@@ -318,7 +318,7 @@ describe("security finding regressions", () => {
         promises: {
           ...fsp,
           rename: async () => {
-            throw Object.assign(new Error("forced EPERM"), { code: "EPERM" });
+            throw errno("EPERM", "forced EPERM");
           },
           lstat: async (candidate, options) => {
             const stat = await originalLstat(candidate, options as never);
@@ -349,7 +349,7 @@ describe("security finding regressions", () => {
     const realReadFile = fsp.readFile;
     vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+        throw errno("EXDEV", "cross-device");
       }
       return await realRename(from, to);
     });
@@ -401,13 +401,9 @@ describe("security finding regressions", () => {
     const base = await tempRoot("fs-safe-temp-dot-");
     expect(sanitizeTempFileName("..")).toBe("download.bin");
     expect(sanitizeTempFileName("./..")).toBe("download.bin");
-    const target = await tempFile({ rootDir: base, prefix: "download", fileName: ".." });
-    try {
-      expect(target.path).toBe(path.join(target.dir, "download.bin"));
-      expect(target.file("..")).toBe(path.join(target.dir, "download.bin"));
-    } finally {
-      await target.cleanup();
-    }
+    await using target = await tempFile({ rootDir: base, prefix: "download", fileName: ".." });
+    expect(target.path).toBe(path.join(target.dir, "download.bin"));
+    expect(target.file("..")).toBe(path.join(target.dir, "download.bin"));
   });
 
   it("accepts safe temp workspace leaf names with spaces and dot prefixes", async () => {
@@ -427,28 +423,24 @@ describe("security finding regressions", () => {
   itPosix("pins sync temp workspace reads against final symlink swaps", async () => {
     const base = await tempRoot("fs-safe-temp-workspace-sync-read-");
     const outside = await tempRoot("fs-safe-temp-workspace-sync-outside-");
-    const workspace = tempWorkspaceSync({ rootDir: base, prefix: "ws-" });
-    try {
-      workspace.write("value.bin", Buffer.from([0, 1, 2, 3]));
-      const outsideFile = path.join(outside, "outside.bin");
-      fsSync.writeFileSync(outsideFile, "outside");
-      const targetPath = workspace.path("value.bin");
-      const originalReadFileSync = fsSync.readFileSync;
-      let swapped = false;
-      vi.spyOn(fsSync, "readFileSync").mockImplementation((target, options) => {
-        if (!swapped && typeof target === "number") {
-          swapped = true;
-          fsSync.rmSync(targetPath);
-          fsSync.symlinkSync(outsideFile, targetPath, "file");
-        }
-        return originalReadFileSync.call(fsSync, target, options as never);
-      });
+    using workspace = tempWorkspaceSync({ rootDir: base, prefix: "ws-" });
+    workspace.write("value.bin", Buffer.from([0, 1, 2, 3]));
+    const outsideFile = path.join(outside, "outside.bin");
+    fsSync.writeFileSync(outsideFile, "outside");
+    const targetPath = workspace.path("value.bin");
+    const originalReadFileSync = fsSync.readFileSync;
+    let swapped = false;
+    vi.spyOn(fsSync, "readFileSync").mockImplementation((target, options) => {
+      if (!swapped && typeof target === "number") {
+        swapped = true;
+        fsSync.rmSync(targetPath);
+        fsSync.symlinkSync(outsideFile, targetPath, "file");
+      }
+      return originalReadFileSync.call(fsSync, target, options as never);
+    });
 
-      expect([...workspace.read("value.bin")]).toEqual([0, 1, 2, 3]);
-      expect(fsSync.readFileSync(outsideFile, "utf8")).toBe("outside");
-    } finally {
-      workspace.cleanup();
-    }
+    expect([...workspace.read("value.bin")]).toEqual([0, 1, 2, 3]);
+    expect(fsSync.readFileSync(outsideFile, "utf8")).toBe("outside");
   });
 
   itPosix("writes sibling-temp content from a private temp path, not a swapped target parent", async () => {

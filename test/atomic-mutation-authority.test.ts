@@ -8,6 +8,8 @@ import {
   replaceFileAtomicSync,
   type ReplaceFileAtomicOptions,
 } from "../src/atomic.js";
+import { errno } from "./helpers/errno.js";
+import { bindHandle } from "./helpers/file-handle-proxy.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -26,10 +28,6 @@ type Hooks = {
   beforeDestinationMutation?: () => void;
   closeError?: Error;
 };
-
-function errno(code: string): Error {
-  return Object.assign(new Error(code), { code });
-}
 
 async function fixture(synchronous: boolean, hooks: Hooks = {}) {
   const directory = await tempRoot("fs-safe-atomic-authority-");
@@ -111,30 +109,26 @@ async function fixture(synchronous: boolean, hooks: Hooks = {}) {
       if (flags === "wx") hooks.afterStageOpen?.();
       if (!tracked) return handle;
       opened(handle.fd);
-      return new Proxy(handle, {
-        get(target, key) {
-          if (key === "write") return async (buffer: Uint8Array, offset: number, length: number, position: number | null) =>
-            ({ bytesWritten: write(target.fd, buffer, offset, length, position), buffer });
-          if (key === "truncate") return async (length?: number) => {
-            hooks.beforeDestinationMutation?.();
-            await target.truncate(length);
-            hooks.after?.("truncate");
-          };
-          if (key === "writeFile") return async (data: Uint8Array) => {
-            hooks.beforeDestinationMutation?.();
-            await target.writeFile(data);
-            destinationWrites++;
-            hooks.after?.("write");
-          };
-          if (key === "close") return async () => {
-            descriptors.delete(target.fd);
-            await target.close();
-            if (hooks.closeError) throw hooks.closeError;
-          };
-          const value = Reflect.get(target, key);
-          return typeof value === "function" ? value.bind(target) : value;
+      return bindHandle(handle, {
+        write: (async (buffer: Uint8Array, offset: number, length: number, position: number | null) =>
+          ({ bytesWritten: write(handle.fd, buffer, offset, length, position), buffer })) as FileHandle["write"],
+        async truncate(length) {
+          hooks.beforeDestinationMutation?.();
+          await handle.truncate(length);
+          hooks.after?.("truncate");
         },
-      }) as FileHandle;
+        async writeFile(data) {
+          hooks.beforeDestinationMutation?.();
+          await handle.writeFile(data);
+          destinationWrites++;
+          hooks.after?.("write");
+        },
+        async close() {
+          descriptors.delete(handle.fd);
+          await handle.close();
+          if (hooks.closeError) throw hooks.closeError;
+        },
+      });
     }) as typeof fsp.open,
   };
   const run = async (options: Omit<Parameters<typeof replaceFileAtomicSync>[0], "filePath" | "content" | "fileSystem"> = {}) => {

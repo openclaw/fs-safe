@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { expectNoOutsideWrite, makeTempLayout } from "./helpers/security.js";
-import { useSuiteFixture } from "./helpers/suite-fixture.js";
+import { useSuiteTempDirs } from "./helpers/suite-fixture.js";
 import { useTempDirs } from "./helpers/vitest.js";
 import { root as openRoot } from "../src/index.js";
 
@@ -40,28 +40,9 @@ function buildPayloadCorpus(): string[] {
   return [...payloads];
 }
 
-async function closeIfOpened(value: unknown): Promise<void> {
-  if (typeof value !== "object" || value === null) {
-    return;
-  }
-  if (Symbol.asyncDispose in value) {
-    await (value as { [Symbol.asyncDispose](): Promise<void> })[Symbol.asyncDispose]();
-    return;
-  }
-  if ("handle" in value) {
-    await (value as { handle: { close(): Promise<void> } }).handle.close();
-    return;
-  }
-  if ("close" in value) {
-    await (value as { close(): Promise<void> }).close();
-  }
-}
-
 async function attemptAll(rootDir: Awaited<ReturnType<typeof openRoot>>, payload: string): Promise<void> {
-  const opened = await rootDir.open(payload).catch((error: unknown) => error);
-  await closeIfOpened(opened);
-  const writable = await rootDir.openWritable(payload).catch((error: unknown) => error);
-  await closeIfOpened(writable);
+  await rootDir.open(payload).then(opened => opened[Symbol.asyncDispose](), () => undefined);
+  await rootDir.openWritable(payload).then(opened => opened[Symbol.asyncDispose](), () => undefined);
   await Promise.allSettled([
     rootDir.read(payload),
     rootDir.stat(payload),
@@ -73,14 +54,11 @@ async function attemptAll(rootDir: Awaited<ReturnType<typeof openRoot>>, payload
 
 describe("adversarial boundary payloads", () => {
   describe("generated traversal corpus", { concurrent: false }, () => {
-    const directories: string[] = [];
-    const run = useSuiteFixture(async () => {
-      const layout = await makeTempLayout("fs-safe-adversarial-corpus", directories);
+    const run = useSuiteTempDirs(async ({ tempDirs }) => {
+      const layout = await makeTempLayout("fs-safe-adversarial-corpus", tempDirs);
       await fsp.mkdir(path.join(layout.root, "nested"), { recursive: true });
       await fsp.mkdir(path.join(layout.root, "safe"), { recursive: true });
       return { layout, safeRoot: await openRoot(layout.root) };
-    }, async () => {
-      await Promise.all(directories.map((directory) => fsp.rm(directory, { recursive: true, force: true })));
     });
 
     // Keep the accumulated fixture state and corpus order, with a deadline per payload.
@@ -107,15 +85,12 @@ describe("adversarial boundary payloads", () => {
   });
 
   describe("copy and move source and destination attacks", { concurrent: false }, () => {
-    const directories: string[] = [];
-    const run = useSuiteFixture(async () => {
-      const layout = await makeTempLayout("fs-safe-copy-move-corpus", directories);
+    const run = useSuiteTempDirs(async ({ tempDirs }) => {
+      const layout = await makeTempLayout("fs-safe-copy-move-corpus", tempDirs);
       const source = path.join(layout.root, "source.txt");
       await fsp.writeFile(source, "source");
       await fsp.symlink(layout.outsideFile, path.join(layout.root, "outside-link.txt"), "file");
       return { layout, source, safeRoot: await openRoot(layout.root) };
-    }, async () => {
-      await Promise.all(directories.map((directory) => fsp.rm(directory, { recursive: true, force: true })));
     });
 
     it.each(buildPayloadCorpus().slice(0, 48))("does not clobber outside files: %j", (payload) =>

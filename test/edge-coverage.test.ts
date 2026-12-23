@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errno } from "./helpers/errno.js";
 import { expectFsSafeError } from "./helpers/security.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import { FsSafeError } from "../src/errors.js";
@@ -32,17 +33,16 @@ import {
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { movePathToTrash } from "../src/trash.js";
 
-const { tempRoot } = useTempDirs();
+const { tempRoot, tempDirs } = useTempDirs();
 
-
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
   __resetFsSafeNativeConfigForTest();
 });
 
 describe("root error helpers", () => {
   it("normalizes existing and unknown low-level errors", () => {
-    const existsError = Object.assign(new Error("File exists"), { code: "EEXIST" });
+    const existsError = errno("EEXIST", "File exists");
     expect(isAlreadyExistsError(existsError)).toBe(true);
     expect(isAlreadyExistsError("EEXIST: File exists")).toBe(true);
     expect(isAlreadyExistsError(new Error("different"))).toBe(false);
@@ -105,7 +105,7 @@ describe("root error helpers", () => {
 
     __setFsSafeTestHooksForTest({
       beforeRootFallbackMutation() {
-        throw Object.assign(new Error("ELOOP"), { code: "ELOOP" });
+        throw errno("ELOOP");
       },
     });
     try {
@@ -250,33 +250,27 @@ describe("trash edge paths", () => {
     vi.spyOn(fsSync, "renameSync").mockImplementation((from, to) => {
       if (from === filePath && collision) {
         collision = false;
-        throw Object.assign(new Error("exists"), { code: "EEXIST" });
+        throw errno("EEXIST", "exists");
       }
       return realRename(from, to);
     });
     const retriedDest = await movePathToTrash(filePath, { allowedRoots: [root] });
-    try {
-      expect(path.basename(retriedDest)).toBe("retry.txt");
-    } finally {
-      await fs.rm(path.dirname(retriedDest), { recursive: true, force: true });
-    }
+    tempDirs.push(path.dirname(retriedDest));
+    expect(path.basename(retriedDest)).toBe("retry.txt");
 
     vi.restoreAllMocks();
     const crossDevice = path.join(root, "cross-device.txt");
     await fs.writeFile(crossDevice, "copy fallback", "utf8");
     vi.spyOn(fsSync, "renameSync").mockImplementation((from, to) => {
       if (from === crossDevice) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+        throw errno("EXDEV", "cross-device");
       }
       return realRename(from, to);
     });
     const copiedDest = await movePathToTrash(crossDevice, { allowedRoots: [root] });
-    try {
-      expect(fsSync.readFileSync(copiedDest, "utf8")).toBe("copy fallback");
-      expect(fsSync.existsSync(crossDevice)).toBe(false);
-    } finally {
-      await fs.rm(path.dirname(copiedDest), { recursive: true, force: true });
-    }
+    tempDirs.push(path.dirname(copiedDest));
+    expect(fsSync.readFileSync(copiedDest, "utf8")).toBe("copy fallback");
+    expect(fsSync.existsSync(crossDevice)).toBe(false);
   });
 
   itPosix("moves broken symlinks to trash", async () => {
@@ -287,19 +281,16 @@ describe("trash edge paths", () => {
     const realRename = fsSync.renameSync.bind(fsSync);
     vi.spyOn(fsSync, "renameSync").mockImplementation((from, to) => {
       if (from === linkPath) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+        throw errno("EXDEV", "cross-device");
       }
       return realRename(from, to);
     });
 
     const dest = await movePathToTrash(linkPath, { allowedRoots: [root] });
-    try {
-      // Broken links cannot be realpathed; the copy fallback keeps lstat
-      // identity and recreates the link without requiring its target to exist.
-      await expect(fs.readlink(dest)).resolves.toBe(missingTarget);
-      await expect(fs.lstat(linkPath)).rejects.toMatchObject({ code: "ENOENT" });
-    } finally {
-      await fs.rm(path.dirname(dest), { recursive: true, force: true });
-    }
+    tempDirs.push(path.dirname(dest));
+    // Broken links cannot be realpathed; the copy fallback keeps lstat
+    // identity and recreates the link without requiring its target to exist.
+    await expect(fs.readlink(dest)).resolves.toBe(missingTarget);
+    await expect(fs.lstat(linkPath)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
