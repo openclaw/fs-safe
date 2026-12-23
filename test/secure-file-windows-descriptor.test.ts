@@ -13,6 +13,7 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { inspectSecureWindowsFile } from "../src/secure-file-windows.js";
 import * as descriptorCommand from "../src/windows-security-command.js";
+import { identity, security } from "./helpers/windows-security.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -26,29 +27,6 @@ const FLAGS = {
   successfulAccess: false,
   failedAccess: false,
 };
-
-function security(overrides: Partial<NativeWindowsSecurityFacts> = {}): NativeWindowsSecurityFacts {
-  return {
-    ownerSid: "s-1-5-21-42",
-    currentUserSid: "s-1-5-21-42",
-    ownerClass: "current-user",
-    worldWritable: false,
-    groupWritable: false,
-    worldReadable: false,
-    groupReadable: false,
-    fallbackRequired: false,
-    daclPresent: true,
-    isLocal: true,
-    aceListComplete: true,
-    unsupportedAceTypes: [],
-    aces: [],
-    ...overrides,
-  };
-}
-
-function identity(dev: bigint, ino: bigint): string {
-  return `${dev.toString(16).padStart(8, "0")}:${ino.toString(16).padStart(16, "0")}`;
-}
 
 function install(
   inspect: (fd: number) => NativeWindowsDescriptorSecurityFacts,

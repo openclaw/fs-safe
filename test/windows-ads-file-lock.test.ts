@@ -7,12 +7,9 @@ import {
   createFileLockManager,
 } from "../src/file-lock.js";
 import { itPosix, itWin32, useTempDirs } from "./helpers/vitest.js";
+import { aliasError } from "./helpers/windows-alias.js";
 
 const { tempRoot } = useTempDirs();
-const aliasError = {
-  code: "invalid-path",
-  details: { reason: "windows-path-alias" },
-};
 const payload = () => ({ pid: process.pid, createdAt: new Date().toISOString() });
 
 itWin32("rejects async target and explicit lock aliases before creating directories", async () => {

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PERMISSION_EXEC_TIMEOUT_MS } from "../src/permission-exec.js";
 import { createPrivateWindowsDirectoryCommand, inspectWindowsDescriptorCommand } from "../src/windows-security-command.js";
 
@@ -35,8 +35,9 @@ afterEach(() => {
 });
 
 describe("Windows security command bounded settlement", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+
   it("rejects after timeout and grace even when kill is refused and close never arrives", async () => {
-    vi.useFakeTimers();
     const child = childProcess();
     const { outcome, done } = observe(inspectWindowsDescriptorCommand(73));
     await vi.advanceTimersByTimeAsync(DEFAULT_PERMISSION_EXEC_TIMEOUT_MS + 999);
@@ -59,7 +60,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it.each(["returns true", "throws", "emits error"])("bounds settlement when kill %s without confirming exit", async behavior => {
-    vi.useFakeTimers();
     const child = childProcess();
     const killError = Object.assign(new Error("termination denied"), { code: "EPERM" });
     child.kill.mockImplementation(() => {
@@ -81,7 +81,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it.each(["stdout", "stderr"] as const)("preserves the first %s failure without extending grace or becoming a timeout", async stream => {
-    vi.useFakeTimers();
     const child = childProcess();
     const failure = new Error("first pipe failure");
     const { outcome, done } = observe(inspectWindowsDescriptorCommand(73));
@@ -102,7 +101,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it("bounds an output-budget failure without waiting for process or pipe completion", async () => {
-    vi.useFakeTimers();
     const child = childProcess();
     const { outcome, done } = observe(inspectWindowsDescriptorCommand(73));
     child.stdout.emit("data", Buffer.alloc(1024 * 1024 + 1));
@@ -116,7 +114,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it("joins close during grace and retains the original failure", async () => {
-    vi.useFakeTimers();
     const child = childProcess();
     const destroy = vi.spyOn(child.stdout, "destroy");
     const failure = new Error("pipe failure");
@@ -135,7 +132,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it("distinguishes observed exit from descendant-held pipes and ignores late success and errors", async () => {
-    vi.useFakeTimers();
     const child = childProcess();
     const { outcome, done } = observe(createPrivateWindowsDirectoryCommand("C:\\private"));
     child.emit("exit", 0, null);
@@ -161,7 +157,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it("retains a failed spawn's OS error when its pipes and close event are absent", async () => {
-    vi.useFakeTimers();
     const failure = Object.assign(new Error("spawn failed"), { code: "EMFILE" });
     const child = Object.assign(new EventEmitter(), { stdout: null, stderr: null, kill: vi.fn(() => false), unref: vi.fn() });
     vi.mocked(spawn).mockImplementation(() => {
@@ -178,7 +173,6 @@ describe("Windows security command bounded settlement", () => {
   });
 
   it("rejects successful output after the deadline even before its timer callback runs", async () => {
-    vi.useFakeTimers();
     const now = vi.spyOn(performance, "now").mockReturnValue(0);
     const child = childProcess();
     const { outcome, done } = observe(createPrivateWindowsDirectoryCommand("C:\\private"));

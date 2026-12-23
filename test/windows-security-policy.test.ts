@@ -1,12 +1,13 @@
 import type { Stats } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { NativeBinding, NativeWindowsSecurityFacts } from "../src/native-binding.js";
+import type { NativeBinding } from "../src/native-binding.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeFallbackWarningsForTest } from "../src/native-fallback-warning.js";
 import { __setNativeLoaderForTest, __resetNativeLoaderForTest } from "../src/native.js";
 import { readOwnerAndDacl } from "../src/owner-dacl.js";
 import { createPrivateDirectory } from "../src/private-directory.js";
 import { inspectSecureWindowsFile } from "../src/secure-file-windows.js";
+import { security } from "./helpers/windows-security.js";
 import * as command from "../src/windows-security-command.js";
 
 vi.mock("../src/windows-security-command.js", () => ({
@@ -22,15 +23,6 @@ const params = {
   identity: { dev: 1n, ino: 2n },
   stat: { mode: 0o600, isDirectory: () => false } as Stats,
 };
-
-function security(overrides: Partial<NativeWindowsSecurityFacts> = {}): NativeWindowsSecurityFacts {
-  return {
-    ownerSid: "s-1-5-21-42", currentUserSid: "s-1-5-21-42", ownerClass: "current-user",
-    worldReadable: false, worldWritable: false, groupReadable: false, groupWritable: false,
-    fallbackRequired: false, daclPresent: true, isLocal: true, aceListComplete: true,
-    unsupportedAceTypes: [], aces: [], ...overrides,
-  };
-}
 
 function binding(overrides: Record<string, unknown> = {}): void {
   __setNativeLoaderForTest(() => ({ closeOwnedFd: vi.fn(), ...overrides }) as unknown as NativeBinding);
