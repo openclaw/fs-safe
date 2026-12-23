@@ -118,37 +118,23 @@ it.each([
   expect(observe).not.toHaveBeenCalled();
 });
 
-it.each([undefined, 32, 65] as const)(
-  "rejects an oversized supplied directory before resolution or later getters with maxDepth %s",
-  (maxDepth) => {
-    const resolve = vi.spyOn(path, "resolve");
+for (const [length, title] of [
+  [32769, "rejects an oversized supplied directory before resolution or later getters with maxDepth %s"],
+  [32768, "rejects a directory that exceeds 32768 after cwd resolution before later getters with maxDepth %s"],
+] as const) {
+  it.each([undefined, 32, 65] as const)(title, (maxDepth) => {
+    const earlyCall = length > 32768 ? vi.spyOn(path, "resolve") : vi.spyOn(fs, "mkdirSync");
     const laterGetter = vi.fn(() => "same");
     expect(() => probePathSuffixAliasesSync({
-      directory: "a".repeat(32769),
+      directory: "a".repeat(length),
       get maxDepth() { laterGetter(); return maxDepth; },
       get left() { return laterGetter(); },
       right: "same",
     })).toThrow(RangeError);
-    expect(resolve).not.toHaveBeenCalled();
+    expect(earlyCall).not.toHaveBeenCalled();
     expect(laterGetter).not.toHaveBeenCalled();
-  },
-);
-
-it.each([undefined, 32, 65] as const)(
-  "rejects a directory that exceeds 32768 after cwd resolution before later getters with maxDepth %s",
-  (maxDepth) => {
-    const mkdir = vi.spyOn(fs, "mkdirSync");
-    const laterGetter = vi.fn(() => "same");
-    expect(() => probePathSuffixAliasesSync({
-      directory: "a".repeat(32768),
-      get maxDepth() { laterGetter(); return maxDepth; },
-      get left() { return laterGetter(); },
-      right: "same",
-    })).toThrow(RangeError);
-    expect(laterGetter).not.toHaveBeenCalled();
-    expect(mkdir).not.toHaveBeenCalled();
-  },
-);
+  });
+}
 
 it("counts suffix limits in UTF-16 code units rather than bytes or code points", () => {
   const exact = "\u{1f600}".repeat(4096);
@@ -278,42 +264,38 @@ it("does not reread values mutated by the trusted predicate", async () => {
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
-it("counts EEXIST against the 128 mkdir-attempt ceiling and cleans every owned probe", async () => {
-  const directory = await tempRoot("fs-safe-suffix-attempt-budget-");
-  const model = countedFilesystem(directory, { exists: (_depth, attempt) => attempt % 24 !== 0 });
-  expect(probePathSuffixAliasesSync({ directory, left: suffix("ABC", 6), right: suffix("abc", 6) })).toBeUndefined();
-  expect(model.attempts()).toBe(128);
-  expect(model.created).toHaveLength(5);
-  model.expectClean();
-});
+const every24th = (_depth: number, attempt: number) => attempt % 24 !== 0;
 
-it("allows the final successful mkdir at exactly 128 attempts", async () => {
-  const directory = await tempRoot("fs-safe-suffix-attempt-boundary-");
-  const model = countedFilesystem(directory, { exists: (parentDepth, attempt) => attempt !== (parentDepth === 5 ? 8 : 24) });
-  expect(probePathSuffixAliasesSync({ directory, left: suffix("ABC", 6), right: suffix("abc", 6) })).toBe(true);
-  expect(model.attempts()).toBe(128);
-  expect(model.created).toHaveLength(6);
-  model.expectClean();
-});
+for (const [title, exists, created, expected] of [
+  ["counts EEXIST against the 128 mkdir-attempt ceiling and cleans every owned probe", every24th, 5, undefined],
+  ["allows the final successful mkdir at exactly 128 attempts",
+    (depth: number, attempt: number) => attempt !== (depth === 5 ? 8 : 24), 6, true],
+] as const) {
+  it(title, async () => {
+    const directory = await tempRoot("fs-safe-suffix-attempt-budget-");
+    const model = countedFilesystem(directory, { exists });
+    expect(probePathSuffixAliasesSync({ directory, left: suffix("ABC", 6), right: suffix("abc", 6) })).toBe(expected);
+    expect(model.attempts()).toBe(128);
+    expect(model.created).toHaveLength(created);
+    model.expectClean();
+  });
+}
 
-it("counts removed alternate collisions against the 64-successful-creation ceiling", async () => {
-  const directory = await tempRoot("fs-safe-suffix-creation-budget-");
-  const model = countedFilesystem(directory, { collision: (_depth, attempt) => attempt % 24 !== 0 });
-  expect(probePathSuffixAliasesSync({ directory, left: suffix("ABC", 3), right: suffix("abc", 3) })).toBeUndefined();
-  expect(model.created).toHaveLength(64);
-  expect(model.attempts()).toBe(64);
-  expect(model.observations()).toBeLessThan(4096);
-  model.expectClean();
-});
-
-it("allows a final successful observation at exactly 64 creations", async () => {
-  const directory = await tempRoot("fs-safe-suffix-creation-boundary-");
-  const model = countedFilesystem(directory, { collision: (parentDepth, attempt) => attempt !== (parentDepth === 2 ? 16 : 24) });
-  expect(probePathSuffixAliasesSync({ directory, left: suffix("ABC", 3), right: suffix("abc", 3) })).toBe(true);
-  expect(model.created).toHaveLength(64);
-  expect(model.attempts()).toBe(64);
-  model.expectClean();
-});
+for (const [title, collision, expected] of [
+  ["counts removed alternate collisions against the 64-successful-creation ceiling", every24th, undefined],
+  ["allows a final successful observation at exactly 64 creations",
+    (depth: number, attempt: number) => attempt !== (depth === 2 ? 16 : 24), true],
+] as const) {
+  it(title, async () => {
+    const directory = await tempRoot("fs-safe-suffix-creation-budget-");
+    const model = countedFilesystem(directory, { collision });
+    expect(probePathSuffixAliasesSync({ directory, left: suffix("ABC", 3), right: suffix("abc", 3) })).toBe(expected);
+    expect(model.created).toHaveLength(64);
+    expect(model.attempts()).toBe(64);
+    if (expected === undefined) expect(model.observations()).toBeLessThan(4096);
+    model.expectClean();
+  });
+}
 
 it("allows a complete 32-component first-success chain within the observation budget", async () => {
   const directory = await tempRoot("fs-safe-suffix-depth-budget-");
@@ -330,7 +312,7 @@ it("allows a complete 32-component first-success chain within the observation bu
 it.each([{ depth: 33, creations: 66 }, { depth: 65, creations: 130 }])(
   "bounds successful creations proportionally at depth $depth despite alternate collisions", async ({ depth, creations }) => {
   const directory = await tempRoot("fs-safe-suffix-scaled-collisions-");
-  const model = countedFilesystem(directory, { collision: (_depth, attempt) => attempt % 24 !== 0 });
+  const model = countedFilesystem(directory, { collision: every24th });
   expect(probePathSuffixAliasesSync({
     directory, left: suffix("ABC", depth), right: suffix("abc", depth), maxDepth: depth,
   })).toBeUndefined();
