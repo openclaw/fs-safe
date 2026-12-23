@@ -86,3 +86,33 @@ it.each(["missing", "unloadable"])("falls back cleanly when the Android package 
   configureFsSafeNative({ mode: "require" });
   expect(() => getNativeBinding()).toThrow(expect.objectContaining({ code: "helper-unavailable", cause: failure }));
 });
+
+it.each([
+  ["arm64", "MODULE_NOT_FOUND", "is missing"],
+  ["x64", "ERR_DLOPEN_FAILED", "failed to load"],
+])("explains a Darwin %s package failure without exposing loader text", async (arch, code, reason) => {
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  Object.defineProperty(process, "arch", { value: arch });
+  const selected = `@openclaw/fs-safe-darwin-${arch}`;
+  const failure = Object.assign(new Error(`Cannot find module '${selected}'\n/private/secret`), { code });
+  mocked.load.mockImplementation(() => { throw failure; });
+  mocked.resolve.mockImplementation(() => { throw failure; });
+  const { resolveCreationPermissions } = await import("../src/creation-boundary.js");
+  const { assertCopyLinkAvailable } = await import("../src/copy-link.js");
+  for (const check of [() => resolveCreationPermissions({ private: true }, true), assertCopyLinkAvailable]) {
+    let error: unknown;
+    try { check(); } catch (caught) { error = caught; }
+    if (!(error instanceof Error)) throw new Error("expected native admission to fail");
+    expect(error).toMatchObject({ code: "helper-unavailable" });
+    expect(error.message).toContain(selected);
+    expect(error.message).toContain(reason);
+    expect(error.message).toContain("Reinstall");
+    expect(error.message).toContain("Node.js 22");
+    expect(error.message).not.toContain("/private/secret");
+  }
+  expect(mocked.load).toHaveBeenCalledExactlyOnceWith(selected);
+  configureFsSafeNative({ mode: "off" });
+  expect(() => resolveCreationPermissions({ private: true }, true)).toThrow(expect.objectContaining({
+    code: "helper-unavailable", message: expect.not.stringContaining("Reinstall"),
+  }));
+});

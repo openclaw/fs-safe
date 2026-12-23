@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Name the missing or unloadable native package and explain how to reinstall it when macOS private creation requires ACL inspection.
+
 ## 0.30.0 - 2026-12-23
 
 - Add rooted directory creation with `accessFrom` for migrations whose caller excludes untrusted writers. Preserve the source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.

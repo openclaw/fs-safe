@@ -97,6 +97,17 @@ export function getNativeFallbackDiagnostic(...capabilities: (keyof NativeBindin
   return { ...expected, ...loadOutcome };
 }
 
+export function nativeRequirementError(requirement: string): FsSafeError {
+  const { reason } = loadOutcome;
+  if (selectedTarget && (reason === "package-missing" || reason === "load-failed") &&
+      getFsSafeNativeConfig().mode !== "off") {
+    const problem = reason === "package-missing" ? "is missing" : "failed to load";
+    requirement += `. The native package ${nativePackageForTarget(selectedTarget)} ${problem}. ` +
+      "Reinstall with optional dependencies using Node.js 22 or newer.";
+  }
+  return new FsSafeError("helper-unavailable", requirement);
+}
+
 function isMuslFilename(file: string): boolean {
   return file.includes("libc.musl-") || file.includes("ld-musl-");
 }
