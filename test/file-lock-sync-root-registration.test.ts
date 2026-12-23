@@ -24,6 +24,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function expectPendingRegistration() {
+  expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERING_KEY)).toBe(true);
+  expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERED_KEY)).toBeUndefined();
+  expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_HANDLER_KEY)).toBeUndefined();
+}
+
+function failAfterInsertion(failure: unknown) {
+  let candidate: (() => void) | undefined;
+  const spy = vi.spyOn(process, "on").mockImplementation((eventName, listener) => {
+    if (eventName !== "exit" || candidate) return originalProcessOn(eventName, listener);
+    candidate = listener as () => void;
+    expectPendingRegistration();
+    originalProcessOn(eventName, listener);
+    expect(countExactExitListener(candidate)).toBe(1);
+    throw failure;
+  });
+  let active = true;
+  return {
+    get candidate() { return candidate; },
+    restore() {
+      if (active) spy.mockRestore();
+      active = false;
+    },
+  };
+}
+
+function thrownBy(acquire: () => unknown) {
+  try {
+    acquire();
+  } catch (error) {
+    return error;
+  }
+  throw new Error("expected acquisition to throw");
+}
+
 describe("synchronous Root exit-cleanup registration", () => {
   it("registers only after genuine Root validation", async () => {
     const directory = await tempRoot("fs-safe-sync-root-register-genuine-");
@@ -55,46 +90,21 @@ describe("synchronous Root exit-cleanup registration", () => {
     const lockPath = path.join(directory, "missing", "state.lock");
     const target = path.join(directory, "state.json");
     const payload = vi.fn(() => ({ owner: "outer" }));
-    let candidateHandler: (() => void) | undefined;
+    let registration: ReturnType<typeof failAfterInsertion> | undefined;
     let retry: ReturnType<typeof acquireFileLockSync> | undefined;
-    let restoreProcessOn: (() => void) | undefined;
-    let injected = false;
     await withIsolatedRootSyncRegistration(async () => {
       const baselineExitListeners = process.listeners("exit");
       const processOnDescriptor = Object.getOwnPropertyDescriptor(process, "on");
       const mkdir = vi.spyOn(fs, "mkdirSync");
       const open = vi.spyOn(fs, "openSync");
-      const processOn = vi.spyOn(process, "on").mockImplementation((eventName, listener) => {
-        if (eventName !== "exit" || injected) return originalProcessOn(eventName, listener);
-        injected = true;
-        candidateHandler = listener as () => void;
-        expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERING_KEY)).toBe(true);
-        expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERED_KEY)).toBeUndefined();
-        expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_HANDLER_KEY)).toBeUndefined();
-        originalProcessOn(eventName, listener);
-        expect(countExactExitListener(candidateHandler)).toBe(1);
-        throw registrationFailure;
-      });
-      restoreProcessOn = () => { processOn.mockRestore(); };
-      let acquisitionThrew = false;
-      let acquisitionError: unknown;
-      try {
-        acquireFileLockSync(target, {
-          ...immediate,
-          lockPath,
-          lockRoot,
-          payload,
-        });
-      } catch (error) {
-        acquisitionThrew = true;
-        acquisitionError = error;
-      }
-      expect(acquisitionThrew).toBe(true);
+      registration = failAfterInsertion(registrationFailure);
+      const acquisitionError = thrownBy(() => acquireFileLockSync(target, {
+        ...immediate, lockPath, lockRoot, payload,
+      }));
       expect(acquisitionError).toBe(registrationFailure);
-      restoreProcessOn();
-      restoreProcessOn = undefined;
+      registration.restore();
       expect(Object.getOwnPropertyDescriptor(process, "on")).toEqual(processOnDescriptor);
-      expect(injected).toBe(true);
+      const candidateHandler = registration.candidate;
       expect(candidateHandler).toBeTypeOf("function");
       expect(countExactExitListener(candidateHandler!)).toBe(0);
       expect(process.listeners("exit")).toEqual(baselineExitListeners);
@@ -121,9 +131,9 @@ describe("synchronous Root exit-cleanup registration", () => {
       expect(process.listeners("exit")).toEqual([...baselineExitListeners, registeredHandler]);
       expect(retry.verifyStillHeld()).toBe(true);
     }, [
-      () => { restoreProcessOn?.(); },
+      () => { registration?.restore(); },
       () => { retry?.release(); },
-      () => removeExactExitListeners(candidateHandler, "retry candidate cleanup"),
+      () => removeExactExitListeners(registration?.candidate, "retry candidate cleanup"),
     ]);
   });
 
@@ -201,70 +211,48 @@ describe("synchronous Root exit-cleanup registration", () => {
     const target = path.join(directory, "state.json");
     const payload = vi.fn(() => ({ owner: "outer" }));
     const registrationFailure = new Error("registration failed after insertion");
-    let candidateHandler: (() => void) | undefined;
+    let registration: ReturnType<typeof failAfterInsertion> | undefined;
     let rollbackReentryError: unknown;
-    let restoreProcessOn: (() => void) | undefined;
     let restoreProcessRemoveListener: (() => void) | undefined;
-    let injected = false;
     await withIsolatedRootSyncRegistration(async () => {
       const baselineExitListeners = process.listeners("exit");
       const processOnDescriptor = Object.getOwnPropertyDescriptor(process, "on");
       const processRemoveListenerDescriptor = Object.getOwnPropertyDescriptor(process, "removeListener");
       const mkdir = vi.spyOn(fs, "mkdirSync");
       const open = vi.spyOn(fs, "openSync");
-      const processOn = vi.spyOn(process, "on").mockImplementation((eventName, listener) => {
-        if (eventName !== "exit" || injected) return originalProcessOn(eventName, listener);
-        injected = true;
-        candidateHandler = listener as () => void;
-        expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERING_KEY)).toBe(true);
-        expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERED_KEY)).toBeUndefined();
-        expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_HANDLER_KEY)).toBeUndefined();
-        originalProcessOn(eventName, listener);
-        expect(countExactExitListener(candidateHandler)).toBe(1);
-        throw registrationFailure;
-      });
-      restoreProcessOn = () => { processOn.mockRestore(); };
+      registration = failAfterInsertion(registrationFailure);
       const processRemoveListener = vi.spyOn(process, "removeListener").mockImplementation((
         eventName,
         listener,
       ) => {
-        if (eventName === "exit" && listener === candidateHandler) {
-          expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERING_KEY)).toBe(true);
-          expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_REGISTERED_KEY)).toBeUndefined();
-          expect(Reflect.get(globalThis, ROOT_SYNC_CLEANUP_HANDLER_KEY)).toBeUndefined();
+        if (eventName === "exit" && listener === registration?.candidate) {
+          expectPendingRegistration();
           try {
             acquireFileLockSync(target, { ...immediate, lockRoot, payload });
           } catch (error) {
             rollbackReentryError = error;
           }
           originalProcessRemoveListener(eventName, listener);
-          expect(countExactExitListener(candidateHandler!)).toBe(0);
+          expect(countExactExitListener(listener as () => void)).toBe(0);
           throw rollbackFailure;
         }
         return originalProcessRemoveListener(eventName, listener);
       });
       restoreProcessRemoveListener = () => { processRemoveListener.mockRestore(); };
-      let acquisitionThrew = false;
-      let acquisitionError: unknown;
-      try {
-        acquireFileLockSync(target, { ...immediate, lockRoot, payload });
-      } catch (caught) {
-        acquisitionThrew = true;
-        acquisitionError = caught;
-      }
+      const acquisitionError = thrownBy(() => acquireFileLockSync(target, {
+        ...immediate, lockRoot, payload,
+      }));
       restoreProcessRemoveListener();
       restoreProcessRemoveListener = undefined;
-      restoreProcessOn();
-      restoreProcessOn = undefined;
+      registration.restore();
       expect(Object.getOwnPropertyDescriptor(process, "removeListener"))
         .toEqual(processRemoveListenerDescriptor);
       expect(Object.getOwnPropertyDescriptor(process, "on")).toEqual(processOnDescriptor);
-      expect(acquisitionThrew).toBe(true);
       expect(acquisitionError).toMatchObject({ name: "SuppressedError" });
       expect((acquisitionError as { error: unknown }).error).toBe(registrationFailure);
       expect(Object.hasOwn(acquisitionError as object, "suppressed")).toBe(true);
       expect((acquisitionError as { suppressed: unknown }).suppressed).toBe(rollbackFailure);
-      expect(injected).toBe(true);
+      const candidateHandler = registration.candidate;
       expect(candidateHandler).toBeTypeOf("function");
       expect(countExactExitListener(candidateHandler!)).toBe(0);
       expect(process.listeners("exit")).toEqual(baselineExitListeners);
@@ -282,8 +270,8 @@ describe("synchronous Root exit-cleanup registration", () => {
       expect(payload).not.toHaveBeenCalled();
     }, [
       () => { restoreProcessRemoveListener?.(); },
-      () => { restoreProcessOn?.(); },
-      () => removeExactExitListeners(candidateHandler, "rollback candidate cleanup"),
+      () => { registration?.restore(); },
+      () => removeExactExitListeners(registration?.candidate, "rollback candidate cleanup"),
     ]);
   });
 });
