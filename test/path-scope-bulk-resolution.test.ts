@@ -97,3 +97,31 @@ describe("bulk lexical scope resolution", () => {
     }
   });
 });
+
+describe("pathScope literal home-like names", () => {
+  async function literalHome() {
+    const directory = await tempRoot("fs-safe-scope-tilde-");
+    await fs.mkdir(path.join(directory, "~"));
+    return directory;
+  }
+
+  it.each(["existing", "files"] as const)("%s opens a literal tilde directory", async (method) => {
+    const directory = await literalHome();
+    const filename = path.join(directory, "~", "entry.txt");
+    await fs.writeFile(filename, "literal");
+    const scope = pathScope(directory, { label: "fixture" });
+    const expected = { ok: true, paths: [await fs.realpath(filename)] };
+    await expect(scope[method](["~/entry.txt"])).resolves.toEqual(expected);
+    await expect(scope[method]([filename])).resolves.toEqual(expected);
+  });
+
+  it("keeps missing fallbacks beneath the literal tilde directory", async () => {
+    const directory = await literalHome();
+    const scope = pathScope(directory, { label: "fixture" });
+    await expect(scope.existing(["~/missing.txt"])).resolves.toEqual({
+      ok: true,
+      paths: [path.join(directory, "~", "missing.txt")],
+    });
+    expect((await scope.files(["~/missing.txt"])).ok).toBe(false);
+  });
+});
