@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preserve replacement-directory access for non-root callers on local, ownership-enabled APFS.
+- Add opt-in caller-observed directory access preservation for unprivileged migrations on ownership-enabled local APFS. Keep exact ownership preservation as the default.
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
 
 ## 0.30.0 - 2026-12-23

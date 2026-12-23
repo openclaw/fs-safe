@@ -1106,6 +1106,13 @@ jobs:
         if: runner.os == 'macOS'
         run: node scripts/check-darwin-minos.mjs native/fs-safe-native.darwin-${{ matrix.architecture || 'arm64' }}.node ${{ matrix.architecture || 'arm64' }}
 
+      - name: Prove caller-observed Darwin directory ownership
+        if: runner.os == 'macOS'
+        env:
+          FS_SAFE_NATIVE_MODE: require
+          FS_SAFE_DIRECTORY_OBSERVED_PROOF: "1"
+        run: pnpm test test/root-mkdir-access.test.ts test/root-mkdir-observed.test.ts
+
       - name: Prove AppContainer private ACL isolation
         if: runner.os == 'Windows'
         id: appcontainer
@@ -1372,13 +1379,6 @@ jobs:
         run: |
           pnpm test test/darwin-acl-native.test.ts
           bun node_modules/vitest/vitest.mjs run --config scripts/bun-native-vitest.config.ts test/darwin-acl-native.test.ts
-
-      - name: Prove unprivileged Darwin directory access preservation
-        if: runner.os == 'macOS'
-        env:
-          FS_SAFE_NATIVE_MODE: require
-          FS_SAFE_DIRECTORY_ACL_PROOF: "1"
-        run: pnpm test test/root-mkdir-access.test.ts
 
       - name: Test native Btrfs snapshots and file clones
         if: runner.os == 'Linux'

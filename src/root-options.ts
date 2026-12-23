@@ -97,7 +97,7 @@ export type RootRemoveOptions = Pick<RootDefaults, "assertBeforeMutation" | "den
 };
 export type RootMkdirOptions = Pick<RootDefaults, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks"> & {
   private?: boolean;
-  accessFrom?: { path: string; exclusiveAccess: true };
+  accessFrom?: { path: string; exclusiveAccess: true; ownership?: "exact" | "caller-observed" };
 };
 
 export type RootReadParams = RootReadOptions;

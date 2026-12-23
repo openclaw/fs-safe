@@ -124,7 +124,7 @@ belong to the same Root, their routes must contain no symlinks, and directory
 metadata snapshots require readable directories. Missing
 parents use ordinary `mkdir` semantics. The new directory is created with owner-only
 access, given the source access policy, and published without replacement; an existing destination succeeds only when
-its access settings already match. Existing entries and their contents are never
+its access settings already match. Under the default `ownership: "exact"`, existing entries and their contents are never
 modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
 
@@ -136,11 +136,24 @@ required precondition for this migration operation, not a lock acquired by
 fs-safe. Use an existing lifecycle owner to stop untrusted writers before the
 call; `assertBeforeMutation` can recheck that owner's admission guard.
 
+Migration owners on local, ownership-enabled APFS can explicitly select
+`accessFrom: { path: sourceRel, exclusiveAccess: true, ownership: "caller-observed" }`.
+This mode accepts the ownership visible to the calling process because macOS can
+report stored unknown IDs as the caller's effective IDs. It requires no extended
+ACL and permission bits where the owner includes every group permission and the
+group includes every other-user permission. It writes the observed IDs to the
+destination, including an existing destination whose observed policy already
+matches. A mismatched destination remains untouched. The source is never
+normalized or changed, including when both paths name the same directory.
+This mode is intended only for migration-owned directories and can narrow
+historically ambiguous ownership; use the default when exact stored ownership
+must be retained. Other filesystems and unsupported policies fail explicitly.
+
 Access preservation requires the native helper. Linux and Android preserve
 POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and
-reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS supports
-local APFS volumes with ownership enabled; HFS requires effective UID 0 to observe
-legacy unknown ownership exactly. Both require directories without
+reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS requires
+effective UID 0 to observe legacy unknown ownership exactly, and supports local
+APFS and HFS volumes with ownership enabled and directories without
 extended ACL entries, including on the newly created stage. Other platforms and unsupported ACL policies return
 `helper-unavailable`. Atomic no-replace rename is required; there is no ordinary
 rename fallback. Insufficient ownership privileges return

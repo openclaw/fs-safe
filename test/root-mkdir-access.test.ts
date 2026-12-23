@@ -30,16 +30,11 @@ const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
 const accessBinding = getNativeBinding();
 const hasAccessHelper = typeof accessBinding?.copyDirectoryAccess === "function" &&
   typeof accessBinding.directoryAccessEquals === "function" && typeof accessBinding.renameNoReplace === "function";
-if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && !hasAccessHelper) {
+if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && linux && !hasAccessHelper) {
   throw new Error("directory ACL proof requires the native directory access and no-replace helpers");
 }
 const nativeAvailable = getFsSafeNativeConfig().mode === "require" || hasAccessHelper;
-const darwinSupported = process.platform === "darwin" &&
-  (process.geteuid?.() === 0 || fs.statfsSync(supportedParent ?? os.tmpdir()).type === 0x1a);
-if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && process.platform === "darwin" && !darwinSupported) {
-  throw new Error("directory access proof requires an ownership-enabled APFS fixture");
-}
-const supported = (linux || darwinSupported) &&
+const supported = (linux || (process.platform === "darwin" && process.geteuid?.() === 0)) &&
   supportedParent !== undefined && nativeAvailable;
 afterEach(() => { __resetFsSafeNativeConfigForTest(); __resetNativeLoaderForTest(); });
 
@@ -63,7 +58,7 @@ it("requires explicit caller-held exclusion before creating a directory", async 
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
-it.runIf(process.platform === "darwin" && !darwinSupported && nativeAvailable)("rejects ambiguous unprivileged Darwin ownership", async () => {
+it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && nativeAvailable)("rejects ambiguous unprivileged Darwin ownership", async () => {
   const directory = await tempRoot("fs-safe-directory-access-darwin-");
   const scoped = await root(directory);
   await expect(scoped.mkdir("target", { accessFrom: accessFrom(".") })).rejects.toMatchObject({ code: "helper-unavailable" });
@@ -71,20 +66,6 @@ it.runIf(process.platform === "darwin" && !darwinSupported && nativeAvailable)("
 });
 
 describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
-  it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1").each([
-    [99, process.getgid?.() ?? 20],
-    [process.getuid?.() ?? 501, 99],
-  ])("rejects the unknown Darwin principal %s:%s without publishing", async (uid, gid) => {
-    const directory = await tempRoot("fs-safe-directory-access-unknown-");
-    const source = path.join(directory, "source");
-    fs.mkdirSync(source, { mode: 0o755 });
-    execFileSync("sudo", ["-n", "chown", `${uid}:${gid}`, source]);
-    expect({ uid: fs.statSync(source).uid, gid: fs.statSync(source).gid }).toEqual({ uid, gid });
-    const scoped = await root(directory);
-    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({ code: "permission-unverified" });
-    expect(fs.readdirSync(directory)).toEqual(["source"]);
-  });
-
   it("requires atomic no-replace publication even in automatic native mode", async () => {
     const directory = await tempRoot("fs-safe-directory-access-noreplace-");
     fs.mkdirSync(path.join(directory, "source"));
