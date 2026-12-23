@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.30.0 - 2026-12-23
 
-- Add rooted directory creation with `accessFrom` to preserve a source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.
+- Add rooted directory creation with `accessFrom` for migrations whose caller excludes untrusted writers. Preserve the source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.
+- Build the Windows security helper with .NET 10 LTS while retaining .NET Framework 4.6.2 runtime compatibility.
+- Keep API reference tables readable on narrow screens.
 
 ## 0.29.1 - 2026-12-21
 
