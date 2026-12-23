@@ -64,18 +64,12 @@ export type OpenRootFileParams = OpenRootFileSyncParams & {
   aliasPolicy?: PathAliasPolicy;
 };
 
-type ResolvedRootFilePath = {
-  absolutePath: string;
+type ResolutionInput = Parameters<typeof resolveRootPathWithCanonicalRootObservation>[0];
+type RootFileResolution = RootFileOpenFailure | {
+  filePath: string;
   resolvedPath: string;
-  rootRealPath: string;
   boundaryLabel: string;
-  rootObservation: Extract<CanonicalRootObservation, { ok: true }>;
-};
-
-type AsyncResolutionSnapshot = Pick<OpenRootFileParams,
-  "absolutePath" | "rootPath" | "rootRealPath" | "boundaryLabel" | "aliasPolicy" | "skipLexicalRootCheck"> & {
-  rejectSymlinks: boolean;
-  rejectFinalSymlink: boolean;
+  root: Extract<CanonicalRootObservation, { ok: true }>;
 };
 
 type RootFileOpenSettings = Pick<OpenRootFileSyncParams,
@@ -105,46 +99,48 @@ function absoluteRootFilePath(filePath: string): string {
   return `${base}${path.sep}${filePath.slice(drive.length)}`;
 }
 
+function snapshotResolution(
+  params: OpenRootFileParams,
+  rawAbsolutePath: string,
+  includeAliasPolicy: boolean,
+): ResolutionInput {
+  const absolutePath = absoluteRootFilePath(rawAbsolutePath);
+  assertNoWindowsPathAlias(absolutePath);
+  const rootPath = params.rootPath;
+  const rootCanonicalPath = params.rootRealPath;
+  const boundaryLabel = params.boundaryLabel;
+  const alias = includeAliasPolicy ? params.aliasPolicy : undefined;
+  const policy = alias == null ? undefined : {
+    allowFinalSymlinkForUnlink: alias.allowFinalSymlinkForUnlink,
+    allowFinalHardlinkForUnlink: alias.allowFinalHardlinkForUnlink,
+  };
+  return {
+    absolutePath, rootPath, rootCanonicalPath, boundaryLabel,
+    ...(includeAliasPolicy ? { policy } : {}),
+    ...readSymlinkResolution(params.symlinks ?? (params.rejectSymlinks === false ? "follow-within-root" : "reject")),
+    skipLexicalRootCheck: params.skipLexicalRootCheck,
+  };
+}
+
+function snapshotOpenSettings(params: OpenRootFileSyncParams, ioFs: BoundaryReadFs): RootFileOpenSettings {
+  return { maxBytes: params.maxBytes, rejectHardlinks: params.rejectHardlinks, allowedType: params.allowedType, ioFs };
+}
+
 export function openRootFileSync(params: OpenRootFileSyncParams): RootFileOpenResult {
   const ioFs = params.ioFs ?? fs;
   const rawAbsolutePath = params.absolutePath;
-  let resolved: ResolvedRootFilePath | RootFileOpenResult;
+  let resolved: RootFileResolution;
   try {
-    const absolutePath = absoluteRootFilePath(rawAbsolutePath);
-    assertNoWindowsPathAlias(absolutePath);
-    const rootPath = params.rootPath;
-    const rootRealPath = params.rootRealPath;
-    const boundaryLabel = params.boundaryLabel;
-    let rootObservation: CanonicalRootObservation | undefined;
-    const resolvedPath = resolveRootPathSyncWithCanonicalRootObservation({
-      absolutePath,
-      rootPath,
-      rootCanonicalPath: rootRealPath,
-      boundaryLabel,
-      ...readSymlinkResolution(
-        params.symlinks ??
-          (params.rejectSymlinks === false ? "follow-within-root" : "reject"),
-      ),
-      skipLexicalRootCheck: params.skipLexicalRootCheck,
-    }, rootCanonicalPath => {
-      rootObservation = observeCanonicalRoot(ioFs, rootCanonicalPath);
+    const input = snapshotResolution(params, rawAbsolutePath, false);
+    let root: CanonicalRootObservation | undefined;
+    const resolvedPath = resolveRootPathSyncWithCanonicalRootObservation(input, canonical => {
+      root = observeCanonicalRoot(ioFs, canonical);
     });
-    resolved = mapResolvedRootPath(
-      absolutePath,
-      boundaryLabel,
-      resolvedPath,
-      rootObservation,
-    );
+    resolved = mapResolvedRootPath(input, resolvedPath, root);
   } catch (error) {
     resolved = toBoundaryValidationError(error);
   }
-  return finalizeRootFileOpen({
-    resolved,
-    maxBytes: params.maxBytes,
-    rejectHardlinks: params.rejectHardlinks,
-    allowedType: params.allowedType,
-    ioFs,
-  });
+  return runSync(finalizeRootFileOpen(resolved, snapshotOpenSettings(params, ioFs), false));
 }
 
 export function matchRootFileOpenFailure<T>(
@@ -164,43 +160,31 @@ export function matchRootFileOpenFailure<T>(
   return handlers.fallback(failure);
 }
 
-function finalizeRootFileOpen(params: RootFileOpenSettings & {
-  resolved: ResolvedRootFilePath | RootFileOpenResult;
-}): RootFileOpenResult {
-  return runSync(finalizeRootFileOpenProcedure(params, false));
-}
-
-function* finalizeRootFileOpenProcedure(params: RootFileOpenSettings & {
-  resolved: ResolvedRootFilePath | RootFileOpenResult;
-}, asynchronous: boolean): Procedure<RootFileOpenResult> {
-  if ("ok" in params.resolved) {
-    return params.resolved;
-  }
-  const resolved = params.resolved;
-  const rejectHardlinks = params.rejectHardlinks ?? true;
-  const input = {
-    filePath: resolved.absolutePath,
-    resolvedPath: resolved.resolvedPath,
-    rejectHardlinks,
-    maxBytes: params.maxBytes,
-    allowedType: params.allowedType,
-    ioFs: params.ioFs,
-    admittedFile: params.admittedFile,
-    rejectLeafSymlinks: params.rejectLeafSymlinks,
-  };
+function* finalizeRootFileOpen(
+  resolved: RootFileResolution,
+  settings: RootFileOpenSettings,
+  asynchronous: boolean,
+): Procedure<RootFileOpenResult> {
+  if ("ok" in resolved) return resolved;
+  const { filePath, resolvedPath, root, boundaryLabel } = resolved;
+  const rejectHardlinks = settings.rejectHardlinks ?? true;
   const opened = asynchronous
-    ? yield* wait(openPinnedFile({ ...input, finalAdmission: createRootFileFinalAdmissionAsync(resolved.rootObservation, resolved.boundaryLabel, rejectHardlinks) }))
-    : openPinnedFileSync({ ...input, finalAdmission: createRootFileFinalAdmission(params.ioFs, resolved.rootObservation, resolved.boundaryLabel, rejectHardlinks) });
-  if (!opened.ok) {
-    return opened;
-  }
+    ? yield* wait(openPinnedFile({
+        ...settings, filePath, resolvedPath, rejectHardlinks,
+        finalAdmission: createRootFileFinalAdmissionAsync(root, boundaryLabel, rejectHardlinks),
+      }))
+    : openPinnedFileSync({
+        ...settings, filePath, resolvedPath, rejectHardlinks,
+        finalAdmission: createRootFileFinalAdmission(settings.ioFs, root, boundaryLabel, rejectHardlinks),
+      });
+  if (!opened.ok) return opened;
   return {
     ok: true,
     path: opened.path,
     fd: opened.fd,
     stat: opened.stat,
     exactIdentity: exactFileIdentity(opened.identity),
-    rootRealPath: resolved.rootRealPath,
+    rootRealPath: root.path,
     ...(opened.close ? { close: opened.close } : {}),
   };
 }
@@ -212,15 +196,12 @@ export function openRootFileWithRetainedRootSync(
   admittedFd: number,
   closeFd: (fd: number) => void,
 ): RootFileOpenResult {
-  return finalizeRootFileOpen({
-    resolved: {
-      absolutePath: params.absolutePath, resolvedPath: params.absolutePath,
-      rootRealPath: root.path, rootObservation: root, boundaryLabel: params.boundaryLabel,
-    },
-    maxBytes: params.maxBytes, rejectHardlinks: params.rejectHardlinks,
-    allowedType: params.allowedType, ioFs: fs,
+  return runSync(finalizeRootFileOpen({
+    filePath: params.absolutePath, resolvedPath: params.absolutePath, root, boundaryLabel: params.boundaryLabel,
+  }, {
+    ...snapshotOpenSettings(params, fs),
     admittedFile: ownFileDescriptorSync(admittedFd, closeFd), rejectLeafSymlinks: true,
-  });
+  }, false));
 }
 
 export async function openRootFile(
@@ -230,114 +211,49 @@ export async function openRootFile(
   // Windows sharing and explicit synchronous adapters retain their existing owner.
   const asynchronous = process.platform !== "win32" && ioFs === fs;
   const rawAbsolutePath = params.absolutePath;
-  let resolutionSnapshot: AsyncResolutionSnapshot | RootFileOpenResult;
+  let input: ResolutionInput | RootFileOpenFailure;
   try {
-    const absolutePath = absoluteRootFilePath(rawAbsolutePath);
-    assertNoWindowsPathAlias(absolutePath);
-    resolutionSnapshot = snapshotAsyncResolution(params, absolutePath);
+    input = snapshotResolution(params, rawAbsolutePath, true);
   } catch (error) {
-    resolutionSnapshot = toBoundaryValidationError(error);
+    input = toBoundaryValidationError(error);
   }
-  const openSnapshot = {
-    maxBytes: params.maxBytes,
-    rejectHardlinks: params.rejectHardlinks,
-    allowedType: params.allowedType,
-  };
-  let resolved: ResolvedRootFilePath | RootFileOpenResult;
-  if ("ok" in resolutionSnapshot) {
-    resolved = resolutionSnapshot;
+  const settings = snapshotOpenSettings(params, ioFs);
+  let resolved: RootFileResolution;
+  if ("ok" in input) {
+    resolved = input;
   } else {
     try {
-      let rootObservation: CanonicalRootObservation | undefined;
-      const resolvedPath = await resolveRootPathWithCanonicalRootObservation({
-        absolutePath: resolutionSnapshot.absolutePath,
-        rootPath: resolutionSnapshot.rootPath,
-        rootCanonicalPath: resolutionSnapshot.rootRealPath,
-        boundaryLabel: resolutionSnapshot.boundaryLabel,
-        policy: resolutionSnapshot.aliasPolicy,
-        rejectSymlinks: resolutionSnapshot.rejectSymlinks,
-        rejectFinalSymlink: resolutionSnapshot.rejectFinalSymlink,
-        skipLexicalRootCheck: resolutionSnapshot.skipLexicalRootCheck,
-      }, asynchronous
-        ? async rootCanonicalPath => { rootObservation = await observeCanonicalRootAsync(rootCanonicalPath); }
-        : rootCanonicalPath => { rootObservation = observeCanonicalRoot(ioFs, rootCanonicalPath); });
-      resolved = mapResolvedRootPath(
-        resolutionSnapshot.absolutePath,
-        resolutionSnapshot.boundaryLabel,
-        resolvedPath,
-        rootObservation,
-      );
+      let root: CanonicalRootObservation | undefined;
+      const resolvedPath = await resolveRootPathWithCanonicalRootObservation(input, asynchronous
+        ? async canonical => { root = await observeCanonicalRootAsync(canonical); }
+        : canonical => { root = observeCanonicalRoot(ioFs, canonical); });
+      resolved = mapResolvedRootPath(input, resolvedPath, root);
     } catch (error) {
       resolved = toBoundaryValidationError(error);
     }
   }
-  return runAsync(finalizeRootFileOpenProcedure({
-    resolved,
-    maxBytes: openSnapshot.maxBytes,
-    rejectHardlinks: openSnapshot.rejectHardlinks,
-    allowedType: openSnapshot.allowedType,
-    ioFs,
-  }, asynchronous));
+  return runAsync(finalizeRootFileOpen(resolved, settings, asynchronous));
 }
 
-function toBoundaryValidationError(error: unknown): RootFileOpenResult {
+function toBoundaryValidationError(error: unknown): RootFileOpenFailure {
   return { ok: false, reason: "validation", error };
 }
 
 function mapResolvedRootPath(
-  absolutePath: string,
-  boundaryLabel: string,
+  input: ResolutionInput,
   resolved: ResolvedRootPath,
-  rootObservation: CanonicalRootObservation | undefined,
-): ResolvedRootFilePath | RootFileOpenResult {
-  if (!rootObservation) {
+  root: CanonicalRootObservation | undefined,
+): RootFileResolution {
+  if (!root) {
     return toBoundaryValidationError(new FsSafeError(
       "path-mismatch",
       "canonical root identity was not observed",
     ));
   }
-  if (!rootObservation.ok) {
-    return toRootObservationError(rootObservation.error);
+  if (!root.ok) {
+    const { error } = root;
+    if (error instanceof FsSafeError) return toBoundaryValidationError(error);
+    return { ok: false, reason: isExpectedPathError(error) ? "path" : "io", error };
   }
-  return {
-    absolutePath,
-    resolvedPath: resolved.canonicalPath,
-    rootRealPath: rootObservation.path,
-    boundaryLabel,
-    rootObservation,
-  };
-}
-
-function snapshotAsyncResolution(
-  params: OpenRootFileParams,
-  absolutePath: string,
-): AsyncResolutionSnapshot {
-  const rootPath = params.rootPath;
-  const rootRealPath = params.rootRealPath;
-  const boundaryLabel = params.boundaryLabel;
-  const sourceAliasPolicy = params.aliasPolicy;
-  const aliasPolicy = sourceAliasPolicy == null ? undefined : {
-    allowFinalSymlinkForUnlink: sourceAliasPolicy.allowFinalSymlinkForUnlink,
-    allowFinalHardlinkForUnlink: sourceAliasPolicy.allowFinalHardlinkForUnlink,
-  };
-  const symlinkResolution = readSymlinkResolution(
-    params.symlinks ?? (params.rejectSymlinks === false ? "follow-within-root" : "reject"),
-  );
-  return {
-    absolutePath,
-    rootPath,
-    rootRealPath,
-    boundaryLabel,
-    aliasPolicy,
-    ...symlinkResolution,
-    skipLexicalRootCheck: params.skipLexicalRootCheck,
-  };
-}
-
-function toRootObservationError(error: unknown): RootFileOpenResult {
-  if (error instanceof FsSafeError) return toBoundaryValidationError(error);
-  if (isExpectedPathError(error)) {
-    return { ok: false, reason: "path", error };
-  }
-  return { ok: false, reason: "io", error };
+  return { filePath: input.absolutePath, resolvedPath: resolved.canonicalPath, boundaryLabel: input.boundaryLabel, root };
 }
