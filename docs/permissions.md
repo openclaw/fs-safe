@@ -100,7 +100,7 @@ import {
   summarizeWindowsAcl,
 } from "@openclaw/fs-safe/advanced";
 
-inspectWindowsAcl(path, { env, exec });
+await inspectWindowsAcl(targetPath, { env, exec });
 parseIcaclsOutput(output, targetPath);
 summarizeWindowsAcl(entries, env);
 formatWindowsAclSummary(summary);
@@ -442,6 +442,8 @@ type PermissionCheck = {
   ownerError?: string;
   aclSummary?: string;
   error?: string;
+  errorCause?: unknown;
+  errorDetail?: PermissionCommandFailure;
 };
 ```
 

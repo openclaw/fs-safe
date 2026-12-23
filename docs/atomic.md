@@ -14,7 +14,10 @@ import {
 
 ## `replaceFileAtomic` / `replaceFileAtomicSync`
 
-Write `content` to a sibling temp file in the destination directory, apply the parent-directory and final file modes through verified descriptors, optionally `fsync` the file descriptor, optionally `fsync` the parent directory after rename, then atomically rename over the destination. No permission change follows a caller-supplied pathname.
+The normal path stages `content` in the destination directory and renames
+the complete file over the destination. Permission changes use verified
+descriptors. With `syncTempFile`, the file sync precedes rename. With
+`syncParentDir`, the parent directory sync follows it.
 
 On POSIX, non-durable asynchronous writes using Node inspect the staged file's
 complete permission bits with their final identity check and skip a redundant
@@ -459,8 +462,10 @@ semantics. For single-file replacement, `replaceFileAtomic` is the right tool.
 
 ## `writeTextAtomic`
 
-Atomic UTF-8 text write with the same secure defaults as `writeJson`: sibling
-temp file, descriptor-bound mode setting and fsync, rename, and parent fsync.
+Writes UTF-8 text with the same defaults as `writeJson`. The normal path
+syncs a sibling temp file, renames it, then syncs the parent where supported.
+Both helpers enable the [permission-error copy fallback](#eperm-and-copy-fallback),
+which can expose partial writes.
 It delegates to `replaceFileAtomic()` with a smaller call shape, including its
 pre-publication hook and staging-prefix options. Use `replaceFileAtomic()` when
 you need mode preservation or a custom copy-fallback policy.
@@ -479,6 +484,7 @@ Options:
 
 ```ts
 type WriteTextAtomicOptions = {
+  allowDrvfsRenameRecovery?: boolean; // default false
   mode?: number;             // file mode (default 0o600)
   dirMode?: number | "preserve"; // parent policy (default 0o777 masked by process umask)
   trailingNewline?: boolean; // append "\n" if missing; default false
@@ -652,44 +658,15 @@ and removal of copied source entries; private staging creation, writes, and
 failed-staging cleanup remain owned by the helper. Omitting the new callbacks
 preserves the existing move and source-identity behavior.
 
-## Difference from `root()`
-
-| `Root` methods | `atomic` helpers |
-|---|---|
-| Take relative paths, bound to a `rootDir`. | Take trusted absolute or relative paths, no boundary. |
-| Throw `FsSafeError` with `code`. | Throw `FsSafeError` *or* the underlying `NodeJS.ErrnoException`, depending on failure point. |
-| Atomicity, mode, hooks, fsync are sane defaults. | Caller controls all of the above. |
-| `mkdir`, identity check, hardlink reject built in. | No root boundary; `movePathWithCopyFallback` has explicit `sourceHardlinks` policy, while other helpers expose their own narrower checks. |
-
-Use `Root` when the path is caller-controlled. Use `atomic` when the path is fully under your control and you want explicit knobs.
-
 ## Test injection
 
-Both `replaceFileAtomic` and `replaceFileAtomicSync` accept a `fileSystem` option that overrides the small set of `fs` calls they make. Pass a stub in unit tests to assert order, simulate `EPERM`, or capture the temp filename:
+Use the `fileSystem` option on `replaceFileAtomic` or `replaceFileAtomicSync`
+to observe operation order or simulate failures in tests. If the adapter
+forwards calls to Node, run the test in a fresh temporary directory and
+remove it in `finally`.
 
-```ts
-const ops: string[] = [];
-await replaceFileAtomic({
-  filePath: "/tmp/x",
-  content: "hi",
-  fileSystem: {
-    promises: {
-      ...realFs,
-      writeFile: async (...args) => { ops.push("write"); return realFs.writeFile(...args); },
-      rename: async (...args) => { ops.push("rename"); return realFs.rename(...args); },
-    },
-  },
-});
-```
-
-The synchronous injectable interface has one optional descriptor-mode operation:
-
-```ts
-type ReplaceFileAtomicSyncFileSystem = {
-  // other required operations omitted
-  fchmodSync?: typeof import("node:fs").fchmodSync;
-};
-```
+The synchronous adapter type `ReplaceFileAtomicSyncFileSystem` includes an
+optional `fchmodSync` method.
 
 The async interface already requires `open()`, whose `FileHandle` supplies `chmod()`, so injecting `node:fs` or another conforming adapter needs no new async member. The async temp owner consumes its retained handle before awaiting `close()` during publication handoff and terminal settlement: if a custom adapter releases the resource and then rejects, that rejection is reported without calling `close()` on the same retained handle again. If publication verification opened a replacement handle before the previous retained handle failed to close, the replacement receives one best-effort close attempt. On POSIX, `open()` must support no-follow directory descriptors as Node does. A custom synchronous filesystem that passes `mode`, numeric `dirMode`, or `preserveExistingMode` must supply `fchmodSync`; omission fails before any file or directory is created and never falls back to a pathname `chmod`. With `dirMode: "preserve"`, it may omit `fchmodSync` only if every parent already exists and no explicit file mode or file-mode preservation is requested; a missing parent fails before creation. Existing synchronous adapters that request none of those options may omit it; their parent is still opened and identity-checked through a no-follow directory descriptor. Injecting plain `node:fs` supports explicit file and directory modes. Copy fallback applies the file mode through its pinned destination descriptor as well, preserving exact modes despite the process umask.
 

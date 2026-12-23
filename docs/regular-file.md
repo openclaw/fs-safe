@@ -1,10 +1,8 @@
 # Regular file helpers
 
-The advanced `regular-file` helpers provide direct read/append/stat helpers for absolute file paths, with an explicit "regular file or nothing" contract. Useful when you have a trusted absolute path and want a thin layer on top of `fs` that:
-
-- refuses non-regular files (directories, FIFOs, sockets, symlinks)
-- enforces a `maxBytes` read cap
-- separates "missing" from "io-error" in the result type
+Use `@openclaw/fs-safe/regular-file` for trusted file paths. These helpers
+check the file type and identity. Use [Root](root.md) when you need to
+confine caller-supplied paths to a directory.
 
 ```ts
 import {
@@ -17,7 +15,7 @@ import {
   statRegularFileSync,
   type AppendRegularFileOptions,
   type RegularFileStatResult,
-} from "@openclaw/fs-safe/advanced";
+} from "@openclaw/fs-safe/regular-file";
 ```
 
 ## Stat
@@ -29,14 +27,14 @@ Async. Returns:
 ```ts
 type RegularFileStatResult =
   | { missing: true }
-  | { missing: false; stat: Stats };
+  | { missing: false; stat: Stats; exactIdentity: ExactFileIdentity };
 ```
 
 A non-regular file (directory, FIFO, symlink, …) throws. Missing paths return
-`{ missing: true }`; existing regular files return `{ missing: false, stat }`.
+`{ missing: true }`; existing regular files return `{ missing: false, stat, exactIdentity }`.
 
 ```ts
-import { statRegularFile } from "@openclaw/fs-safe/advanced";
+import { statRegularFile } from "@openclaw/fs-safe/regular-file";
 
 const r = await statRegularFile("/var/log/app.log");
 if (r.missing) return;
@@ -54,7 +52,7 @@ Synchronous variant. Same shape.
 Async. Reads the entire file into a Buffer if it is a regular file, with `maxBytes` enforcement.
 
 ```ts
-import { readRegularFile } from "@openclaw/fs-safe/advanced";
+import { readRegularFile } from "@openclaw/fs-safe/regular-file";
 
 const result = await readRegularFile({
   filePath: "/var/log/app.log",
@@ -63,7 +61,7 @@ const result = await readRegularFile({
 processLog(result.buffer);
 ```
 
-The result is `{ buffer, stat }`. Missing files preserve the normal `ENOENT`
+The result is `{ buffer, stat, exactIdentity }`. Missing files preserve the normal `ENOENT`
 shape; non-regular targets throw. Reads compare exact bigint identities from the
 preview, opened descriptor, and current path before consuming bytes; the returned
 `stat` remains numeric Node `Stats`. Unknown Windows identities receive one
@@ -85,7 +83,7 @@ Synchronous variant. Same shape; the only required field is `filePath`. `maxByte
 Async. Opens the file in append mode, writes data, closes. Refuses non-regular targets:
 
 ```ts
-import { appendRegularFile } from "@openclaw/fs-safe/advanced";
+import { appendRegularFile } from "@openclaw/fs-safe/regular-file";
 
 await appendRegularFile({
   filePath: "/var/log/app.log",
@@ -140,53 +138,16 @@ plus `O_NOFOLLOW` where the platform provides it and `O_NONBLOCK` on POSIX
 where available. Windows flags are unchanged:
 
 ```ts
-import { resolveRegularFileAppendFlags } from "@openclaw/fs-safe/advanced";
+import { resolveRegularFileAppendFlags } from "@openclaw/fs-safe/regular-file";
 
 const flags = resolveRegularFileAppendFlags();
 ```
 
-## Difference from `Root` methods
+## Creating a missing file
 
-| `regular-file` | `Root` |
-|---|---|
-| Absolute paths only. | Relative to the root. |
-| Verifies path and descriptor identity around reads. | Enforces the same checks within a trusted root. |
-| Caller must be confident the path is trusted. | Boundary check is automatic. |
-| Stat reports missing explicitly; reads throw on missing/non-file. | Throws `FsSafeError` with `code`. |
-
-If your call site already trusts the path (it came from your own config, not a caller), `regular-file` is a thinner, faster surface. If the path is caller-influenced, prefer `root()` or wrap in [`pathScope()`](path-scope.md).
-
-## Common patterns
-
-### Read a config file if it's there, else seed
-
-```ts
-const info = await statRegularFile("/etc/app/config.json");
-if (info.missing) {
-  await writeJson("/etc/app/config.json", defaultConfig);
-} else {
-  const r = await readRegularFile({
-    filePath: "/etc/app/config.json",
-    maxBytes: 64 * 1024,
-  });
-  applyConfig(JSON.parse(r.buffer.toString("utf8")));
-}
-```
-
-### Cheap "exists and is a file" check
-
-```ts
-const r = await statRegularFile(p);
-if (r.missing) return false;
-return true;
-```
-
-### Bounded log tail
-
-```ts
-const r = await readRegularFile({ filePath: logPath, maxBytes: 1 * 1024 * 1024 });
-return r.buffer.toString("utf8").split("\n").slice(-100);
-```
+A stat result cannot reserve the path. To seed a file without replacing a
+concurrent writer's version, use [`Root.create()`](writing.md#write-verbs)
+and handle `already-exists`.
 
 ## See also
 

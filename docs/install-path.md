@@ -31,9 +31,8 @@ const r = resolveSafeInstallDir({
   id: "@scope/my-plugin",
   invalidNameMessage: "invalid plugin name",
 });
-if (!r.ok) return reply(400, r.error);
-
-await fs.mkdir(r.path, { recursive: true });
+if (!r.ok) throw new Error(r.error);
+console.log(r.path);
 ```
 
 For untrusted IDs that must occupy separate install directories, pass
@@ -50,7 +49,8 @@ const r = resolveSafeInstallDir({
 });
 ```
 
-The helper does **not** create the directory — it returns the path. Pair with `fs.mkdir`, [`Root.mkdir`](root.md), or `assertCanonicalPathWithinBase` before/after creation as needed.
+The check is lexical. It does not create a directory, resolve symlinks, or
+authorize a later write. Use [Root.mkdir](root.md) for guarded creation.
 
 ## `assertCanonicalPathWithinBase`
 
@@ -153,61 +153,6 @@ without a hash collision. Do not use this legacy encoder as an identity or
 authorization boundary for untrusted IDs. Inputs that differ only by surrounding
 whitespace intentionally map to the same output. Its output and the default
 encoder selected by `resolveSafeInstallDir` remain unchanged for compatibility.
-
-## Common patterns
-
-### Install a plugin
-
-```ts
-import { resolveSafeInstallDir, assertCanonicalPathWithinBase, safePathSegmentHashedV2 } from "@openclaw/fs-safe/advanced";
-import { extractArchive } from "@openclaw/fs-safe/archive";
-import fs from "node:fs/promises";
-
-const r = resolveSafeInstallDir({
-  baseDir: "/srv/plugins-v2",
-  id: untrustedName,
-  invalidNameMessage: "invalid plugin name",
-  nameEncoder: safePathSegmentHashedV2,
-});
-if (!r.ok) return reply(400, r.error);
-
-await fs.mkdir(r.path, { recursive: true, mode: 0o755 });
-await assertCanonicalPathWithinBase({
-  baseDir: "/srv/plugins-v2",
-  candidatePath: r.path,
-  boundaryLabel: "plugin install dir",
-});
-
-await extractArchive({
-  archivePath: pluginZip,
-  destDir: r.path,
-  kind: "zip",
-  timeoutMs: 30_000,
-});
-```
-
-### Per-version snapshot directories
-
-```ts
-const snap = resolveSafeInstallDir({
-  baseDir: "/srv/snapshots",
-  id: `${runId}-${version}`,
-  invalidNameMessage: "invalid snapshot id",
-  nameEncoder: safePathSegmentHashedV2,
-});
-if (!snap.ok) throw new Error(snap.error);
-await fs.mkdir(snap.path, { recursive: true });
-```
-
-### Reject and log on bad input
-
-```ts
-const r = resolveSafeInstallDir({ baseDir, id, invalidNameMessage: "bad name" });
-if (!r.ok) {
-  logger.warn({ id, base: baseDir, error: r.error }, "rejected install attempt");
-  return reply(400, r.error);
-}
-```
 
 ## See also
 

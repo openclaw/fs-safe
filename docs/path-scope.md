@@ -14,16 +14,13 @@ const uploads = pathScope("/srv/uploads", { label: "uploads directory" });
 const photo = uploads.resolve("user/photo.jpg");
 if (!photo.ok) throw new Error(photo.error);
 
-await sharp(photo.path).resize(800).toFile(/* … */);
+console.log(photo.path);
 ```
 
-## When to reach for it
-
-`root()` is the right answer when you want method-style I/O (`fs.write`, `fs.readText`). `pathScope()` is the right answer when:
-
-- You're handing absolute paths to **other libraries** that take absolute path strings (Sharp, FFmpeg, `tar`, native modules) and just want the boundary check up front.
-- You want to validate user-supplied paths in bulk and return a typed `Result` rather than catching exceptions.
-- You want the scope's `label` to appear in the error message: `"Invalid path: must stay within uploads directory"`.
+The result is a pathname. A symlink or a concurrent change can redirect an
+independent open. For caller-controlled inputs, use [Root](root.md) for the
+actual I/O. For tools that need a pathname to produce a file, see
+[external outputs](output.md).
 
 ## Signature
 
@@ -79,11 +76,17 @@ Synchronous bulk resolve. Returns `{ ok: true, paths }` if every input is in sco
 
 ### `existing(rels)`
 
-Async. Like `resolveAll`, but additionally allows trusted absolute paths whose `realpath` is inside the scope. Useful when callers pass either a relative path or an absolute path you've already validated.
+Checks existing files through `Root.open()`. Both `existing()` and `files()`
+can admit an absolute alias whose canonical target is under the real root.
+Only `existing()` accepts missing paths. It checks the nearest existing
+ancestor and rejects symlink segments for missing paths under an existing
+root. If the root itself is missing it can return the lexical paths.
 
 ### `files(rels)`
 
-Async. Strict variant: every input must already exist as a regular file inside the scope, with `nlink === 1`. Symlinked entries are rejected.
+Requires each admitted path to open as a regular file under the root.
+The open rejects symlink components and multiply linked files. The helper
+closes the handles before returning the paths.
 
 ### `writable(rel, options?)`
 
@@ -91,12 +94,6 @@ Async. Resolves a writable target: requires the parent directory to already
 exist canonically inside the scope, refuses targets whose existing inode is a
 symlink or hardlinked, and returns the absolute path to use for the write. Use
 `ensureDir()` first when the parent needs to be created.
-
-```ts
-const t = await uploads.writable("reports/2026/05/report.pdf");
-if (!t.ok) return reply(400, t.error);
-await fs.writeFile(t.path, body);
-```
 
 ### `ensureDir(rel, options?)`
 
@@ -127,37 +124,8 @@ if (!dir.ok) {
 }
 ```
 
-## Result type vs throwing
-
-`pathScope` returns `{ ok: true, path }` / `{ ok: false, error }` instead of throwing. This makes it pleasant to use at validation boundaries:
-
-```ts
-function handle(req: Req, res: Res) {
-  const r = uploads.resolve(req.body.path);
-  if (!r.ok) return res.status(400).json({ error: r.error });
-  return doWork(r.path);
-}
-```
-
-For exception-flavored APIs, use `root()` instead — it throws `FsSafeError` with a typed `code`.
-
-## Combine with `root()`
-
-A common pattern at the edge of an HTTP handler: validate the input with `pathScope`, do the I/O with `root()`:
-
-```ts
-const uploads = pathScope("/srv/uploads", { label: "uploads" });
-const fs = await root("/srv/uploads", { hardlinks: "reject" });
-
-const r = uploads.resolve(req.body.path);
-if (!r.ok) return reply(400, r.error);
-const rel = path.relative(fs.rootReal, r.path);
-
-const text = await fs.readText(rel);
-```
-
 ## See also
 
 - [`root()`](root.md) — method-style boundary that throws on failure.
 - [Path helpers](path.md) — `isPathInside`, `safeRealpathSync`, `isWithinDir` for ad-hoc checks.
-- [Errors](errors.md) — error semantics (note: `pathScope` returns errors, doesn't throw).
+- [Errors](errors.md) — operational failures and diagnostics.

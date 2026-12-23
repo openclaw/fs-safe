@@ -28,6 +28,7 @@ import type {
 
 ```ts
 type PathStat = {
+  exactIdentity?: ExactFileIdentity;
   dev: number;
   gid: number;
   ino: number;
@@ -46,6 +47,11 @@ The shape returned by `Root.stat()`. Its enumerable fields are a serializable le
 ownership, mode, size, timestamp, link count, and three file-kind facts the
 boundary uses. Unlike Node's `Stats`, `isFile`, `isDirectory`, and
 `isSymbolicLink` are boolean fields rather than methods.
+
+`PathStat.exactIdentity` is an immutable bigint `dev`/`ino` companion, present on
+returned values and non-enumerable to preserve the numeric JSON shape. Typed
+`list()` and `entries()` results have the same field. Copy it explicitly when
+spreading metadata that will later be used for identity checks.
 
 ## `DirEntry`
 
@@ -89,7 +95,7 @@ Import the result types rather than copying their shapes:
 import type { OpenResult, ReadResult, WritableOpenResult } from "@openclaw/fs-safe/root";
 ```
 
-`realPath` is the canonical real path the read or open landed on, after symlink resolution; `stat` is the verified `fstat` result. Public root results currently report `containment: "best-effort"`; the union also describes direct native `openBeneath()` results, which report `"kernel-atomic"` on Linux. See the [security model](security-model.md#containment-guarantees-by-platform).
+`realPath` is the canonical real path the read or open landed on, after symlink resolution; `stat` is the verified `fstat` result. Public root results currently report `containment: "best-effort"`; the union also describes direct native `openBeneath()` results, which report `"kernel-atomic"` only for Linux `openat2` and `"best-effort"` for the guarded component walk. See the [security model](security-model.md#containment-guarantees-by-platform).
 
 `ReadResult` carries the read `buffer`. `OpenResult` and `WritableOpenResult`
 carry an owned Node `FileHandle` as `handle` and implement
@@ -171,8 +177,3 @@ policy; omission preserves each mutation method's existing behavior.
 - [`root()`](root.md) — how `RootDefaults` and `Root*Options` are used.
 - [Errors](errors.md) — the closed code union in context.
 - [Reading](reading.md), [Writing](writing.md) — option shapes per verb.
-
-`PathStat.exactIdentity` is an immutable bigint `dev`/`ino` companion, present on
-returned values and non-enumerable to preserve the numeric JSON shape. Typed
-`list()` and `entries()` results have the same field. Copy it explicitly when
-spreading metadata that will later be used for identity checks.
