@@ -1,4 +1,4 @@
-import { loadWindowsSimulationNative } from "./helpers/native-probe.js";
+import { loadTestNative, loadWindowsSimulationNative } from "./helpers/native-probe.js";
 import fsSync from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
@@ -9,19 +9,13 @@ import { __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import {
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
-  type NativeBinding,
 } from "../src/native.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
-let native: NativeBinding | undefined;
-try {
-  native = loadWindowsSimulationNative();
-} catch (error) {
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-}
+const native = loadTestNative("required-env", loadWindowsSimulationNative);
 afterEach(() => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);
@@ -30,10 +24,53 @@ afterEach(() => {
   __resetNativeLoaderForTest();
 });
 
+function requireWindowsNative() {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  configureFsSafeNative({ mode: "require" });
+}
+
+function trackHandles() {
+  const handles: FileHandle[] = [];
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    handles.push(handle);
+    return handle;
+  });
+  return handles;
+}
+
+function trackNativeOpens() {
+  const opened: number[] = [];
+  const close = vi.fn((fd: number) => native!.closeOwnedFd(fd));
+  __setNativeLoaderForTest(() => ({
+    ...native!,
+    closeOwnedFd: close,
+    openBeneath(...args) {
+      const result = native!.openBeneath(...args);
+      opened.push(result.fd);
+      return result;
+    },
+  }));
+  return { opened, close };
+}
+
+function failAfterPublication(fault: "chmod" | "sync" | "rename-reply", failure: Error, published: () => boolean) {
+  const chmod = fsSync.fchmodSync.bind(fsSync);
+  vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
+    if (published() && fault === "chmod") throw failure;
+    chmod(fd, mode);
+  });
+  const sync = fsSync.fsyncSync.bind(fsSync);
+  vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => {
+    if (published() && fault === "sync" && fsSync.fstatSync(fd).isFile()) throw failure;
+    sync(fd);
+  });
+}
+
 describe.skipIf(!native)("Root.copyIn Windows native publication", () => {
   it("retains a raced winner and an atomic-create admission close failure", async () => {
-    Object.defineProperty(process, "platform", { value: "win32" });
-    configureFsSafeNative({ mode: "require" });
+    requireWindowsNative();
     __setNativeLoaderForTest(() => native!);
     const directory = await tempRoot("fs-safe-create-windows-admission-");
     const target = path.join(directory, "target");
@@ -50,13 +87,7 @@ describe.skipIf(!native)("Root.copyIn Windows native publication", () => {
       },
       closeOwnedFd(fd) { native!.closeOwnedFd(fd); throw closeFailure; },
     }));
-    const handles: FileHandle[] = [];
-    const open = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      handles.push(handle);
-      return handle;
-    });
+    const handles = trackHandles();
 
     const error = await scoped.create("target", "replacement", { atomic: true }).catch((error: unknown) => error);
     expect(error).toMatchObject({ cause: expect.any(AggregateError) });
@@ -76,19 +107,8 @@ describe.skipIf(!native)("Root.copyIn Windows native publication", () => {
     async ({ overwrite, fault }) => {
       // Exercise this writer with real descriptor operations on every native host;
       // Windows CI supplies the platform-specific binding and permission semantics.
-      Object.defineProperty(process, "platform", { value: "win32" });
-      configureFsSafeNative({ mode: "require" });
-      const opened: number[] = [];
-      const close = vi.fn((fd: number) => native!.closeOwnedFd(fd));
-      __setNativeLoaderForTest(() => ({
-        ...native!,
-        closeOwnedFd: close,
-        openBeneath(...args) {
-          const result = native!.openBeneath(...args);
-          opened.push(result.fd);
-          return result;
-        },
-      }));
+      requireWindowsNative();
+      const { opened, close } = trackNativeOpens();
       const directory = await tempRoot("fs-safe-copy-windows-publication-");
       const source = path.join(directory, "source");
       const target = path.join(directory, "target");
@@ -101,16 +121,7 @@ describe.skipIf(!native)("Root.copyIn Windows native publication", () => {
       });
       const failure = Object.assign(new Error(`published ${fault} failed`), { code: "EIO" });
       let receipt: RootCopyPublicationReceipt | undefined;
-      const chmod = fsSync.fchmodSync.bind(fsSync);
-      vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
-        if (receipt && fault === "chmod") throw failure;
-        chmod(fd, mode);
-      });
-      const sync = fsSync.fsyncSync.bind(fsSync);
-      vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => {
-        if (receipt && fault === "sync" && fsSync.fstatSync(fd).isFile()) throw failure;
-        sync(fd);
-      });
+      failAfterPublication(fault, failure, () => Boolean(receipt));
 
       await expect(scoped.copyIn("target", source, {
         overwrite,
@@ -136,8 +147,7 @@ describe.skipIf(!native)("atomic Root.create Windows native publication", () => 
     { boundary: "parent", failProbeClose: false },
     { boundary: "stage", failProbeClose: true },
   ] as const)("rejects a replaced $boundary before publishing (probe close failure=$failProbeClose)", async ({ boundary, failProbeClose }) => {
-    Object.defineProperty(process, "platform", { value: "win32" });
-    configureFsSafeNative({ mode: "require" });
+    requireWindowsNative();
     const opened: number[] = [];
     const closeFailure = new Error("stage probe close reported failure");
     let substituted: string | undefined;
@@ -174,13 +184,7 @@ describe.skipIf(!native)("atomic Root.create Windows native publication", () => 
     const retained = path.join(directory, "retained");
     await using attackRoot = await fs.open(directory, fsSync.constants.O_RDONLY | (fsSync.constants.O_DIRECTORY ?? 0));
     const scoped = await root(directory);
-    const handles: FileHandle[] = [];
-    const open = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await open(...args);
-      handles.push(handle);
-      return handle;
-    });
+    const handles = trackHandles();
     const content = "complete content";
 
     const error = await scoped.create("parent/target", content, {
@@ -233,22 +237,11 @@ describe.skipIf(!native)("atomic Root.create Windows native publication", () => 
   });
 
   it("uses native descriptor identity when the staged pathname reports zero identity", async () => {
-    Object.defineProperty(process, "platform", { value: "win32" });
-    configureFsSafeNative({ mode: "require" });
+    requireWindowsNative();
     __setNativeLoaderForTest(() => native!);
     const directory = await tempRoot("fs-safe-create-windows-opaque-stage-");
     const scoped = await root(directory);
-    const opened: number[] = [];
-    const close = vi.fn((fd: number) => native!.closeOwnedFd(fd));
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      closeOwnedFd: close,
-      openBeneath(...args) {
-        const result = native!.openBeneath(...args);
-        opened.push(result.fd);
-        return result;
-      },
-    }));
+    const { opened, close } = trackNativeOpens();
     let opaqueStage: string | undefined;
     const lstat = fsSync.lstatSync.bind(fsSync);
     vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
@@ -291,8 +284,7 @@ describe.skipIf(!native)("atomic Root.create Windows native publication", () => 
   ] as const)(
     "preserves complete content and settles owned descriptors after $fault fails (durable=$durable)",
     async ({ fault, durable, code }) => {
-      Object.defineProperty(process, "platform", { value: "win32" });
-      configureFsSafeNative({ mode: "require" });
+      requireWindowsNative();
       const failure = Object.assign(new Error(`published ${fault} failed`), { code });
       const opened: number[] = [];
       let published = false;
@@ -311,7 +303,6 @@ describe.skipIf(!native)("atomic Root.create Windows native publication", () => 
       }));
       const directory = await tempRoot("fs-safe-create-windows-publication-");
       const scoped = await root(directory);
-      const handles: FileHandle[] = [];
       const rootDescriptors: number[] = [];
       const openSync = fsSync.openSync.bind(fsSync);
       vi.spyOn(fsSync, "openSync").mockImplementation((...args) => {
@@ -319,22 +310,8 @@ describe.skipIf(!native)("atomic Root.create Windows native publication", () => 
         rootDescriptors.push(fd);
         return fd;
       });
-      const open = fs.open.bind(fs);
-      vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-        const handle = await open(...args);
-        handles.push(handle);
-        return handle;
-      });
-      const chmod = fsSync.fchmodSync.bind(fsSync);
-      vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
-        if (published && fault === "chmod") throw failure;
-        chmod(fd, mode);
-      });
-      const sync = fsSync.fsyncSync.bind(fsSync);
-      vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => {
-        if (published && fault === "sync" && fsSync.fstatSync(fd).isFile()) throw failure;
-        sync(fd);
-      });
+      const handles = trackHandles();
+      failAfterPublication(fault, failure, () => published);
 
       await expect(scoped.create("target", "complete content", {
         atomic: true, mode: 0o400, durable,

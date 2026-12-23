@@ -11,54 +11,53 @@ beforeEach(() => configureFsSafeNative({ mode: "off" }));
 afterEach(() => { vi.restoreAllMocks(); __resetFsSafeNativeConfigForTest(); });
 
 describe("overwrite move authority fences", () => {
-  it.each(["source", "target"])("binds separately resolved %s routes to the selected rename paths", async selected => {
-    const directory = await tempRoot("fs-safe-move-separate-route-");
-    for (const name of ["a", "b", "direct"]) {
-      fs.mkdirSync(path.join(directory, name)); fs.writeFileSync(path.join(directory, name, "item"), name);
-    }
-    const alias = path.join(directory, "alias");
-    fs.symlinkSync(path.join(directory, "a"), alias, process.platform === "win32" ? "junction" : "dir");
-    const scoped = await root(directory);
-    const resolve = rootContext.resolvePathInRoot;
-    let changed = false;
-    vi.spyOn(rootContext, "resolvePathInRoot").mockImplementation(async (...args) => {
-      const result = await resolve(...args);
-      if (args[1] === "alias/item" && args[2]?.resolveCanonical === true && !changed) {
-        fs.unlinkSync(alias);
-        fs.symlinkSync(path.join(directory, "b"), alias, process.platform === "win32" ? "junction" : "dir");
-        changed = true;
-      }
-      return result;
-    });
-    await expect(scoped.move(selected === "source" ? "alias/item" : "direct/item",
-      selected === "source" ? "direct/item" : "alias/item", {
-        overwrite: true, mutationSymlinks: "follow-parents-within-root", assertBeforeMutation() {},
-      })).rejects.toMatchObject({ code: "path-mismatch" });
-    expect(changed).toBe(true);
-    for (const name of ["a", "b", "direct"]) expect(fs.readFileSync(path.join(directory, name, "item"), "utf8")).toBe(name);
-  });
-
-  it.each(["source", "target"])("rejects retargeting an admitted %s parent alias", async selected => {
-    const directory = await tempRoot("fs-safe-move-callback-route-");
-    for (const name of ["a", "b", "direct"]) {
+  async function aliasedRoute(selected: string) {
+    const directory = await tempRoot("fs-safe-move-route-");
+    const names = ["a", "b", "direct"];
+    for (const name of names) {
       fs.mkdirSync(path.join(directory, name));
       fs.writeFileSync(path.join(directory, name, "item"), name);
     }
     const alias = path.join(directory, "alias");
-    fs.symlinkSync(path.join(directory, "a"), alias, process.platform === "win32" ? "junction" : "dir");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(path.join(directory, "a"), alias, linkType);
     const scoped = await root(directory);
     let changed = false;
-    await expect(scoped.move(selected === "source" ? "alias/item" : "direct/item",
-      selected === "source" ? "direct/item" : "alias/item", {
-        overwrite: true, mutationSymlinks: "follow-parents-within-root",
-        assertBeforeMutation() {
-          fs.unlinkSync(alias);
-          fs.symlinkSync(path.join(directory, "b"), alias, process.platform === "win32" ? "junction" : "dir");
-          changed = true;
-        },
-      })).rejects.toMatchObject({ code: "path-mismatch" });
-    expect(changed).toBe(true);
-    for (const name of ["a", "b", "direct"]) expect(fs.readFileSync(path.join(directory, name, "item"), "utf8")).toBe(name);
+    return {
+      get changed() { return changed; },
+      retarget() {
+        fs.unlinkSync(alias);
+        fs.symlinkSync(path.join(directory, "b"), alias, linkType);
+        changed = true;
+      },
+      async expectRefusal(assertBeforeMutation: () => void) {
+        const source = selected === "source" ? "alias/item" : "direct/item";
+        const target = selected === "source" ? "direct/item" : "alias/item";
+        await expect(scoped.move(source, target, {
+          overwrite: true, mutationSymlinks: "follow-parents-within-root", assertBeforeMutation,
+        })).rejects.toMatchObject({ code: "path-mismatch" });
+        expect(changed).toBe(true);
+        for (const name of names) expect(fs.readFileSync(path.join(directory, name, "item"), "utf8")).toBe(name);
+      },
+    };
+  }
+
+  it.each(["source", "target"])("binds separately resolved %s routes to the selected rename paths", async selected => {
+    const route = await aliasedRoute(selected);
+    const resolve = rootContext.resolvePathInRoot;
+    vi.spyOn(rootContext, "resolvePathInRoot").mockImplementation(async (...args) => {
+      const result = await resolve(...args);
+      if (args[1] === "alias/item" && args[2]?.resolveCanonical === true && !route.changed) {
+        route.retarget();
+      }
+      return result;
+    });
+    await route.expectRefusal(() => {});
+  });
+
+  it.each(["source", "target"])("rejects retargeting an admitted %s parent alias", async selected => {
+    const route = await aliasedRoute(selected);
+    await route.expectRefusal(route.retarget);
   });
 
   it.each(["root", "source-parent", "target-parent", "missing-target-parent", "source", "hardlink"])(

@@ -2,7 +2,7 @@ import fsSync from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative, root } from "../src/index.js";
+import { configureFsSafeNative, FsSafeError, root } from "../src/index.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import * as verification from "../src/root-write-verification.js";
@@ -23,6 +23,27 @@ afterEach(() => {
   __resetNativeLoaderForTest();
 });
 
+function expectClosed(fd: number) {
+  expect(() => fsSync.fstatSync(fd)).toThrowError(expect.objectContaining({ code: "EBADF" }));
+}
+
+function trackOpenedHandles() {
+  const handles: FileHandle[] = [];
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    handles.push(handle);
+    return handle;
+  });
+  return handles;
+}
+
+async function expectPrivatePayload(target: string) {
+  expect((await fs.stat(target)).mode & 0o777).toBe(0);
+  await fs.chmod(target, 0o600);
+  expect(await fs.readFile(target, "utf8")).toBe("payload");
+}
+
 describe.skipIf(process.platform === "win32")("FUSE accepted descriptor lifetime", () => {
   it.each(["matching", "changed", "unreadable", "outer replacement", "outer I/O"])(
     "%s content keeps proof and lock cleanup intact",
@@ -32,14 +53,8 @@ describe.skipIf(process.platform === "win32")("FUSE accepted descriptor lifetime
       const target = path.join(directory, "target");
       const original = path.join(directory, "original");
       const mode = scenario === "unreadable" ? 0 : 0o600;
-      const handles: FileHandle[] = [];
+      const handles = trackOpenedHandles();
       let replacementReached = false;
-      const realOpen = fs.open.bind(fs);
-      vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-        const handle = await realOpen(...args);
-        handles.push(handle);
-        return handle;
-      });
       __setFsSafeTestHooksForTest({
         async afterPinnedWriteFallbackRename(targetPath) {
           replacementReached = true;
@@ -82,9 +97,7 @@ describe.skipIf(process.platform === "win32")("FUSE accepted descriptor lifetime
       expect(verifier).toHaveBeenCalledTimes(
         scenario === "changed" || (scenario === "unreadable" && process.getuid?.() !== 0) ? 0 : 1,
       );
-      if (retainedFd !== undefined) {
-        expect(() => fsSync.fstatSync(retainedFd)).toThrowError(expect.objectContaining({ code: "EBADF" }));
-      }
+      if (retainedFd !== undefined) expectClosed(retainedFd);
       expect(handles.every((handle) => handle.fd === -1)).toBe(true);
       vi.restoreAllMocks();
       expect((await fs.stat(target)).mode & 0o777).toBe(mode);
@@ -100,8 +113,137 @@ describe.skipIf(process.platform === "win32")("FUSE accepted descriptor lifetime
   );
 });
 
+const payload = "published bytes";
+const ioFailures = ["EIO", "EACCES", "EPERM", "EEXIST"] as const;
+const attacks = [
+  "none", "same bytes", "different bytes", "symlink", "hardlink", "late hardlink",
+  "parent escape", "parent rebind", "root escape", "root rebind", ...ioFailures,
+] as const;
+type Attack = typeof attacks[number];
+
 for (const backend of ["javascript", "native", "windows fallback branch"] as const) {
-  describe.skipIf(process.platform === "win32" || (backend === "native" && !nativeAvailable))(
+  const unavailable = process.platform === "win32" || (backend === "native" && !nativeAvailable);
+  function selectBackend() {
+    configureFsSafeNative({ mode: backend === "native" ? "require" : "off" });
+    if (backend === "windows fallback branch") Object.defineProperty(process, "platform", { value: "win32" });
+  }
+
+  describe.skipIf(unavailable)(
+    `Root retained publication descriptor: ${backend}`,
+    () => {
+      it.each([0o000, 0o600].flatMap((mode) =>
+        (["write", "create"] as const).flatMap((operation) =>
+          attacks.map((attack) => ({ mode, operation, attack })),
+        ),
+      ))("$operation mode $mode: $attack", async ({ mode, operation, attack }) => {
+        selectBackend();
+        const sandbox = await tempRoot("fs-safe-write-verification-");
+        const workspace = path.join(sandbox, "workspace");
+        const parent = path.join(workspace, "parent");
+        const outside = path.join(sandbox, "outside");
+        const target = path.join(parent, "target");
+        const outsideFile = path.join(outside, "untouched");
+        await fs.mkdir(parent, { recursive: true });
+        await fs.mkdir(outside);
+        await fs.writeFile(outsideFile, "outside bytes");
+        if (operation === "write") await fs.writeFile(target, "old bytes");
+        const safe = await root(workspace);
+        const ioFailure = ioFailures.some(code => code === attack);
+        const sentinel = Object.assign(new Error("post-publication I/O failure"), { code: attack });
+        let retainedFd: number | undefined;
+        let publishedPath = target;
+        let injected = false;
+        const realLstat = fsSync.lstatSync.bind(fsSync);
+        const inject = (kind: Attack) => {
+          injected = true;
+          if (kind === "same bytes" || kind === "different bytes" || kind === "symlink") {
+            publishedPath = path.join(parent, "original");
+            fsSync.renameSync(target, publishedPath);
+            if (kind === "symlink") {
+              fsSync.symlinkSync(outsideFile, target);
+            } else {
+              fsSync.writeFileSync(target, kind === "same bytes" ? payload : "raced bytes", { mode });
+            }
+          } else if (kind === "hardlink" || kind === "late hardlink") {
+            fsSync.linkSync(target, path.join(parent, "alias"));
+          } else if (kind === "root escape" || kind === "parent escape" || kind === "root rebind" || kind === "parent rebind") {
+            const rootSwap = kind === "root escape" || kind === "root rebind";
+            const selected = rootSwap ? workspace : parent;
+            const moved = path.join(outside, rootSwap ? "moved-root" : "moved-parent");
+            fsSync.renameSync(selected, moved);
+            if (kind === "root escape" || kind === "parent escape") {
+              publishedPath = rootSwap ? path.join(moved, "parent", "target") : path.join(moved, "target");
+              fsSync.symlinkSync(moved, selected);
+            } else {
+              fsSync.mkdirSync(selected);
+              const child = rootSwap ? "parent" : "target";
+              fsSync.renameSync(path.join(moved, child), path.join(selected, child));
+            }
+          }
+        };
+        const verifier = vi.spyOn(verification, "verifyAtomicWriteResult").mockImplementation(async (params) => {
+          if (params.targetPath !== target) return await verifyPublished(params);
+          retainedFd = params.fd;
+          expect(fsSync.fstatSync(params.fd).mode & 0o777).toBe(mode);
+          expect(fsSync.fstatSync(params.fd).isFile()).toBe(true);
+          if (attack === "late hardlink") {
+            // Add a link after canonical resolution, while checking the parent.
+            vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
+              if (!injected && String(args[0]) === parent) inject(attack);
+              return realLstat(...args);
+            }) as typeof fsSync.lstatSync);
+          } else if (ioFailure) {
+            vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
+              if (String(args[0]) === target) {
+                injected = true;
+                throw sentinel;
+              }
+              return realLstat(...args);
+            }) as typeof fsSync.lstatSync);
+          } else {
+            await inject(attack);
+          }
+          return await verifyPublished(params);
+        });
+
+        const pending = safe[operation]("parent/target", payload, { mode });
+        if (attack === "none") {
+          await expect(pending).resolves.toBeUndefined();
+        } else if (ioFailure) {
+          await expect(pending).rejects.toBe(sentinel);
+        } else {
+          const error = await pending.catch((error: unknown) => error);
+          expect(error).toBeInstanceOf(FsSafeError);
+          const acceptable = attack === "symlink" ? ["symlink"]
+            : attack.includes("hardlink") ? ["hardlink"]
+            : attack.includes("escape") ? ["outside-workspace", "path-mismatch", "symlink"]
+            : ["path-mismatch"];
+          expect(acceptable).toContain((error as FsSafeError).code);
+        }
+        expect(verifier.mock.calls.filter(([params]) => params.targetPath === target)).toHaveLength(1);
+        expect(injected).toBe(true);
+        expect(retainedFd).toBeTypeOf("number");
+        expectClosed(retainedFd!);
+        vi.restoreAllMocks();
+
+        expect((await fs.lstat(publishedPath)).mode & 0o777).toBe(mode);
+        await fs.chmod(publishedPath, 0o600);
+        expect(await fs.readFile(publishedPath, "utf8")).toBe(payload);
+        expect(await fs.readFile(outsideFile, "utf8")).toBe("outside bytes");
+        if (attack === "same bytes" || attack === "different bytes") {
+          expect((await fs.lstat(target)).mode & 0o777).toBe(mode);
+          await fs.chmod(target, 0o600);
+          expect(await fs.readFile(target, "utf8")).toBe(attack === "same bytes" ? payload : "raced bytes");
+        }
+        if (attack === "symlink") expect((await fs.lstat(target)).isSymbolicLink()).toBe(true);
+        expect((await fs.readdir(sandbox, { recursive: true })).filter((entry) =>
+          entry.endsWith(".tmp") || entry.endsWith(".lock"),
+        )).toEqual([]);
+      });
+    },
+  );
+
+  describe.skipIf(unavailable)(
     `publication cleanup: ${backend}`,
     () => {
       it.skipIf(backend !== "native")("surfaces a successful publication's close failure and closes the other native descriptors", async () => {
@@ -146,20 +288,15 @@ for (const backend of ["javascript", "native", "windows fallback branch"] as con
         });
         expect(closed).toBe(true);
         expect(descriptors).toHaveLength(2);
-        for (const fd of descriptors) {
-          expect(() => fsSync.fstatSync(fd)).toThrowError(expect.objectContaining({ code: "EBADF" }));
-        }
+        for (const fd of descriptors) expectClosed(fd);
         vi.restoreAllMocks();
         const target = path.join(directory, "target");
-        expect((await fs.stat(target)).mode & 0o777).toBe(0);
-        await fs.chmod(target, 0o600);
-        expect(await fs.readFile(target, "utf8")).toBe("payload");
+        await expectPrivatePayload(target);
         expect(await fs.readdir(directory)).toEqual(["target"]);
       });
 
       it.each(["identity", "unknown identity", "type"])("rechecks fresh fd %s even with unknown Windows pathname identity", async (change) => {
-        configureFsSafeNative({ mode: backend === "native" ? "require" : "off" });
-        if (backend === "windows fallback branch") Object.defineProperty(process, "platform", { value: "win32" });
+        selectBackend();
         const directory = await tempRoot("fs-safe-mode-fd-stat-");
         const target = path.join(directory, "target");
         const safe = await root(directory);
@@ -196,17 +333,14 @@ for (const backend of ["javascript", "native", "windows fallback branch"] as con
         expect(fdChecks).toBe(2);
         expect(unknownPathChecked).toBe(backend === "windows fallback branch");
         vi.restoreAllMocks();
-        expect(() => fsSync.fstatSync(retainedFd!)).toThrowError(expect.objectContaining({ code: "EBADF" }));
-        expect((await fs.stat(target)).mode & 0o777).toBe(0);
-        await fs.chmod(target, 0o600);
-        expect(await fs.readFile(target, "utf8")).toBe("payload");
+        expectClosed(retainedFd!);
+        await expectPrivatePayload(target);
         expect(await fs.readdir(directory)).toEqual(["target"]);
       });
 
-      it.each(["write", "create"].flatMap((operation) => [false, true].map((falsy) => ({ operation, falsy }))))(
+      it.each((["write", "create"] as const).flatMap((operation) => [false, true].map((falsy) => ({ operation, falsy }))))(
         "$operation close errors cannot mask a post-publication failure (falsy=$falsy)", async ({ operation, falsy }) => {
-        configureFsSafeNative({ mode: backend === "native" ? "require" : "off" });
-        if (backend === "windows fallback branch") Object.defineProperty(process, "platform", { value: "win32" });
+        selectBackend();
         const directory = await tempRoot("fs-safe-mode-close-");
         const target = path.join(directory, "target");
         const sentinel = falsy ? undefined : Object.assign(new Error("verification failed"), { code: "EIO" });
@@ -227,13 +361,7 @@ for (const backend of ["javascript", "native", "windows fallback branch"] as con
           }));
         }
         const safe = await root(directory);
-        const handles: FileHandle[] = [];
-        const realOpen = fs.open.bind(fs);
-        vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-          const handle = await realOpen(...args);
-          handles.push(handle);
-          return handle;
-        });
+        const handles = trackOpenedHandles();
         vi.spyOn(verification, "verifyAtomicWriteResult").mockImplementation(async (params) => {
           if (params.targetPath !== target) return await verifyPublished(params);
           const { fd } = params;
@@ -249,9 +377,7 @@ for (const backend of ["javascript", "native", "windows fallback branch"] as con
           }
           throw sentinel;
         });
-        const pending = operation === "create"
-          ? safe.create("target", "payload", { mode: 0 })
-          : safe.write("target", "payload", { mode: 0 });
+        const pending = safe[operation]("target", "payload", { mode: 0 });
         if (backend === "native") {
           await expect(pending).rejects.toMatchObject({
             name: "SuppressedError", suppressed: sentinel,
@@ -267,12 +393,10 @@ for (const backend of ["javascript", "native", "windows fallback branch"] as con
           await expect(pending).rejects.toBe(sentinel);
         }
         expect(closed).toBe(true);
-        expect(() => fsSync.fstatSync(retainedFd!)).toThrowError(expect.objectContaining({ code: "EBADF" }));
+        expectClosed(retainedFd!);
         expect(handles.every((handle) => handle.fd === -1)).toBe(true);
         vi.restoreAllMocks();
-        expect((await fs.stat(target)).mode & 0o777).toBe(0);
-        await fs.chmod(target, 0o600);
-        expect(await fs.readFile(target, "utf8")).toBe("payload");
+        await expectPrivatePayload(target);
         expect(await fs.readdir(directory)).toEqual(["target"]);
       });
     },
@@ -311,14 +435,12 @@ describe.skipIf(process.platform === "win32" || !nativeAvailable)("private nativ
       release.resolve();
     }
     expect(await pending).toBe(outcome === "reject" ? failure : undefined);
-    expect(() => fsSync.fstatSync(retainedFd!)).toThrowError(expect.objectContaining({ code: "EBADF" }));
+    expectClosed(retainedFd!);
     const target = path.join(directory, "target");
-    expect((await fs.stat(target)).mode & 0o777).toBe(0);
-    await fs.chmod(target, 0o600);
-    expect(await fs.readFile(target, "utf8")).toBe("payload");
+    await expectPrivatePayload(target);
   });
 
-  it.each(["success", "EIO", "EACCES", "EPERM", "EEXIST"])(
+  it.each(["success", ...ioFailures])(
     "retains the separate Windows leaf descriptor for %s verification (branch simulation)",
     async (outcome) => {
       const binding = loadWindowsSimulationNative();
@@ -349,11 +471,9 @@ describe.skipIf(process.platform === "win32" || !nativeAvailable)("private nativ
       });
       if (outcome === "success") await expect(pending).resolves.toHaveProperty("ino");
       else await expect(pending).rejects.toBe(failure);
-      expect(() => fsSync.fstatSync(retainedFd!)).toThrowError(expect.objectContaining({ code: "EBADF" }));
+      expectClosed(retainedFd!);
       const published = outcome === "success" ? target : path.join(directory, "published");
-      expect((await fs.stat(published)).mode & 0o777).toBe(0);
-      await fs.chmod(published, 0o600);
-      expect(await fs.readFile(published, "utf8")).toBe("payload");
+      await expectPrivatePayload(published);
       if (outcome !== "success") expect(await fs.readFile(target, "utf8")).toBe("substitute");
     },
   );
