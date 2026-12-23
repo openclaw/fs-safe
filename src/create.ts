@@ -244,7 +244,7 @@ export async function createDirectoryWithAdmission(
   await createDirectoryWithReceipt(targetPath, options, admission);
 }
 
-async function createDirectoryWithReceipt(
+export async function createDirectoryWithReceipt(
   targetPath: string,
   options: CreateDirectoryOptions = {},
   admission: CreationAdmission = {},

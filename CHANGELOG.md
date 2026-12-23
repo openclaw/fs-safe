@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add rooted directory creation with `accessFrom` to preserve a source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.
+
 ## 0.29.1 - 2026-12-21
 
 **Highlights:** Guarded reads work in standalone ESM bundles, atomic copies handle short writes, and stricter checks protect file integrity and reject out-of-range directory modes.

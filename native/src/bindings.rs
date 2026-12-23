@@ -16,6 +16,8 @@ mod hash_reader;
 mod clone_tree;
 mod clone_metadata;
 mod directory_observation;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
+mod directory_access;
 mod root_verification;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod clone_linux;

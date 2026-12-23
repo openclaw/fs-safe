@@ -1,0 +1,102 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { getNativeBinding } from "../src/native.js";
+import { root } from "../src/root.js";
+import { useRealTempDirs } from "./helpers/vitest.js";
+
+const { tempRoot } = useRealTempDirs();
+const supported = ["linux", "android", "darwin"].includes(process.platform) &&
+  (getFsSafeNativeConfig().mode === "require" || typeof getNativeBinding()?.copyDirectoryAccess === "function");
+afterEach(() => __resetFsSafeNativeConfigForTest());
+
+function access(pathname: string) {
+  const { uid, gid, mode } = fs.statSync(pathname);
+  return { uid, gid, mode: mode & 0o7777 };
+}
+
+it("fails before creation when access preservation is unavailable", async () => {
+  configureFsSafeNative({ mode: "off" });
+  const directory = await tempRoot("fs-safe-directory-access-off-");
+  const scoped = await root(directory);
+  await expect(scoped.mkdir("target", { accessFrom: "." })).rejects.toMatchObject({ code: "helper-unavailable" });
+  expect(fs.readdirSync(directory)).toEqual([]);
+});
+
+describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
+  it.each([".", "source"])("preserves directory access from %s without moving its contents", async source => {
+    const directory = await tempRoot("fs-safe-directory-access-");
+    const sourcePath = path.join(directory, source);
+    if (source !== ".") fs.mkdirSync(sourcePath);
+    fs.chmodSync(sourcePath, 0o2770);
+    fs.writeFileSync(path.join(sourcePath, "original"), "kept");
+    const scoped = await root(directory);
+    await scoped.mkdir("target", { accessFrom: source });
+    expect(access(path.join(directory, "target"))).toEqual(access(sourcePath));
+    expect(fs.readdirSync(path.join(directory, "target"))).toEqual([]);
+    expect(fs.readFileSync(path.join(sourcePath, "original"), "utf8")).toBe("kept");
+    await scoped.mkdir("target", { accessFrom: source });
+    expect(fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))).toBe(false);
+  });
+
+  it("preserves an existing destination with different access", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-existing-");
+    fs.mkdirSync(path.join(directory, "source"), { mode: 0o700 });
+    fs.mkdirSync(path.join(directory, "target"), { mode: 0o755 });
+    fs.writeFileSync(path.join(directory, "target", "sentinel"), "kept");
+    const before = fs.statSync(path.join(directory, "target"));
+    const scoped = await root(directory);
+    await expect(scoped.mkdir("target", { accessFrom: "source" })).rejects.toMatchObject({ code: "permission-unverified" });
+    expect(fs.statSync(path.join(directory, "target")).ino).toBe(before.ino);
+    expect(access(path.join(directory, "target")).mode).toBe(before.mode & 0o7777);
+    expect(fs.readFileSync(path.join(directory, "target", "sentinel"), "utf8")).toBe("kept");
+  });
+
+  it("enforces destination denial and rejects source aliases", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-policy-");
+    fs.mkdirSync(path.join(directory, "source"));
+    fs.symlinkSync("source", path.join(directory, "alias"));
+    const scoped = await root(directory, { denyMutations: { paths: [path.join(directory, "denied")] } });
+    await expect(scoped.mkdir("denied", { accessFrom: "source" })).rejects.toMatchObject({ code: "denied-path" });
+    await expect(scoped.mkdir("target", { accessFrom: "alias" })).rejects.toBeDefined();
+    expect(fs.existsSync(path.join(directory, "target"))).toBe(false);
+    expect(fs.existsSync(path.join(directory, "denied"))).toBe(false);
+  });
+
+  it("leaves a destination created during publication untouched", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-race-");
+    fs.mkdirSync(path.join(directory, "source"), { mode: 0o700 });
+    const scoped = await root(directory);
+    let raced = false;
+    await expect(scoped.mkdir("target", {
+      accessFrom: "source",
+      assertBeforeMutation() {
+        if (raced || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-") &&
+          fs.existsSync(path.join(directory, name, "directory")))) return;
+        raced = true;
+        fs.mkdirSync(path.join(directory, "target"), { mode: 0o755 });
+        fs.writeFileSync(path.join(directory, "target", "sentinel"), "kept");
+      },
+    })).rejects.toMatchObject({ code: "permission-unverified" });
+    expect(raced).toBe(true);
+    expect(fs.readFileSync(path.join(directory, "target", "sentinel"), "utf8")).toBe("kept");
+    expect(fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))).toBe(false);
+  });
+
+  it.runIf(process.platform === "linux" && process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1")("preserves Linux access and default ACLs", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-acl-");
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    fs.mkdirSync(source);
+    execFileSync("setfacl", ["-m", "u:12345:rwx,d:u:12345:rwx", source]);
+    const scoped = await root(directory);
+    await scoped.mkdir("target", { accessFrom: "source" });
+    const acl = (pathname: string) => execFileSync("getfacl", ["-c", "-n", pathname], { encoding: "utf8" });
+    expect(acl(target)).toBe(acl(source));
+    expect(access(target)).toEqual(access(source));
+    fs.mkdirSync(path.join(target, "child"));
+    expect(acl(path.join(target, "child"))).toContain("user:12345:rwx");
+  });
+});

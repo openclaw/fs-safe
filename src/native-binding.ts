@@ -296,6 +296,8 @@ export interface NativeBinding {
   linkBeneath?(...args: NativeTwoPathArgs): void;
   /** Direct-child mkdir; true is receipt provenance only, never cleanup ownership. */
   mkdirChildBeneath?(parentFd: number, basename: string, mode: number): boolean;
+  directoryAccessEquals?(sourceFd: number, targetFd: number): boolean;
+  copyDirectoryAccess?(sourceFd: number, targetFd: number): void;
   mkdirOpenChildBeneath?(parentFd: number, basename: string, mode: number, flags: number): { fd: number; created: boolean };
   createTempDirectoryBeneath?(parentFd: number, basename: string): { fd: number; searchOnly: boolean };
   verifyRootDirectory?(pathname: string, dev: bigint, ino: bigint): null | {

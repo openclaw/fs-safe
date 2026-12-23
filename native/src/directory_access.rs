@@ -1,0 +1,120 @@
+use std::os::fd::BorrowedFd;
+
+use napi::{Env, Result};
+use napi_derive::napi;
+use rustix::fs::{FileType, Mode, Stat};
+
+use crate::unix::{borrowed, nonnegative_fd, os_error};
+use crate::{NativeResult, into_napi, native_error};
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[derive(Debug, PartialEq, Eq)]
+struct Acl {
+    access: Option<Vec<u8>>,
+    default: Option<Vec<u8>>,
+}
+
+#[cfg(target_os = "macos")]
+type Acl = ();
+
+#[derive(Debug, PartialEq, Eq)]
+struct Access {
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    acl: Acl,
+}
+
+fn stat(fd: BorrowedFd<'_>) -> NativeResult<Stat> {
+    let stat = rustix::fs::fstat(fd).map_err(|e| os_error(e, "inspect directory access"))?;
+    if !FileType::from_raw_mode(stat.st_mode).is_dir() {
+        return Err(native_error("ENOTDIR", "access source must be a directory"));
+    }
+    Ok(stat)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Vec<u8>>> {
+    let mut value = vec![0; 65_536];
+    match rustix::fs::fgetxattr(fd, name, value.as_mut_slice()) {
+        Ok(length) => { value.truncate(length); Ok(Some(value)) }
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(None),
+        Err(error) => Err(os_error(error, "read directory ACL")),
+    }
+}
+
+fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
+    let before = stat(fd)?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let acl = Acl {
+        access: read_acl(fd, c"system.posix_acl_access")?,
+        default: read_acl(fd, c"system.posix_acl_default")?,
+    };
+    #[cfg(target_os = "macos")]
+    let acl = {
+        let receipt = crate::darwin_security::inspect_security(fd)?;
+        crate::darwin_security::require_receipt_no_acl(&receipt, "directory access preservation")?;
+        if !receipt.matches_identity(&before) {
+            return Err(native_error("path-mismatch", "directory access identity changed"));
+        }
+    };
+    let after = stat(fd)?;
+    if before.st_uid != after.st_uid || before.st_gid != after.st_gid ||
+        before.st_mode != after.st_mode || before.st_ctime != after.st_ctime ||
+        before.st_ctime_nsec != after.st_ctime_nsec {
+        return Err(native_error("path-mismatch", "directory access changed during inspection"));
+    }
+    Ok(Access { uid: after.st_uid, gid: after.st_gid, mode: (after.st_mode & 0o7777) as u32, acl })
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn install_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr, value: &Option<Vec<u8>>) -> NativeResult<()> {
+    let result = match value {
+        Some(value) => rustix::fs::fsetxattr(fd, name, value, rustix::fs::XattrFlags::empty()),
+        None => match rustix::fs::fremovexattr(fd, name) {
+            Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(()),
+            result => result,
+        },
+    };
+    result.map_err(|e| os_error(e, "preserve directory ACL"))
+}
+
+fn copy(source: i32, target: i32) -> NativeResult<()> {
+    nonnegative_fd(source, "directory access source")?;
+    nonnegative_fd(target, "directory access target")?;
+    let access = snapshot(borrowed(source))?;
+    let target_stat = stat(borrowed(target))?;
+    if target_stat.st_uid != access.uid || target_stat.st_gid != access.gid {
+        // SAFETY: both descriptors remain borrowed for this synchronous call.
+        if unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
+            return Err(os_error(rustix::io::Errno::last_os_error(), "preserve directory ownership"));
+        }
+    }
+    rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode as _))
+        .map_err(|e| os_error(e, "preserve directory mode"))?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        install_acl(borrowed(target), c"system.posix_acl_access", &access.acl.access)?;
+        install_acl(borrowed(target), c"system.posix_acl_default", &access.acl.default)?;
+    }
+    #[cfg(target_os = "macos")]
+    crate::darwin_security::clear_private_clone_acl(borrowed(target))?;
+    if snapshot(borrowed(source))? != access || snapshot(borrowed(target))? != access {
+        return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
+    }
+    Ok(())
+}
+
+#[napi(js_name = "copyDirectoryAccess")]
+pub fn copy_directory_access(env: Env, source: i32, target: i32) -> Result<()> {
+    into_napi(env, copy(source, target))
+}
+
+#[napi(js_name = "directoryAccessEquals")]
+pub fn directory_access_equals(env: Env, source: i32, target: i32) -> Result<bool> {
+    into_napi(env, (|| {
+        nonnegative_fd(source, "directory access source")?;
+        nonnegative_fd(target, "directory access target")?;
+        Ok(snapshot(borrowed(source))? == snapshot(borrowed(target))?)
+    })())
+}

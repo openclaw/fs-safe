@@ -125,6 +125,24 @@ for newline handling and creation modes.
 
 `mkdir`, `ensureRoot`, `create`, and `createJson` accept `private: true`; see
 [Creation](creation.md) for permission checks and native requirements.
+`mkdir(rel, { accessFrom: sourceRel })` creates an empty directory with the
+source directory's owner, group, permission bits, and supported ACLs. Both paths
+belong to the same Root, and their routes must contain no symlinks. Missing
+parents use ordinary `mkdir` semantics. The new directory is prepared privately
+and published without replacement; an existing destination succeeds only when
+its access settings already match. Existing entries and their contents are never
+modified. This option cannot be combined with `private: true`. `ensureRoot` can
+use it to verify the existing root's access without changing it.
+
+Access preservation requires the native helper. Linux and Android preserve
+POSIX access and default ACLs. macOS currently supports directories without
+extended ACL entries. Other platforms and unsupported ACL policies return
+`helper-unavailable`; insufficient ownership privileges return
+`permission-denied`, and a different existing access policy returns
+`permission-unverified`. Callers performing migrations can retain the source
+subtree on these errors. A later publication or cleanup failure can leave a
+completed destination or a named staging directory; retry checks an existing
+destination without modifying it.
 Buffered `create` and `createJson` support [atomic publication](writing.md#atomic-buffered-creation)
 and `durable: "file"`; `create` also supports [streamed input](writing.md#streamed-creation).
 
