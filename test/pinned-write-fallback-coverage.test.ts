@@ -5,44 +5,40 @@ import { Readable } from "node:stream";
 import { afterEach, describe, expect, vi } from "vitest";
 import { expectFsSafeError } from "./helpers/security.js";
 import { itPosix, itWin32, useTempDirs } from "./helpers/vitest.js";
+import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { runPinnedWriteHelper } from "../src/pinned-write.js";
 
 const { tempRoot } = useTempDirs();
-
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
+  __resetFsSafeNativeConfigForTest();
 });
+
+const writeOptions = { mkdir: true, mode: 0o600 };
+const createdFile = {
+  ...writeOptions,
+  basename: "created.txt",
+  input: { kind: "buffer", data: "created", encoding: "utf8" },
+} as const;
+
+async function expectCreated(rootPath: string, relativeParentPath: string, overwrite: boolean) {
+  await expect(runPinnedWriteHelper({ ...createdFile, rootPath, relativeParentPath, overwrite }))
+    .resolves.toMatchObject({ dev: expect.any(BigInt), ino: expect.any(BigInt) });
+  await expect(fs.readFile(path.join(rootPath, relativeParentPath, "created.txt"), "utf8"))
+    .resolves.toBe("created");
+}
 
 describe("pinned write fallback coverage", () => {
   itPosix("writes buffers, creates only when missing, streams, and enforces limits when native mode is off", async () => {
-    const { configureFsSafeNative } = await import("../src/native-config.js");
-    const { runPinnedWriteHelper } = await import("../src/pinned-write.js");
     configureFsSafeNative({ mode: "off" });
-    const root = await tempRoot("fs-safe-pinned-write-fallback-");
-
-    const created = await runPinnedWriteHelper({
-      rootPath: root,
-      relativeParentPath: "nested",
-      basename: "created.txt",
-      mkdir: true,
-      mode: 0o600,
-      overwrite: false,
-      input: { kind: "buffer", data: "created", encoding: "utf8" },
-    });
+    const rootPath = await tempRoot("fs-safe-pinned-write-fallback-");
+    const nested = { rootPath, relativeParentPath: "nested", ...writeOptions };
+    const target = { ...createdFile, rootPath, relativeParentPath: "nested", overwrite: false };
+    const created = await runPinnedWriteHelper(target);
     expect(created.ino).toBeGreaterThan(0);
-    await expect(fs.readFile(path.join(root, "nested", "created.txt"), "utf8")).resolves.toBe(
-      "created",
-    );
-    await expect(
-      runPinnedWriteHelper({
-        rootPath: root,
-        relativeParentPath: "nested",
-        basename: "created.txt",
-        mkdir: true,
-        mode: 0o600,
-        overwrite: false,
-        input: { kind: "buffer", data: "again" },
-      }),
-    ).rejects.toMatchObject({ code: "EEXIST" });
+    await expect(fs.readFile(path.join(rootPath, "nested", "created.txt"), "utf8")).resolves.toBe("created");
+    await expect(runPinnedWriteHelper({ ...target, input: { kind: "buffer", data: "again" } }))
+      .rejects.toMatchObject({ code: "EEXIST" });
 
     const realOpen = fs.open;
     let shortenedWrites = 0;
@@ -66,72 +62,42 @@ describe("pinned write fallback coverage", () => {
     });
 
     const streamed = await runPinnedWriteHelper({
-      rootPath: root,
-      relativeParentPath: "nested",
-      basename: "streamed.txt",
-      mkdir: true,
-      mode: 0o600,
-      overwrite: true,
-      maxBytes: 16,
+      ...nested, basename: "streamed.txt", overwrite: true, maxBytes: 16,
       input: { kind: "stream", stream: Readable.from(["stream", "ed"]) },
     });
     expect(streamed.dev).toBeGreaterThan(0);
     expect(shortenedWrites).toBeGreaterThan(0);
-    await expect(fs.readFile(path.join(root, "nested", "streamed.txt"), "utf8")).resolves.toBe(
-      "streamed",
-    );
-
+    await expect(fs.readFile(path.join(rootPath, "nested", "streamed.txt"), "utf8")).resolves.toBe("streamed");
     await expectFsSafeError(runPinnedWriteHelper({
-        rootPath: root,
-        relativeParentPath: "nested",
-        basename: "too-large.txt",
-        mkdir: true,
-        mode: 0o600,
-        overwrite: true,
-        maxBytes: 2,
-        input: { kind: "buffer", data: Buffer.from("large") },
-      }), "too-large");
-    await expect(fs.stat(path.join(root, "nested", "too-large.txt"))).rejects.toMatchObject({
-      code: "ENOENT",
-    });
+      ...nested, basename: "too-large.txt", overwrite: true, maxBytes: 2,
+      input: { kind: "buffer", data: Buffer.from("large") },
+    }), "too-large");
+    await expect(fs.stat(path.join(rootPath, "nested", "too-large.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   itPosix("uses the guarded fallback when native mode is off", async () => {
-    const { configureFsSafeNative } = await import("../src/native-config.js");
-    const { runPinnedWriteHelper } = await import("../src/pinned-write.js");
     configureFsSafeNative({ mode: "off" });
-    const root = await tempRoot("fs-safe-pinned-write-fallback-");
-
-    await expect(
-      runPinnedWriteHelper({
-        rootPath: root,
-        relativeParentPath: "",
-        basename: "created.txt",
-        mkdir: true,
-        mode: 0o600,
-        overwrite: true,
-        input: { kind: "buffer", data: "created", encoding: "utf8" },
-      }),
-    ).resolves.toMatchObject({ dev: expect.any(BigInt), ino: expect.any(BigInt) });
-    await expect(fs.readFile(path.join(root, "created.txt"), "utf8")).resolves.toBe(
-      "created",
-    );
+    await expectCreated(await tempRoot("fs-safe-pinned-write-fallback-"), "", true);
   });
 
   itWin32("falls back on windows", async () => {
-    const { runPinnedWriteHelper } = await import("../src/pinned-write.js");
-    const root = await tempRoot("fs-safe-pinned-write-fallback-");
-    await expect(runPinnedWriteHelper({
-      rootPath: root,
-      relativeParentPath: "nested",
-      basename: "created.txt",
-      mkdir: true,
-      mode: 0o600,
-      overwrite: false,
-      input: { kind: "buffer", data: "created", encoding: "utf8" },
-    })).resolves.toMatchObject({ dev: expect.any(BigInt), ino: expect.any(BigInt) });
-    await expect(fs.readFile(path.join(root, "nested", "created.txt"), "utf8")).resolves.toBe(
-      "created",
-    );
+    await expectCreated(await tempRoot("fs-safe-pinned-write-fallback-"), "nested", false);
+  });
+});
+
+describe("pinned write fsync compatibility", () => {
+  itPosix("treats EPERM from fallback file sync as best effort", async () => {
+    configureFsSafeNative({ mode: "off" });
+    const root = await tempRoot("fs-safe-pinned-write-fsync-eperm-");
+    const realOpen = fs.open.bind(fs);
+    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await realOpen(...args);
+      vi.spyOn(handle, "sync").mockRejectedValueOnce(
+        Object.assign(new Error("operation not permitted"), { code: "EPERM" }),
+      );
+      return handle;
+    });
+
+    await expectCreated(root, "", true);
   });
 });

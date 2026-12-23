@@ -7,7 +7,6 @@ import {
   configureFsSafeNative,
 } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
   type NativeBinding,
@@ -18,6 +17,7 @@ import {
 } from "../src/pinned-write.js";
 import type { PinnedWriteParams, RenameIdentityPolicy } from "../src/pinned-write-types.js";
 import { realpathSync } from "../src/realpath.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -26,11 +26,13 @@ const aliasError = {
   details: { reason: "windows-path-alias" },
 };
 
-let bundledNative: NativeBinding | undefined;
-try {
-  bundledNative = __loadBundledNativeForTest();
-} catch (error) {
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
+const bundledNative = loadTestNative("required-env");
+
+function forbidBackendSelection() {
+  const loader = vi.fn(() => { throw new Error("native loader must not run for rejected input"); });
+  __setNativeLoaderForTest(loader);
+  configureFsSafeNative({ mode: "require" });
+  return loader;
 }
 
 afterEach(() => {
@@ -76,9 +78,6 @@ describe.skipIf(process.platform !== "win32")("pinned write Windows pathname adm
     },
   ])("rejects $label before backend selection or mutation", async ({ params, expected }) => {
     const root = await tempRoot("fs-safe-pinned-admission-");
-    const loader = vi.fn(() => {
-      throw new Error("native loader must not run for rejected input");
-    });
     const assertBeforeMutation = vi.fn();
     const onPublished = vi.fn();
     let consumed = 0;
@@ -88,8 +87,7 @@ describe.skipIf(process.platform !== "win32")("pinned write Windows pathname adm
     })();
     const open = vi.spyOn(fs, "open");
     const lstat = vi.spyOn(fsSync, "lstatSync");
-    __setNativeLoaderForTest(loader);
-    configureFsSafeNative({ mode: "require" });
+    const loader = forbidBackendSelection();
 
     await expect(runPinnedWriteHelper(baseParams({
       rootPath: root,
@@ -109,48 +107,19 @@ describe.skipIf(process.platform !== "win32")("pinned write Windows pathname adm
   });
 
   it("preserves validation precedence before backend selection", async () => {
-    const loader = vi.fn(() => {
-      throw new Error("native loader must not run for rejected input");
-    });
-    __setNativeLoaderForTest(loader);
-    configureFsSafeNative({ mode: "require" });
+    const loader = forbidBackendSelection();
 
-    await expect(runPinnedWriteHelper(baseParams({
-      rootPath: "C:\\root:hidden",
-      relativeParentPath: "../outside:stream",
-      basename: "bad/name:stream",
-      maxBytes: -1,
-    }))).rejects.toBeInstanceOf(RangeError);
-    await expect(runPinnedWriteHelper(baseParams({
-      rootPath: "C:\\root:hidden",
-      relativeParentPath: "../outside:stream",
-      basename: "bad/name:stream",
-    }))).rejects.toMatchObject({ code: "invalid-path", message: "invalid target path" });
-    await expect(runPinnedWriteHelper(baseParams({
-      rootPath: "C:\\root:hidden",
-      relativeParentPath: "../outside:stream",
-      basename: "value:stream",
-    }))).rejects.toMatchObject({
-      code: "invalid-path",
-      message: "relative path must not escape root",
+    const invalid = { rootPath: "C:\\root:hidden", relativeParentPath: "../outside:stream", basename: "bad/name:stream" };
+    const write = (params: Partial<PinnedWriteParams>) => runPinnedWriteHelper(baseParams(params));
+    await expect(write({ ...invalid, maxBytes: -1 })).rejects.toBeInstanceOf(RangeError);
+    await expect(write(invalid)).rejects.toMatchObject({ code: "invalid-path", message: "invalid target path" });
+    await expect(write({ ...invalid, basename: "value:stream" })).rejects.toMatchObject({
+      code: "invalid-path", message: "relative path must not escape root",
     });
-    await expect(runPinnedWriteHelper(baseParams({
-      rootPath: "C:\\root:hidden",
-      relativeParentPath: "parent:stream",
-      basename: "value:stream",
-    }))).rejects.toMatchObject({
-      ...aliasError,
-      message: "pinned write root uses a Windows filesystem namespace alias",
-    });
-    await expect(runPinnedWriteHelper(baseParams({
-      rootPath: "C:\\root",
-      relativeParentPath: "parent:stream",
-      basename: "value:stream",
-    }))).rejects.toMatchObject({
-      ...aliasError,
-      message: "pinned write parent uses a Windows filesystem namespace alias",
-    });
-
+    for (const [rootPath, role] of [["C:\\root:hidden", "root"], ["C:\\root", "parent"]] as const) {
+      await expect(write({ rootPath, relativeParentPath: "parent:stream", basename: "value:stream" }))
+        .rejects.toMatchObject({ ...aliasError, message: `pinned write ${role} uses a Windows filesystem namespace alias` });
+    }
     expect(loader).not.toHaveBeenCalled();
   });
 
@@ -230,17 +199,22 @@ describe.skipIf(process.platform !== "win32")("pinned write Windows pathname adm
   );
 });
 
+function singleReadAccessors() {
+  const reads = new Map<string, number>();
+  const once = <T>(name: string, value: T): (() => T) => () => {
+    const count = (reads.get(name) ?? 0) + 1;
+    reads.set(name, count);
+    if (count > 1) throw new Error(`${name} read more than once`);
+    return value;
+  };
+  return { reads, once };
+}
+
 describe("pinned write parameter snapshots", () => {
   it("reads attacker-controlled path and identity accessors once", async () => {
     const rootPath = await tempRoot("fs-safe-pinned-snapshot-");
     const identity = await fs.lstat(rootPath, { bigint: true });
-    const reads = new Map<string, number>();
-    const once = <T>(name: string, value: T): (() => T) => () => {
-      const count = (reads.get(name) ?? 0) + 1;
-      reads.set(name, count);
-      if (count > 1) throw new Error(`${name} read more than once`);
-      return value;
-    };
+    const { reads, once } = singleReadAccessors();
     const rootIdentity = Object.defineProperties({}, {
       dev: { enumerable: true, get: once("dev", identity.dev) },
       ino: { enumerable: true, get: once("ino", identity.ino) },
@@ -352,27 +326,14 @@ describe("pinned write parameter snapshots", () => {
     const rootPath = await tempRoot(`fs-safe-pinned-wrapper-${label}-`);
     const basename = "value";
     const targetPath = path.join(rootPath, basename);
-    const reads = new Map<string, number>();
+    const { reads, once } = singleReadAccessors();
     let callbackReceiver: Record<PropertyKey, unknown> | undefined;
-    const once = <T>(name: string, value: T): (() => T) => () => {
-      const count = (reads.get(name) ?? 0) + 1;
-      reads.set(name, count);
-      if (count > 1) throw new Error(`${name} read more than once`);
-      return value;
-    };
-    const coreParams = {
-      rootPath,
-      relativeParentPath: "",
-      basename,
-      mkdir: false,
-      mode: 0o600,
-      sync: false,
-      overwrite: true,
-      input: { kind: "buffer" as const, data: "payload" },
+    const coreParams = baseParams({
+      rootPath, basename, sync: false, overwrite: true,
       onPublished: function (this: Record<PropertyKey, unknown>) {
         callbackReceiver = this;
       },
-    };
+    });
     const namedDescriptors = {
       targetPath: { enumerable: label === "default", get: once("targetPath", targetPath) },
       renameIdentity: {
