@@ -15,7 +15,8 @@ struct Acl {
 }
 
 #[cfg(target_os = "macos")]
-type Acl = ();
+#[derive(Debug, PartialEq, Eq)]
+struct Acl;
 
 #[derive(Debug, PartialEq, Eq)]
 struct Access {
@@ -35,8 +36,15 @@ fn stat(fd: BorrowedFd<'_>) -> NativeResult<Stat> {
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Vec<u8>>> {
-    let mut value = vec![0; 65_536];
-    match rustix::fs::fgetxattr(fd, name, value.as_mut_slice()) {
+    let mut value = vec![0; 256];
+    let result = match rustix::fs::fgetxattr(fd, name, value.as_mut_slice()) {
+        Err(rustix::io::Errno::RANGE) => {
+            value.resize(65_536, 0);
+            rustix::fs::fgetxattr(fd, name, value.as_mut_slice())
+        }
+        result => result,
+    };
+    match result {
         Ok(length) => { value.truncate(length); Ok(Some(value)) }
         Err(rustix::io::Errno::NODATA) => Ok(None),
         Err(error) => Err(os_error(error, "read directory ACL")),
@@ -48,6 +56,7 @@ fn supports_posix_acl_model(filesystem: u64) -> bool {
     matches!(filesystem, 0xef53 | 0x58465342 | 0x9123683e | 0x01021994)
 }
 
+#[allow(clippy::unnecessary_cast)]
 fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -69,6 +78,7 @@ fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
         if !receipt.matches_identity(&before) {
             return Err(native_error("path-mismatch", "directory access identity changed"));
         }
+        Acl
     };
     let after = stat(fd)?;
     if before.st_uid != after.st_uid || before.st_gid != after.st_gid ||
@@ -95,8 +105,8 @@ fn copy(source: i32, target: i32) -> NativeResult<()> {
     nonnegative_fd(source, "directory access source")?;
     nonnegative_fd(target, "directory access target")?;
     let access = snapshot(borrowed(source))?;
-    let target_stat = stat(borrowed(target))?;
-    if target_stat.st_uid != access.uid || target_stat.st_gid != access.gid {
+    let target_access = snapshot(borrowed(target))?;
+    if target_access.uid != access.uid || target_access.gid != access.gid {
         // SAFETY: both descriptors remain borrowed for this synchronous call.
         if unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
             let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
