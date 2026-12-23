@@ -104,6 +104,22 @@ function inspectRegularSelectionPath(
   return observed;
 }
 
+function admitOperationTarget(root: RootContext, targetPath: string) {
+  let operationRealPath: string;
+  try {
+    operationRealPath = realpathSync.native(targetPath);
+  } catch (error) {
+    throw writeSelectionChanged(error);
+  }
+  const admitted = admitPathInsideRoot({
+    rootPath: root.rootReal,
+    candidatePath: operationRealPath,
+    rootIdentity: root.rootIdentity,
+  });
+  if (!admitted) throw outsideWorkspaceError();
+  return admitted;
+}
+
 function inspectSelectionBindingSync(
   root: RootContext,
   selection: RetainedRootWriteSelection,
@@ -111,18 +127,7 @@ function inspectSelectionBindingSync(
 ): void {
   inspectRegularSelectionPath(selection.selectedPath, selection.identity, false);
   if (!sameNormalizedPathSpelling(selection.operationTargetPath, selection.selectedPath)) {
-    let operationRealPath: string;
-    try {
-      operationRealPath = realpathSync.native(selection.operationTargetPath);
-    } catch (error) {
-      throw writeSelectionChanged(error);
-    }
-    const admitted = admitPathInsideRoot({
-      rootPath: root.rootReal,
-      candidatePath: operationRealPath,
-      rootIdentity: root.rootIdentity,
-    });
-    if (!admitted) throw outsideWorkspaceError();
+    const admitted = admitOperationTarget(root, selection.operationTargetPath);
     inspectRegularSelectionPath(admitted.path, selection.identity, true);
   }
   if (fd !== undefined) {
@@ -140,18 +145,7 @@ export function assertRootWritePathSelectionSync(
   selection: RootWritePathSelection,
 ): void {
   if (!sameNormalizedPathSpelling(selection.operationTargetPath, selection.selectedPath)) {
-    let operationRealPath: string;
-    try {
-      operationRealPath = realpathSync.native(selection.operationTargetPath);
-    } catch (error) {
-      throw writeSelectionChanged(error);
-    }
-    const admitted = admitPathInsideRoot({
-      rootPath: root.rootReal,
-      candidatePath: operationRealPath,
-      rootIdentity: root.rootIdentity,
-    });
-    if (!admitted) throw outsideWorkspaceError();
+    const admitted = admitOperationTarget(root, selection.operationTargetPath);
     const selected = inspectRegularSelectionPath(selection.selectedPath, undefined, false);
     inspectRegularSelectionPath(admitted.path, selected, true);
   }

@@ -65,7 +65,7 @@ export async function verifyAtomicWriteResult(params: {
     assertFile(stat);
     needsPathOpen ||= process.platform === "win32" && (stat.dev === 0n || stat.ino === 0n);
   };
-  const assertDescriptor = (fd = params.fd) => {
+  const assertDescriptor = (fd: number) => {
     const stat = fsSync.fstatSync(fd, { bigint: true });
     // Only Windows pathname stats may have unknown identity; fd stats must match exactly.
     if (params.expectedIdentity.dev !== stat.dev || params.expectedIdentity.ino !== stat.ino) {

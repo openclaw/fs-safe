@@ -129,7 +129,8 @@ export type OpenResult = {
   [Symbol.asyncDispose](): Promise<void>;
 };
 
-function logWarn(message: string): void {
+function warnWriteVerificationFailure(error: unknown): void {
+  const message = `security: fs-safe write boundary warning (post-write verification failed: ${String(error)})`;
   if (process.env.FS_SAFE_DEBUG_WARNINGS === "1") {
     console.warn(message);
   }
@@ -702,9 +703,6 @@ export async function openLocalFileSafely(params: { filePath: string }): Promise
 
 export type WritableOpenResult = OpenResult & { createdForWrite: boolean };
 
-function emitWriteBoundaryWarning(reason: string) {
-  logWarn(`security: fs-safe write boundary warning (${reason})`);
-}
 function openWritableFileInRoot(root: RootContext, params: WritableFileInRootParams, options: { createIfMissing: false }): Promise<OpenedWritableFileInRoot | MissingWritableFileInRoot>;
 function openWritableFileInRoot(root: RootContext, params: WritableFileInRootParams): Promise<OpenedWritableFileInRoot>;
 async function openWritableFileInRoot(root: RootContext, params: WritableFileInRootParams,
@@ -1214,7 +1212,7 @@ async function commitPinnedWriteInRoot(
             verify: () => verifyAtomicWriteResult({ root, targetPath: pinned.targetPath, fd, expectedIdentity, parentGuard }),
           });
         } catch (error) {
-          emitWriteBoundaryWarning(`post-write verification failed: ${String(error)}`);
+          warnWriteVerificationFailure(error);
           throw error;
         }
       },
@@ -1253,20 +1251,14 @@ async function resolvePinnedPathInRoot(
     removalReceipts: params.removalReceipts,
   });
   const relativeResolved = path.relative(resolved.rootReal, resolved.canonicalPath);
-  if ((relativeResolved === "" || relativeResolved === ".") && params.allowRoot === true) {
+  if (relativeResolved === "" || relativeResolved === ".") {
+    if (params.allowRoot !== true) throw outsideWorkspaceError();
     await assertMutationNotDenied(resolved.canonicalPath, params.denyMutations);
     return { rootReal: resolved.rootReal, resolved: resolved.canonicalPath, relativePosix: "" };
   }
-  const firstSegment = relativeResolved.split(path.sep)[0];
-  if (
-    relativeResolved === "" ||
-    relativeResolved === "." ||
-    firstSegment === ".." ||
-    path.isAbsolute(relativeResolved)
-  ) {
-    throw outsideWorkspaceError();
-  }
-  const relativePosix = relativeResolved.split(path.sep).join(path.posix.sep);
+  const segments = relativeResolved.split(path.sep);
+  if (segments[0] === ".." || path.isAbsolute(relativeResolved)) throw outsideWorkspaceError();
+  const relativePosix = segments.join(path.posix.sep);
   const admittedCanonicalPath = admitPathInsideRoot({
     rootPath: resolved.rootReal,
     candidatePath: resolved.canonicalPath,
@@ -1603,7 +1595,7 @@ async function writeFileFallbackUnlocked(
       parentGuard: destinationGuard, mode, options: params,
       // Read/write access is needed to sync the accepted destination on Windows.
       openForCompatibility: () => openVerifiedLocalFile(destinationPath, { hardlinks: "reject", readWrite: true }),
-      onVerificationFailure: err => emitWriteBoundaryWarning(`post-write verification failed: ${String(err)}`),
+      onVerificationFailure: warnWriteVerificationFailure,
     });
   } finally {
     await target?.handle.close().catch(() => undefined);
@@ -1672,27 +1664,23 @@ async function writeMissingFileFallback(
   let createdIdentity: BigIntStats | undefined;
   let writtenHandle: FileHandle | undefined;
   let verifyingPublication = false;
+  const assertBeforeMutation = () => {
+    assertFinalSymlinkRejected(targetPath, params.mutationSymlinks !== undefined);
+    params.assertBeforeMutation?.();
+    if (mutationAdmission) assertSyncDirectoryGuard(parentGuard);
+  };
   try {
     const { handle, writtenStat } = await withAsyncDirectoryGuards(
       [parentGuard],
       async () => {
-        assertFinalSymlinkRejected(targetPath, params.mutationSymlinks !== undefined);
-        params.assertBeforeMutation?.();
-        if (mutationAdmission) assertSyncDirectoryGuard(parentGuard);
+        assertBeforeMutation();
         assertExclusiveCreateLeaf(targetPath);
         const handle = await fs.open(targetPath, OPEN_WRITE_CREATE_FLAGS, params.mode ?? 0o600).catch((error) => recordExclusiveCreateFailure(error, targetPath));
         writtenHandle = handle;
         created = true;
         const writtenStat = fsSync.fstatSync(handle.fd, { bigint: true });
         createdIdentity = writtenStat;
-        await writeAllToFile(handle, params.data, {
-          encoding: params.encoding,
-          assertBeforeMutation: () => {
-            assertFinalSymlinkRejected(targetPath, params.mutationSymlinks !== undefined);
-            params.assertBeforeMutation?.();
-            if (mutationAdmission) assertSyncDirectoryGuard(parentGuard);
-          },
-        });
+        await writeAllToFile(handle, params.data, { encoding: params.encoding, assertBeforeMutation });
         if (params.durable !== false) await handle.sync();
         return { handle, writtenStat };
       },
@@ -1702,7 +1690,6 @@ async function writeMissingFileFallback(
         },
       },
     );
-    writtenHandle = handle;
     created = false;
     verifyingPublication = true;
     await verifyAtomicWriteResult({
