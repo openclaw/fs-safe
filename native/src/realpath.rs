@@ -83,8 +83,8 @@ pub struct NativeRealpathResult {
 mod tests {
     use super::*;
     use rustix::fs::{FlockOperation, fcntl_lock};
-    use std::{env, fs, process::Command};
-    use crate::test_support::temp_path;
+    use std::fs;
+    use crate::test_support::{record_lock, temp_path};
 
     #[test]
     fn ordinary_resolution_rejects_lexical_symlink_cycles() {
@@ -108,42 +108,13 @@ mod tests {
     #[test]
     fn canonicalization_preserves_record_locks() {
         const TEST: &str = "realpath::tests::canonicalization_preserves_record_locks";
-        const FILE: &str = "FS_SAFE_REALPATH_LOCK_TEST_FILE";
-        const EXPECTED: &str = "FS_SAFE_REALPATH_LOCK_TEST_BLOCKED";
-        if let Some(path) = env::var_os(FILE) {
-            let file = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(path)
-                .unwrap();
-            let result = fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive);
-            if env::var(EXPECTED).unwrap() == "yes" {
-                assert!(matches!(
-                    result,
-                    Err(rustix::io::Errno::AGAIN | rustix::io::Errno::ACCESS)
-                ));
-            } else {
-                result.unwrap();
-            }
+        if record_lock::run_child() {
             return;
         }
-
         let path = temp_path("realpath-lock");
         let file = fs::File::create_new(&path).unwrap();
         fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
-        let check = |blocked| {
-            let output = Command::new(env::current_exe().unwrap())
-                .args(["--exact", TEST])
-                .env(FILE, &path)
-                .env(EXPECTED, if blocked { "yes" } else { "no" })
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
-            );
-        };
+        let check = |blocked| record_lock::check(TEST, &path, blocked);
         check(true);
         for _ in 0..500 {
             for ordinary in [false, true] {

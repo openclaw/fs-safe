@@ -248,10 +248,10 @@ fn sidecar_handles_close_on_every_outcome() {
     const CHILD: &str = "FS_SAFE_RETAINED_SIDECAR_LEAK_CHILD";
     // Count in an isolated test process so concurrent Rust tests cannot skew it.
     if std::env::var_os(CHILD).is_none() {
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "retained_file::tests::sidecar_handles_close_on_every_outcome", "--test-threads=1"])
-            .env(CHILD, "1").output().unwrap();
-        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stdout));
+        crate::test_support::run_test_child(
+            "retained_file::tests::sidecar_handles_close_on_every_outcome",
+            CHILD, "1",
+        );
         return;
     }
     fn count() -> u32 {

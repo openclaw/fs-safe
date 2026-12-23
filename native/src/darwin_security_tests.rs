@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use crate::test_support::temp_path;
+use crate::test_support::{record_lock, temp_path};
 
 use super::*;
 
@@ -289,28 +289,14 @@ fn security_receipts_detect_mode_changes_without_losing_identity() {
 fn inspection_preserves_record_locks() {
     use rustix::fs::{FlockOperation, fcntl_lock};
     const TEST: &str = "darwin_security::tests::inspection_preserves_record_locks";
-    const FILE: &str = "FS_SAFE_ACL_LOCK_FILE";
-    const BLOCKED: &str = "FS_SAFE_ACL_LOCK_BLOCKED";
-    if let Some(path) = std::env::var_os(FILE) {
-        let file = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
-        let result = fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive);
-        if std::env::var(BLOCKED).unwrap() == "yes" {
-            assert!(matches!(result, Err(rustix::io::Errno::AGAIN | rustix::io::Errno::ACCESS)));
-        } else {
-            result.unwrap();
-        }
+    if record_lock::run_child() {
         return;
     }
     let fixture = Fixture::new("record-lock");
     let path = fixture.0.join("file");
     let file = File::create_new(&path).unwrap();
     fcntl_lock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
-    let check = |blocked| {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", TEST]).env(FILE, &path)
-            .env(BLOCKED, if blocked { "yes" } else { "no" }).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-    };
+    let check = |blocked| record_lock::check(TEST, &path, blocked);
     check(true);
     for target in [None, Some("file"), Some("directory")] {
         inspect_descriptor(file.as_raw_fd(), target).unwrap();
