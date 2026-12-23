@@ -3,17 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { root, type RootEntriesOptions } from "../src/root.js";
-import type { DirEntry } from "../src/types.js";
 import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 afterEach(() => vi.restoreAllMocks());
-
-async function collect(entries: AsyncIterable<DirEntry>): Promise<DirEntry[]> {
-  const result: DirEntry[] = [];
-  for await (const entry of entries) result.push(entry);
-  return result;
-}
 
 function observeStreams() {
   const calls = { read: 0, close: 0 };
@@ -42,7 +35,7 @@ it.each(["filesystem", "sorted"] as const)("observes one directory without desce
   await fs.writeFile(path.join(directory, "value"), "contents");
   await fs.link(path.join(directory, "value"), path.join(directory, "hardlink"));
   const capability = await root(directory);
-  const entries = await collect(capability.entries("", { order, maxEntries: 3 }));
+  const entries = await Array.fromAsync(capability.entries("", { order, maxEntries: 3 }));
   expect(entries.map(entry => entry.name).sort()).toEqual(["hardlink", "nested", "value"]);
   expect(entries.find(entry => entry.name === "nested")).toMatchObject({ isDirectory: true, isSymbolicLink: false });
   expect(entries.find(entry => entry.name === "value")).toMatchObject({ isFile: true, nlink: 2, size: 8 });
@@ -56,7 +49,7 @@ itPosix.each(["filesystem", "sorted"] as const)("reports contained, outside, and
   await fs.symlink(outside, path.join(directory, "outside"), "dir");
   await fs.symlink("missing", path.join(directory, "dangling"));
   const capability = await root(directory, { symlinks: "reject" });
-  const entries = await collect(capability.entries("", { order, maxEntries: 4 }));
+  const entries = await Array.fromAsync(capability.entries("", { order, maxEntries: 4 }));
   expect(entries.filter(entry => entry.isSymbolicLink).map(entry => entry.name).sort())
     .toEqual(["dangling", "inside", "outside"]);
   for (const entry of entries.filter(entry => entry.isSymbolicLink)) {
@@ -75,13 +68,13 @@ it.each(["filesystem", "sorted"] as const)("enforces the directory path's symlin
   await fs.symlink(path.join(directory, "nested"), path.join(directory, "alias"), linkType);
   await fs.symlink(outside, path.join(directory, "outside"), linkType);
   const capability = await root(directory);
-  await expect(collect(capability.entries("alias", { order }))).rejects.toMatchObject({ code: "symlink" });
-  expect((await collect(capability.entries("alias", { order, symlinks: "follow-within-root" }))).map(entry => entry.name))
+  await expect(Array.fromAsync(capability.entries("alias", { order }))).rejects.toMatchObject({ code: "symlink" });
+  expect((await Array.fromAsync(capability.entries("alias", { order, symlinks: "follow-within-root" }))).map(entry => entry.name))
     .toEqual(["child"]);
   const parents = await root(directory, { symlinks: "follow-parents-within-root" });
-  expect((await collect(parents.entries("alias/child", { order }))).map(entry => entry.name)).toEqual(["value"]);
-  await expect(collect(parents.entries("alias", { order }))).rejects.toMatchObject({ code: "symlink" });
-  await expect(collect(capability.entries("outside", { order, symlinks: "follow-within-root" })))
+  expect((await Array.fromAsync(parents.entries("alias/child", { order }))).map(entry => entry.name)).toEqual(["value"]);
+  await expect(Array.fromAsync(parents.entries("alias", { order }))).rejects.toMatchObject({ code: "symlink" });
+  await expect(Array.fromAsync(capability.entries("outside", { order, symlinks: "follow-within-root" })))
     .rejects.toMatchObject({ code: "outside-workspace" });
 });
 
@@ -167,13 +160,13 @@ it("rejects invalid options and pre-aborted iteration before directory enumerati
   const capability = await root(await tempRoot("fs-safe-entries-invalid-"));
   const opendir = vi.spyOn(fs, "opendir");
   for (const maxEntries of [-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    await expect(collect(capability.entries("", { maxEntries }))).rejects.toBeInstanceOf(RangeError);
+    await expect(Array.fromAsync(capability.entries("", { maxEntries }))).rejects.toBeInstanceOf(RangeError);
   }
-  await expect(collect(capability.entries("", { order: "unknown" as RootEntriesOptions["order"] })))
+  await expect(Array.fromAsync(capability.entries("", { order: "unknown" as RootEntriesOptions["order"] })))
     .rejects.toBeInstanceOf(TypeError);
   const refusal = new Error("cancelled");
-  await expect(collect(capability.entries("", { signal: AbortSignal.abort(refusal) }))).rejects.toBe(refusal);
-  await expect(collect(capability.entries("../"))).rejects.toMatchObject({ code: "invalid-path" });
+  await expect(Array.fromAsync(capability.entries("", { signal: AbortSignal.abort(refusal) }))).rejects.toBe(refusal);
+  await expect(Array.fromAsync(capability.entries("../"))).rejects.toMatchObject({ code: "invalid-path" });
   expect(opendir).not.toHaveBeenCalled();
 });
 
@@ -203,7 +196,7 @@ it("settles cancellation during bounded sorted-name collection and closes the st
     });
     return handle;
   });
-  await expect(collect(capability.entries("", { order: "sorted", maxEntries: 2, signal: controller.signal })))
+  await expect(Array.fromAsync(capability.entries("", { order: "sorted", maxEntries: 2, signal: controller.signal })))
     .rejects.toBe(refusal);
   expect(settled).toBe(true);
   expect(closed).toBe(true);

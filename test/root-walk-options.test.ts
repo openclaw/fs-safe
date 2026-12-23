@@ -32,27 +32,21 @@ describe("filtering and traversal options", () => {
       ["keep", "value.txt"], ["skip", "hidden.txt"],
     ]);
 
-    const pruned: string[] = [];
-    for await (const entry of capability.walk("", {
+    const pruned = await Array.fromAsync(capability.walk("", {
       symlinkPolicy: "skip",
       entryFilter: (entry) =>
         entry.kind === "directory" && entry.relativePath === "skip"
           ? "skip-subtree"
           : "include",
-    })) {
-      pruned.push(entry.relativePath);
-    }
+    }), entry => entry.relativePath);
     expect(pruned).toContain("keep/value.txt");
     expect(pruned).not.toContain("skip");
     expect(pruned).not.toContain("skip/hidden.txt");
 
-    const filtered: string[] = [];
-    for await (const entry of capability.walk("", {
+    const filtered = await Array.fromAsync(capability.walk("", {
       symlinkPolicy: "skip",
       entryFilter: (entry) => (entry.relativePath === "skip" ? "skip" : "include"),
-    })) {
-      filtered.push(entry.relativePath);
-    }
+    }), entry => entry.relativePath);
     expect(filtered).not.toContain("skip");
     expect(filtered).toContain("skip/hidden.txt");
   });
@@ -66,14 +60,10 @@ describe("filtering and traversal options", () => {
     await fs.writeFile(path.join(directory, "a", "inner", "file.txt"), "nested");
     await fs.writeFile(path.join(directory, "z.txt"), "later sibling");
     const capability = await root(directory);
-    const entries: RootWalkEntry[] = [];
-
-    for await (const entry of capability.walk("", {
+    const entries = await Array.fromAsync(capability.walk("", {
       ...options,
       symlinkPolicy: "skip",
-    })) {
-      entries.push(entry);
-    }
+    }));
 
     expect(entries.map(({ relativePath, kind }) => ({ relativePath, kind }))).toEqual([
       { relativePath: "a", kind: "directory" },
@@ -97,13 +87,10 @@ describe("filtering and traversal options", () => {
       return await readdir(...args);
     });
 
-    const entries: RootWalkEntry[] = [];
-    for await (const entry of capability.walk("", {
+    const entries = await Array.fromAsync(capability.walk("", {
       symlinkPolicy: "skip",
       onDirectoryError: "skip-and-report",
-    })) {
-      entries.push(entry);
-    }
+    }));
     expect(entries).toContainEqual({
       relativePath: "broken",
       kind: "directory-error",
@@ -116,11 +103,8 @@ describe("filtering and traversal options", () => {
       size: 7,
     });
 
-    await expect(async () => {
-      for await (const _entry of capability.walk("", { symlinkPolicy: "skip" })) {
-        // Consume the iterator to prove the default remains fail-fast.
-      }
-    }).rejects.toMatchObject({ code: "EACCES" });
+    await expect(Array.fromAsync(capability.walk("", { symlinkPolicy: "skip" })))
+      .rejects.toMatchObject({ code: "EACCES" });
   });
 
   it.each([
@@ -132,11 +116,8 @@ describe("filtering and traversal options", () => {
     const directory = await tempRoot("fs-safe-root-walk-options-");
     const capability = await root(directory);
 
-    await expect(async () => {
-      for await (const _entry of capability.walk("", options as never)) {
-        // Consume the iterator.
-      }
-    }).rejects.toThrow(TypeError);
+    await expect(Array.fromAsync(capability.walk("", options as never)))
+      .rejects.toThrow(TypeError);
   });
 
   it.each(["filter", "yield"])("keeps skip policy when a child becomes a symlink during %s", async phase => {
@@ -182,8 +163,7 @@ describe("filtering and traversal options", () => {
         return entry.relativePath === "skip" ? "skip" : "include";
       },
     };
-    const entries: RootWalkEntry[] = [];
-    for await (const entry of capability.walk("", options)) entries.push(entry);
+    const entries = await Array.fromAsync(capability.walk("", options));
     expect(entries.map((entry) => entry.relativePath).sort()).toEqual([
       "keep", "keep/value", "skip/value",
     ]);
@@ -276,15 +256,14 @@ describe("filtering and traversal options", () => {
     await Promise.all(files.map(name => fs.writeFile(path.join(directory, name), name.replace(".txt", ""))));
     const capability = await root(directory);
     const filtered: string[] = [];
-    const entries: RootWalkEntry[] = [];
     const skip = (entry: RootWalkEntry) => { filtered.push(entry.relativePath); return "skip" as const; };
-    for await (const entry of capability.walk("", {
+    const entries = await Array.fromAsync(capability.walk("", {
       order, maxEntries: budget, symlinkPolicy: "skip",
       entryFilter: asyncFilter ? async entry => {
         await fs.stat(path.join(directory, entry.relativePath));
         return skip(entry);
       } : skip,
-    })) entries.push(entry);
+    }));
     expect(filtered).toHaveLength(budget);
     expect(entries).toEqual([{ relativePath: expect.any(String), kind: "truncated", size: 0 }]);
   });
@@ -302,14 +281,11 @@ describe("cancellation", () => {
       return names;
     });
 
-    await expect(async () => {
-      for await (const _entry of capability.walk("", {
-        signal: controller.signal,
-        symlinkPolicy: "skip",
-      })) {
-        // Consume the iterator.
-      }
-    }).rejects.toMatchObject({ name: "AbortError" });
+    await expect(Array.fromAsync(capability.walk("", {
+      signal: controller.signal,
+      symlinkPolicy: "skip",
+    })))
+      .rejects.toMatchObject({ name: "AbortError" });
   });
 
   it("waits for a pending filter to settle before cancellation closes its directory", async () => {
@@ -391,11 +367,10 @@ describe("followed-link metadata", () => {
     await fs.writeFile(path.join(dir, "target"), Buffer.alloc(4096, 120));
     await fs.symlink("target", path.join(dir, "alias"));
     const scoped = await root(dir);
-    const entries = [];
-    for await (const entry of scoped.walk("", {
+    const entries = await Array.fromAsync(scoped.walk("", {
       symlinkPolicy: "follow-within-root",
       entryFilter: entry => entry.relativePath === "alias" && entry.size === 4096 ? "include" : "skip",
-    })) entries.push(entry);
+    }));
     expect(entries).toEqual([{ relativePath: "alias", kind: "file", size: 4096 }]);
   });
 
@@ -406,10 +381,7 @@ describe("followed-link metadata", () => {
     await fs.symlink(target, path.join(dir, "alias"), process.platform === "win32" ? "junction" : "dir");
     const scoped = await root(dir);
     const expected = await scoped.stat("target");
-    const entries = [];
-    for await (const entry of scoped.walk("", { symlinkPolicy: "follow-within-root", maxDepth: 1 })) {
-      entries.push(entry);
-    }
+    const entries = await Array.fromAsync(scoped.walk("", { symlinkPolicy: "follow-within-root", maxDepth: 1 }));
     expect(entries).toContainEqual({ relativePath: "alias", kind: "directory", size: expected.size });
   });
 });
