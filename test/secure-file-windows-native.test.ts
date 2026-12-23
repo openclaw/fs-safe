@@ -211,38 +211,26 @@ describe.runIf(nativeSupported)("native Windows secure descriptor ACL inspection
               security: safeSecurity(),
             };
           }
-          if (behavior === "malformed-security") {
-            return {
-              identity: exactIdentity(fd),
-              security: { ...safeSecurity(), ownerClass: "trusted-ish" },
-            } as NativeWindowsDescriptorSecurityFacts;
-          }
-          if (behavior === "foreign") {
-            return {
-              identity: exactIdentity(fd),
-              security: { ...safeSecurity(), ownerClass: "foreign", ownerSid: "s-1-5-21-99" },
-            };
-          }
-          if (behavior === "servicing") {
-            return {
-              identity: exactIdentity(fd),
-              security: {
-                ...safeSecurity(), groupReadable: true, groupWritable: true,
-                aces: [{
-                  sid: "s-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
-                  mask: 0x001f01ff, aceType: "allow",
-                  flags: {
-                    raw: 0, objectInherit: false, containerInherit: false, noPropagateInherit: false,
-                    inheritOnly: false, inherited: false, successfulAccess: false, failedAccess: false,
-                  },
-                }],
+          const security = safeSecurity();
+          if (behavior === "malformed-security") security.ownerClass = "trusted-ish";
+          else if (behavior === "foreign") {
+            security.ownerClass = "foreign";
+            security.ownerSid = "s-1-5-21-99";
+          } else if (behavior === "servicing") {
+            security.groupReadable = security.groupWritable = true;
+            security.aces = [{
+              sid: "s-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+              mask: 0x001f01ff, aceType: "allow",
+              flags: {
+                raw: 0, objectInherit: false, containerInherit: false, noPropagateInherit: false,
+                inheritOnly: false, inherited: false, successfulAccess: false, failedAccess: false,
               },
-            };
+            }];
+          } else {
+            security.isLocal = false;
+            security.fallbackRequired = true;
           }
-          return {
-            identity: exactIdentity(fd),
-            security: { ...safeSecurity(), isLocal: false, fallbackRequired: true },
-          };
+          return { identity: exactIdentity(fd), security };
         } });
     const exec = vi.fn(async () => ({ stdout: "", stderr: "" }));
     await expect(readSecureFile({ filePath, inject: { platform: "win32", exec } }))
