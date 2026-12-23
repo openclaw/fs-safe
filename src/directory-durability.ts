@@ -201,10 +201,12 @@ export async function syncDirectory(
     await assertDirectoryReceiptCurrent(receipt, label);
     return unsupportedOutcome(error);
   }
+  let outcome: DirectorySyncOutcome | undefined;
   try {
-    return await pinned.sync();
+    outcome = await pinned.sync();
+    return outcome;
   } finally {
-    await pinned.close();
+    try { await pinned.close(); } catch (error) { if (outcome) throw error; }
   }
 }
 
@@ -228,6 +230,7 @@ export function syncDirectorySync(
     assertDirectoryReceiptCurrentSync(receipt, label);
     return unsupportedOutcome(error);
   }
+  let outcome: DirectorySyncOutcome | undefined;
   try {
     assertOpenDirectoryIdentity(descriptor, receipt, label);
     assertDirectoryReceiptCurrentSync(receipt, label);
@@ -238,12 +241,14 @@ export function syncDirectorySync(
         throw error;
       }
       assertDirectoryReceiptCurrentSync(receipt, label);
-      return unsupportedOutcome(error);
+      outcome = unsupportedOutcome(error);
+      return outcome;
     }
     assertDirectoryReceiptCurrentSync(receipt, label);
-    return { status: "synced" };
+    outcome = { status: "synced" };
+    return outcome;
   } finally {
-    fsSync.closeSync(descriptor);
+    try { fsSync.closeSync(descriptor); } catch (error) { if (outcome) throw error; }
   }
 }
 
@@ -323,6 +328,7 @@ export async function ensureDurableDirectory(
 
   const ancestor = await pinDirectory(ancestorReceipt, { label });
   const pinnedDirectories: PinnedDirectory[] = [ancestor];
+  let completed = false;
   try {
     await ancestor.assertCurrent();
     if (!targetExists) {
@@ -381,14 +387,16 @@ export async function ensureDurableDirectory(
     }
     await ancestor.assertCurrent();
     await assertDirectoryReceiptCurrent(finalReceipt, label);
-    return Object.assign(copyRetainedDirectoryReceipt(finalReceipt), { parentSync });
+    const result = Object.assign(copyRetainedDirectoryReceipt(finalReceipt), { parentSync });
+    completed = true;
+    return result;
   } finally {
     const closes = pinnedDirectories.toReversed().map((directory) => directory.close());
     try {
       await Promise.all(closes);
     } catch (error) {
       await Promise.allSettled(closes);
-      throw error;
+      if (completed) throw error;
     }
   }
 }

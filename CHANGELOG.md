@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
+- Preserve directory creation, verification, and sync errors when closing a directory descriptor also fails.
 
 ## 0.30.0 - 2026-12-23
 
