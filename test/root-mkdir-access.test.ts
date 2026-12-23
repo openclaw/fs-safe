@@ -27,7 +27,13 @@ async function tempRoot(prefix: string): Promise<string> {
   return directory;
 }
 const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
-const nativeAvailable = getFsSafeNativeConfig().mode === "require" || typeof getNativeBinding()?.copyDirectoryAccess === "function";
+const accessBinding = getNativeBinding();
+const hasAccessHelper = typeof accessBinding?.copyDirectoryAccess === "function" &&
+  typeof accessBinding.directoryAccessEquals === "function" && typeof accessBinding.renameNoReplace === "function";
+if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && linux && !hasAccessHelper) {
+  throw new Error("directory ACL proof requires the native directory access and no-replace helpers");
+}
+const nativeAvailable = getFsSafeNativeConfig().mode === "require" || hasAccessHelper;
 const supported = (linux || (process.platform === "darwin" && process.geteuid?.() === 0)) &&
   supportedParent !== undefined && nativeAvailable;
 afterEach(() => { __resetFsSafeNativeConfigForTest(); __resetNativeLoaderForTest(); });

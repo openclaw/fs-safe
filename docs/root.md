@@ -134,8 +134,10 @@ its access settings already match. Existing entries and their contents are never
 modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
 
-`exclusiveAccess: true` declares that the caller excludes untrusted namespace
-writers from both paths and their ancestry for the entire operation. This is a
+`exclusiveAccess: true` declares that the caller excludes untrusted writers from
+the source and destination directories, their namespace ancestry, and every
+temporary directory created by the operation beside the destination, including
+the temporary directories' contents, for the entire operation. This is a
 required precondition for this migration operation, not a lock acquired by
 fs-safe. Use an existing lifecycle owner to stop untrusted writers before the
 call; `assertBeforeMutation` can recheck that owner's admission guard.
