@@ -1,5 +1,4 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { root } from "../src/root.js";
@@ -8,14 +7,17 @@ import type { NativeBinding } from "../src/native.js";
 import * as nativeWatch from "../src/watch-native.js";
 import { __setFsSafeTestHooksForTest as hooks } from "../src/test-hooks.js";
 import { watch, type WatchOptions, type WatchSubscription, type WatchInvalidation } from "../src/watch.js";
+import { deferred } from "./helpers/deferred.js";
+import { useRealTempDirs } from "./helpers/vitest.js";
 
+const { tempRoot } = useRealTempDirs();
 const scopes = [{ path: "", kind: "tree" as const }];
 let dir: string;
 let capability: Awaited<ReturnType<typeof root>>;
 let owners: WatchSubscription[];
 const config = getFsSafeNativeConfig();
 beforeEach(async () => {
-  dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "watch-failure-")));
+  dir = await tempRoot("watch-failure-");
   capability = await root(dir);
   owners = [];
 });
@@ -24,16 +26,10 @@ afterEach(async () => {
   await Promise.allSettled(owners.map(owner => owner.close()));
   vi.restoreAllMocks();
   configureFsSafeNative(config);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 function make(options: Partial<WatchOptions> = {}) {
   const owner = watch(capability, { mode: "poll", scopes, intervalMs: 60_000, onInvalidate() {}, ...options });
   owners.push(owner); return owner;
-}
-function gate() {
-  let resolve!: () => void;
-  const promise = new Promise<void>(yes => { resolve = yes; });
-  return { promise, resolve };
 }
 function backend() {
   const binding = { watchRegister: vi.fn(() => 1), watchAdd: vi.fn(), watchConfigure: vi.fn(), watchEntries: vi.fn(() => ({ changed: false, directories: 0 })), watchUnregister: vi.fn() };
@@ -67,7 +63,7 @@ it.each([true, false])("aborts admission or a ready subscription (pre-aborted: %
 it("joins an aborted in-flight scan and rejects both reconcile waiters", async () => {
   const controller = new AbortController();
   const owner = make({ signal: controller.signal }); await owner.ready;
-  const entered = gate(), release = gate();
+  const entered = deferred(), release = deferred();
   hooks({ beforeWatchRegistration: async () => { entered.resolve(); await release.promise; } });
   const first = owner.reconcile(); await entered.promise;
   const pending = owner.reconcile(); controller.abort();
@@ -121,7 +117,7 @@ it("fences a scope accessor that replaces the generation during validation", asy
 
 it("carries running and pending reconcile waiters into a replacement baseline", async () => {
   const owner = make(); await owner.ready;
-  const entered = gate(), release = gate(); let passes = 0;
+  const entered = deferred(), release = deferred(); let passes = 0;
   hooks({ beforeWatchRegistration: async () => { if (++passes === 1) { entered.resolve(); await release.promise; } } });
   const first = owner.reconcile(); await entered.promise;
   const pending = owner.reconcile();
@@ -270,7 +266,7 @@ it("coalesces backend overflow during a slow pass into one pending overflow", as
   hooks({ afterWatchBackendCreated: (_, callback) => { emit = callback; } });
   const changes: WatchInvalidation[] = [];
   let passes = 0, now = 0;
-  const secondPass = gate();
+  const secondPass = deferred();
   const owner = make({ mode: "events", onInvalidate: value => { changes.push(value); },
     onHealth: value => { if (value.state === "ready" && passes === 2) secondPass.resolve(); },
   });
