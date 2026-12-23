@@ -144,7 +144,7 @@ it("keeps fractional-millisecond expiry comparisons at the removal boundary", as
   const lstat = fsSync.lstatSync.bind(fsSync);
   let refreshed = false;
   vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
-    const stat = lstat(...args);
+    const stat = lstat(...args)!;
     if (String(args[0]) === target && refreshed && typeof stat.mtimeMs === "number") {
       stat.mtimeMs = now - ttlMs + 0.25;
     }
@@ -228,11 +228,11 @@ it("preserves a directory whose identity changes below numeric precision during 
   expect(Number(before)).toBe(Number(after));
   let listed = false;
   const readdir = fs.readdir.bind(fs);
-  vi.spyOn(fs, "readdir").mockImplementation((async (...args) => {
+  vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
     const entries = await readdir(...args);
     if (String(args[0]) === nested) listed = true;
     return entries;
-  }) as typeof fs.readdir);
+  });
   const lstat = fsSync.lstatSync.bind(fsSync);
   vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
     const stat = lstat(...args);

@@ -6,6 +6,7 @@ import { ensureParentSync } from "../src/file-store-boundary.js";
 import { assertSyncStoreDirectoryReceipt } from "../src/file-store-sync-directory.js";
 import { fileStoreSync } from "../src/file-store.js";
 import * as canonicalPath from "../src/realpath.js";
+import { captureSync, expectReturned, thrownValue } from "./helpers/atomic-settlement.js";
 import { itPosix, itWin32, useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -20,6 +21,10 @@ async function nestedStore(mode: number) {
   await fs.mkdir(nested);
   await Promise.all([fs.chmod(root, mode), fs.chmod(nested, mode)]);
   return { root, nested };
+}
+
+function writeWithPrivateDirectory(rootDir: string) {
+  return captureSync(() => fileStoreSync({ rootDir, durable: false, dirMode: 0o700 }).write("value", "value"));
 }
 
 function isDirectoryOpen(flags: string | number): boolean {
@@ -216,14 +221,8 @@ describe("sync file-store directory mode authority", () => {
       return realOpenSync(...args);
     }) as typeof fsSync.openSync);
 
-    let failure: unknown;
-    try {
-      fileStoreSync({ rootDir: root, durable: false, dirMode: 0o700 })
-        .write("value", "value");
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBe(openFailure);
+    const outcome = writeWithPrivateDirectory(root);
+    expect(thrownValue(outcome)).toBe(openFailure);
   });
 
   itPosix("rejects a successful but ineffective directory fchmod", async () => {
@@ -263,8 +262,8 @@ describe("sync file-store directory mode authority", () => {
         ino: typeof stat.ino === "bigint" ? ino : Number(ino),
       });
     };
-    vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args) =>
-      project(realLstatSync(...args), String(args[0]))) as typeof fsSync.lstatSync);
+    vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) =>
+      project(realLstatSync(...args)!, String(args[0])));
 
     const guard = ensureParentSync({
       rootDir: root,
@@ -314,18 +313,12 @@ describe("sync file-store directory mode authority", () => {
   ])("handles directory mode $mode without pathname chmod", async ({ mode, darwinRepairs }) => {
     const root = await tempRoot("fs-safe-sync-store-mode-search-only-");
     await fs.chmod(root, mode);
-    let failure: unknown;
-    try {
-      fileStoreSync({ rootDir: root, durable: false, dirMode: 0o700 })
-        .write("value", "value");
-    } catch (error) {
-      failure = error;
-    }
+    const outcome = writeWithPrivateDirectory(root);
     if (process.platform === "darwin" && darwinRepairs) {
-      expect(failure).toBeUndefined();
+      expectReturned(outcome);
       expect((await fs.stat(root)).mode & 0o7777).toBe(0o700);
     } else {
-      expect(failure).toEqual(expect.objectContaining({ code: "permission-unverified" }));
+      expect(thrownValue(outcome)).toMatchObject({ code: "permission-unverified" });
       expect((await fs.stat(root)).mode & 0o7777).toBe(mode);
       await fs.chmod(root, 0o700);
     }
@@ -337,23 +330,18 @@ describe("sync file-store directory mode authority", () => {
   )("handles owner-read-removing umask directory creation without a path fallback", async () => {
     const container = await tempRoot("fs-safe-sync-store-mode-owner-umask-");
     const root = path.join(container, "store");
-    let failure: unknown;
+    let outcome;
     const previousUmask = process.umask(0o400);
     try {
-      try {
-        fileStoreSync({ rootDir: root, durable: false, dirMode: 0o700 })
-          .write("value", "value");
-      } catch (error) {
-        failure = error;
-      }
+      outcome = writeWithPrivateDirectory(root);
     } finally {
       process.umask(previousUmask);
     }
     if (process.platform === "darwin") {
-      expect(failure).toBeUndefined();
+      expectReturned(outcome);
       expect((await fs.stat(root)).mode & 0o7777).toBe(0o700);
     } else {
-      expect(failure).toEqual(expect.objectContaining({ code: "permission-unverified" }));
+      expect(thrownValue(outcome)).toMatchObject({ code: "permission-unverified" });
       expect((await fs.stat(root)).mode & 0o7777).toBe(0o300);
       await fs.chmod(root, 0o700);
     }
@@ -380,21 +368,13 @@ describe("sync file-store directory mode authority", () => {
       realCloseSync(descriptor);
     });
 
-    let failure: unknown;
-    try {
-      fileStoreSync({ rootDir: root, durable: false, dirMode: 0o700 })
-        .write("value", "value");
-    } catch (error) {
-      failure = error;
-    }
+    const outcome = writeWithPrivateDirectory(root);
 
     vi.restoreAllMocks();
     if (directoryDescriptor !== undefined) realCloseSync(directoryDescriptor);
-    expect(failure).toEqual(expect.objectContaining({
-        name: "SuppressedError",
-        error: closeFailure,
-        suppressed: modeFailure,
-      }));
+    expect(thrownValue(outcome)).toEqual(expect.objectContaining({
+      name: "SuppressedError", error: closeFailure, suppressed: modeFailure,
+    }));
   });
 
   itWin32.each([false, true])(

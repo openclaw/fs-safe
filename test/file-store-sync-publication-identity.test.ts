@@ -54,7 +54,7 @@ describe.each([false, true])("sync store exact publication identity (private=%s)
       return projected(stat, exact.ino === actualSourceInode ? sourceInode : sourceInode + 1n);
     });
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
-      const stat = lstat(...args);
+      const stat = lstat(...args)!;
       if (!stat.isFile()) return stat;
       const exact = lstat(args[0], { bigint: true });
       return projected(stat, exact.ino === actualSourceInode ? sourceInode : sourceInode + 1n,
@@ -156,7 +156,7 @@ async function wideDirectoryFixture() {
   let numericDirectoryReads = 0;
   // Keep actual filesystem operations and descriptors; only directory IDs are widened.
   vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
-    const stat = lstat(...args);
+    const stat = lstat(...args)!;
     if (!stat.isDirectory()) return stat;
     if (typeof stat.ino === "number") numericDirectoryReads += 1;
     return project(stat, lstat(args[0], { bigint: true }));

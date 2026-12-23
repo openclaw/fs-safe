@@ -109,12 +109,12 @@ itPosix.each([
     const realFchmodSync = fsSync.fchmodSync.bind(fsSync);
     let invalid = false;
     let descriptor: number | undefined;
-    vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args) => {
+    vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       const stat = realLstatSync(...args);
       if (!stat || !invalid || String(args[0]) !== changed || typeof stat.ino !== "bigint") return stat;
       return Object.assign(Object.create(stat), fault === "identity" ?
         { ino: stat.ino + (1n << 56n) } : { isSymbolicLink: () => true });
-    }) as typeof fsSync.lstatSync);
+    });
     vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
       const opened = realOpenSync(...args);
       if (String(args[0]) === target) {
