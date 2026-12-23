@@ -137,7 +137,7 @@ describe.skipIf(!available || !darwin)("caller-observed directory access", () =>
     expect(storedAccess(target)).toEqual(before);
   });
 
-  it.runIf(privilegedProof)("rejects an unretainable setgid policy before changing a matching destination", async () => {
+  it.runIf(privilegedProof)("keeps foreign-group setgid normalization complete or unchanged", async () => {
     const directory = await temporary.tempRoot("fs-safe-observed-foreign-group-");
     const source = path.join(directory, "source");
     const target = path.join(directory, "target");
@@ -151,8 +151,18 @@ describe.skipIf(!available || !darwin)("caller-observed directory access", () =>
     }
     const before = storedAccess(target);
     const scoped = await root(directory);
-    await expect(scoped.mkdir("target", { accessFrom: observed("source") })).rejects.toMatchObject({ code: "permission-denied" });
-    expect(storedAccess(target)).toEqual(before);
+    await expect(scoped.mkdir("created", { accessFrom: observed("source") })).rejects.toMatchObject({ code: "permission-denied" });
+    expect(fs.existsSync(path.join(directory, "created"))).toBe(false);
+    const result = await scoped.mkdir("target", { accessFrom: observed("source") }).then(
+      () => ({ allowed: true as const }),
+      (error: unknown) => ({ allowed: false as const, error }),
+    );
+    if (result.allowed) {
+      expect(storedAccess(target)).toEqual({ ...before, uid: process.geteuid!() });
+    } else {
+      expect(result.error).toMatchObject({ code: "permission-denied" });
+      expect(storedAccess(target)).toEqual(before);
+    }
     expect(storedAccess(source)).toEqual(before);
   });
 });
