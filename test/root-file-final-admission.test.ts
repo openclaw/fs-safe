@@ -30,12 +30,9 @@ async function fixture(prefix: string) {
   await fs.mkdir(outside);
   await fs.writeFile(path.join(parent, "value"), "inside");
   await fs.writeFile(path.join(outside, "value"), "outside");
-  return {
-    boundary,
-    parent,
-    outside,
-    target: path.join(parent, "value"),
-  };
+  const target = path.join(parent, "value");
+  const params = { rootPath: boundary, absolutePath: target, boundaryLabel: "fixture root" };
+  return { boundary, parent, outside, target, params };
 }
 
 function passthroughFs(overrides: Partial<BoundaryFs> = {}): BoundaryFs {
@@ -74,7 +71,7 @@ itPosix.each(
   (["async", "sync"] as const).flatMap(mode =>
     finalFencePhases.map(phase => ({ mode, phase }))),
 )("rejects substitution at the $phase check ($mode)", async ({ mode, phase }) => {
-  const { boundary, parent, outside, target } = await fixture("fs-safe-root-file-fence-");
+  const { boundary, parent, outside, target, params } = await fixture("fs-safe-root-file-fence-");
   let rootLstats = 0;
   let leafLstats = 0;
   let swapped = false;
@@ -128,12 +125,7 @@ itPosix.each(
     realpathSync: realpath,
   });
 
-  const opened = await openInMode(mode, {
-    absolutePath: target,
-    rootPath: boundary,
-    boundaryLabel: "fixture root",
-    ioFs,
-  });
+  const opened = await openInMode(mode, { ...params, ioFs });
 
   expect(swapped).toBe(true);
   expect(opened).toMatchObject({ ok: false, reason: "validation" });
@@ -144,7 +136,7 @@ itPosix.each(
 it.each(["async", "sync"] as const)(
   "returns a numeric receipt after complete final admission (%s)",
   async mode => {
-    const { boundary, target } = await fixture("fs-safe-root-file-success-");
+    const { boundary, target, params } = await fixture("fs-safe-root-file-success-");
     const calls: string[] = [];
     const realpath = ((candidate: fsSync.PathLike) => {
       calls.push("realpath");
@@ -167,12 +159,7 @@ it.each(["async", "sync"] as const)(
       realpathSync: realpath,
     });
 
-    const opened = await openInMode(mode, {
-      absolutePath: target,
-      rootPath: boundary,
-      boundaryLabel: "fixture root",
-      ioFs,
-    });
+    const opened = await openInMode(mode, { ...params, ioFs });
 
     expect(opened.ok).toBe(true);
     if (!opened.ok) throw opened.error;
@@ -182,15 +169,7 @@ it.each(["async", "sync"] as const)(
       expect(typeof opened.stat.dev).toBe("number");
       expect(fsSync.readFileSync(opened.fd, "utf8")).toBe("inside");
       expect(calls).toEqual([
-        "lstat",
-        "lstat",
-        "open",
-        "fstat:bigint",
-        "lstat",
-        "lstat",
-        "realpath",
-        "lstat",
-        "lstat",
+        "lstat", "lstat", "open", "fstat:bigint", "lstat", "lstat", "realpath", "lstat", "lstat",
       ]);
     } finally {
       fsSync.closeSync(opened.fd);
@@ -199,15 +178,12 @@ it.each(["async", "sync"] as const)(
 );
 
 it("uses the native realpath wrapper for the built-in adapter's final check", async () => {
-  const { boundary, target } = await fixture("fs-safe-root-file-native-realpath-");
+  const { boundary, target, params } = await fixture("fs-safe-root-file-native-realpath-");
   const native = realpathSync.native;
   const observed = vi.spyOn(realpathSync, "native").mockImplementation(native);
 
   const opened = openRootFileSync({
-    absolutePath: target,
-    rootPath: boundary,
-    rootRealPath: boundary,
-    boundaryLabel: "fixture root",
+    ...params, rootRealPath: boundary,
   });
 
   expect(opened.ok).toBe(true);
@@ -266,15 +242,13 @@ it.each([
   { code: "ENOENT", reason: "path" },
   { code: "EACCES", reason: "io" },
 ] as const)("preserves final realpath $code as a $reason failure", async ({ code, reason }) => {
-  const { boundary, target } = await fixture("fs-safe-root-file-realpath-error-");
+  const { params } = await fixture("fs-safe-root-file-realpath-error-");
   const failure = Object.assign(new Error("final realpath failed"), { code });
   const closes: number[] = [];
   const realpath = (() => { throw failure; }) as BoundaryFs["realpathSync"];
   realpath.native = fsSync.realpathSync.native;
   const opened = openRootFileSync({
-    absolutePath: target,
-    rootPath: boundary,
-    boundaryLabel: "fixture root",
+    ...params,
     ioFs: passthroughFs({
       closeSync(fd) {
         closes.push(fd);
@@ -289,29 +263,21 @@ it.each([
 });
 
 it("preserves a canonical-root observation I/O failure without opening", async () => {
-  const { boundary, target } = await fixture("fs-safe-root-file-root-error-");
+  const { boundary, params } = await fixture("fs-safe-root-file-root-error-");
   const failure = Object.assign(new Error("root observation denied"), { code: "EACCES" });
-  let opens = 0;
+  const openSync = vi.fn(fsSync.openSync);
   const ioFs = passthroughFs({
     lstatSync: ((candidate: fsSync.PathLike, options?: { bigint?: boolean }) => {
       if (String(candidate) === boundary) throw failure;
       return fsSync.lstatSync(candidate, options as never);
     }) as BoundaryFs["lstatSync"],
-    openSync(...args: Parameters<typeof fsSync.openSync>) {
-      opens++;
-      return fsSync.openSync(...args);
-    },
+    openSync,
   });
 
-  const opened = await openRootFile({
-    absolutePath: target,
-    rootPath: boundary,
-    boundaryLabel: "fixture root",
-    ioFs,
-  });
+  const opened = await openRootFile({ ...params, ioFs });
 
   expect(opened).toEqual({ ok: false, reason: "io", error: failure });
-  expect(opens).toBe(0);
+  expect(openSync).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -323,11 +289,11 @@ it.each([
   rootAttempt,
   leafAttempt,
 }) => {
-  const { boundary, target } = await fixture("fs-safe-root-file-windows-identity-");
+  const { boundary, target, params } = await fixture("fs-safe-root-file-windows-identity-");
   Object.defineProperty(process, "platform", { value: "win32" });
   let rootLstats = 0;
   let leafLstats = 0;
-  let opens = 0;
+  const openSync = vi.fn(fsSync.openSync);
   let injected = false;
   const ioFs = passthroughFs({
     lstatSync: ((candidate: fsSync.PathLike, options?: { bigint?: boolean }) => {
@@ -343,18 +309,10 @@ it.each([
       }
       return stat;
     }) as BoundaryFs["lstatSync"],
-    openSync(...args: Parameters<typeof fsSync.openSync>) {
-      opens++;
-      return fsSync.openSync(...args);
-    },
+    openSync,
   });
 
-  const opened = await openRootFile({
-    absolutePath: target,
-    rootPath: boundary,
-    boundaryLabel: "fixture root",
-    ioFs,
-  });
+  const opened = await openRootFile({ ...params, ioFs });
 
   expect(opened.ok).toBe(true);
   if (!opened.ok) throw opened.error;
@@ -362,5 +320,5 @@ it.each([
   expect(injected).toBe(true);
   expect(rootLstats).toBe(rootAttempt === undefined ? 3 : 4);
   expect(leafLstats).toBe(leafAttempt === undefined ? 3 : 4);
-  expect(opens).toBe(1);
+  expect(openSync).toHaveBeenCalledTimes(1);
 });
