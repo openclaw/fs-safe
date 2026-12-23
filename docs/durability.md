@@ -128,6 +128,11 @@ creates the requested path, opens every new directory segment, and synchronizes
 each new parent-to-child edge from the leaf upward. It returns the final
 directory receipt plus the aggregate parent-sync outcome.
 
+`ensureDurableDirectory()`, `syncDirectory()`, and `syncDirectorySync()` finish
+closing their directory descriptors before returning. An earlier operation
+failure takes precedence over a close failure. If the operation succeeded,
+the first close failure is reported.
+
 By default it uses fs-safe's guarded one-segment-at-a-time absolute-directory
 creator. Advanced callers can pass `create` when directory creation needs
 platform-specific ACLs or another product-owned policy. The callback owns the
