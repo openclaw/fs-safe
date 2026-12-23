@@ -64,24 +64,13 @@ const sharedOperations: readonly Operation[] = [
     },
   },
   ...(process.platform === "win32" ? [
-    {
-      name: "write-buffer-overwrite",
-      kind: "file" as const,
-      async run(safe: Root, relativePath: string, options: PolicyOptions) {
-        await safe.write(relativePath, Buffer.from("payload"), {
-          ...options, durable: false, overwrite: true,
-        });
+    ...[true, false].map((overwrite): Operation => ({
+      name: overwrite ? "write-buffer-overwrite" : "write-buffer-exclusive",
+      kind: "file",
+      async run(safe, relativePath, options) {
+        await safe.write(relativePath, Buffer.from("payload"), { ...options, durable: false, overwrite });
       },
-    },
-    {
-      name: "write-buffer-exclusive",
-      kind: "file" as const,
-      async run(safe: Root, relativePath: string, options: PolicyOptions) {
-        await safe.write(relativePath, Buffer.from("payload"), {
-          ...options, durable: false, overwrite: false,
-        });
-      },
-    },
+    })),
     {
       name: "create-buffer",
       kind: "file" as const,
@@ -300,16 +289,21 @@ describe("shared JavaScript mutation-policy component admission", () => {
     })).rejects.toMatchObject({ code: "symlink" });
   });
 
+  async function selectedFile(prefix: string) {
+    configureFsSafeNative({ mode: "off" });
+    const directory = await tempRoot(prefix);
+    const selected = path.join(directory, "selected");
+    const alias = path.join(directory, "alias");
+    await fs.writeFile(selected, "original");
+    return { directory, selected, alias };
+  }
+
   it.each(followedFinalLinkOperations)(
     "applies $name policy admission to the selected final-link destination",
     async (operation) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot("fs-safe-shared-policy-selected-");
-      const selected = path.join(directory, "selected");
+      const { directory, selected, alias } = await selectedFile("fs-safe-shared-policy-selected-");
       const initiallyAllowed = path.join(directory, "initially-allowed");
       const deniedAlias = path.join(directory, "denied-alias");
-      const alias = path.join(directory, "alias");
-      await fs.writeFile(selected, "original");
       await fs.writeFile(initiallyAllowed, "allowed");
       await fs.symlink(selected, alias, "file");
       await fs.symlink(initiallyAllowed, deniedAlias, "file");
@@ -334,12 +328,8 @@ describe("shared JavaScript mutation-policy component admission", () => {
   it.each(followedFinalLinkOperations)(
     "rejects $name when a followed final link retargets during awaited admission",
     async (operation) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot("fs-safe-shared-policy-retarget-");
-      const selected = path.join(directory, "selected");
+      const { directory, selected, alias } = await selectedFile("fs-safe-shared-policy-retarget-");
       const retarget = path.join(directory, "retarget");
-      const alias = path.join(directory, "alias");
-      await fs.writeFile(selected, "original");
       await fs.writeFile(retarget, "other");
       await fs.symlink(selected, alias, "file");
       const { admissions, callback, handles } =
@@ -365,11 +355,7 @@ describe("shared JavaScript mutation-policy component admission", () => {
   it.each(followedFinalLinkOperations)(
     "preserves a stable followed final link for $name",
     async (operation) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot("fs-safe-shared-policy-stable-link-");
-      const selected = path.join(directory, "selected");
-      const alias = path.join(directory, "alias");
-      await fs.writeFile(selected, "original");
+      const { directory, selected, alias } = await selectedFile("fs-safe-shared-policy-stable-link-");
       await fs.symlink(selected, alias, "file");
       const { handles } = captureOpenedHandles();
       const safe = await root(directory);
