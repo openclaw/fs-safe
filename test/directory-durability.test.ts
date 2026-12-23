@@ -120,6 +120,42 @@ describe("directory durability", () => {
     expect((await fs.stat(directoryPath)).mode & 0o777).toBe(0o700);
   });
 
+  itPosix.each(["sync", "async", "create"] as const)("keeps the %s operation failure when closing also fails", async kind => {
+    const directory = await tempRoot("fs-safe-directory-double-failure-");
+    const primary = Object.assign(new Error("operation failed"), { code: "EIO" });
+    const closeError = new Error("close failed");
+    const close = fsSync.closeSync;
+    let closes = 0;
+    if (kind === "sync") {
+      vi.spyOn(fsSync, "fsyncSync").mockImplementationOnce(() => { throw primary; });
+      vi.spyOn(fsSync, "closeSync").mockImplementationOnce(fd => {
+        closes++;
+        close(fd);
+        throw closeError;
+      });
+    } else {
+      spyOnDirectoryOpen(({ handle }) => {
+        const release = handle.close.bind(handle);
+        vi.spyOn(handle, "sync").mockRejectedValue(primary);
+        vi.spyOn(handle, "close").mockImplementation(async () => {
+          closes++;
+          await release();
+          throw closeError;
+        });
+      });
+    }
+    const operation = async () => {
+      if (kind === "sync") return syncDirectorySync(directory);
+      if (kind === "async") return syncDirectory(directory);
+      return ensureDurableDirectory({
+        directoryPath: path.join(directory, "child"),
+        create: async () => { throw primary; },
+      });
+    };
+    await expect(operation()).rejects.toBe(primary);
+    expect(closes).toBe(1);
+  });
+
   itPosix("waits for every directory pin to close and preserves the first close failure", async () => {
     const root = await tempRoot("fs-safe-durable-close-");
     const directoryPath = path.join(root, "child");
