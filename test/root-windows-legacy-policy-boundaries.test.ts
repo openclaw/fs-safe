@@ -8,26 +8,18 @@ import {
   __resetFsSafeNativeConfigForTest,
 } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
-  type NativeBinding,
 } from "../src/native.js";
 import { root } from "../src/root.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { resolveWindowsSystemCommand } from "../src/windows-command.js";
 import { runSelectedTargetScenario } from "./helpers/selected-target-admission.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
-let bundledNative: NativeBinding | undefined;
-if (process.platform === "win32") {
-  try {
-    bundledNative = __loadBundledNativeForTest();
-  } catch {
-    // The binding-specific case is skipped when the optional package is absent.
-  }
-}
+const bundledNative = process.platform === "win32" ? loadTestNative("optional") : undefined;
 
 afterEach(() => {
   vi.restoreAllMocks();

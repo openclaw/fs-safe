@@ -16,6 +16,24 @@ function createBinding(rootPath: string, targetPath: string) {
   return binding;
 }
 
+async function bindNestedTarget(directory: string) {
+  const ancestor = path.join(directory, "ancestor");
+  const parent = path.join(ancestor, "parent");
+  const firstMissing = path.join(parent, "missing");
+  const target = path.join(firstMissing, "target");
+  const relocated = path.join(directory, "relocated");
+  await fs.mkdir(parent, { recursive: true });
+  return { ancestor, relocated, firstMissing, target, binding: createBinding(directory, target) };
+}
+
+function bindMissingChild(directory: string) {
+  const firstMissing = path.join(directory, "missing");
+  const target = path.join(firstMissing, "child", "target");
+  const binding = createBinding(directory, target);
+  binding.assertCurrent();
+  return { firstMissing, target, binding };
+}
+
 afterEach(() => {
   for (const binding of bindings.splice(0)) binding.dispose();
   vi.restoreAllMocks();
@@ -65,11 +83,7 @@ describe("compatibility lock missing-prefix observations", () => {
 
   it("retreats through the full resolver when the hinted ancestor was removed", async () => {
     const directory = await tempRoot("fs-safe-lock-prefix-removal-");
-    const ancestor = path.join(directory, "ancestor");
-    const parent = path.join(ancestor, "parent");
-    const target = path.join(parent, "missing", "target");
-    await fs.mkdir(parent, { recursive: true });
-    const binding = createBinding(directory, target);
+    const { ancestor, target, binding } = await bindNestedTarget(directory);
     binding.assertCurrent();
     await fs.rm(ancestor, { recursive: true });
     const resolve = vi.spyOn(realpathSync, "native");
@@ -101,12 +115,7 @@ describe("compatibility lock missing-prefix observations", () => {
 
   it("rejects ancestor retargeting even when the observed directory keeps its identity", async () => {
     const directory = await tempRoot("fs-safe-lock-prefix-retarget-");
-    const ancestor = path.join(directory, "ancestor");
-    const parent = path.join(ancestor, "parent");
-    const relocated = path.join(directory, "relocated");
-    const target = path.join(parent, "missing", "target");
-    await fs.mkdir(parent, { recursive: true });
-    const binding = createBinding(directory, target);
+    const { ancestor, relocated, binding } = await bindNestedTarget(directory);
     binding.assertCurrent();
     await fs.rename(ancestor, relocated);
     await fs.symlink(relocated, ancestor, directoryLinkType);
@@ -120,10 +129,7 @@ describe("compatibility lock missing-prefix observations", () => {
     const destinationRoot = outside ? await tempRoot("fs-safe-lock-prefix-outside-") : directory;
     const other = path.join(destinationRoot, "other");
     await fs.mkdir(other);
-    const firstMissing = path.join(directory, "missing");
-    const target = path.join(firstMissing, "child", "target");
-    const binding = createBinding(directory, target);
-    binding.assertCurrent();
+    const { firstMissing, target, binding } = bindMissingChild(directory);
     await fs.symlink(other, firstMissing, directoryLinkType);
     const resolve = vi.spyOn(realpathSync, "native");
 
@@ -136,10 +142,7 @@ describe("compatibility lock missing-prefix observations", () => {
 
   it("does not hide an existing dangling link behind the cached missing suffix", async () => {
     const directory = await tempRoot("fs-safe-lock-prefix-dangling-");
-    const firstMissing = path.join(directory, "missing");
-    const target = path.join(firstMissing, "child", "target");
-    const binding = createBinding(directory, target);
-    binding.assertCurrent();
+    const { firstMissing, target, binding } = bindMissingChild(directory);
     await fs.symlink(path.join(directory, "absent"), firstMissing, directoryLinkType);
 
     expect(binding.assertCurrent).toThrow(expect.objectContaining({ code: "ENOENT" }));
@@ -148,10 +151,7 @@ describe("compatibility lock missing-prefix observations", () => {
 
   it("leaves an intermediate file collision to the full resolver and guarded writer", async () => {
     const directory = await tempRoot("fs-safe-lock-prefix-file-");
-    const firstMissing = path.join(directory, "missing");
-    const target = path.join(firstMissing, "child", "target");
-    const binding = createBinding(directory, target);
-    binding.assertCurrent();
+    const { firstMissing, target, binding } = bindMissingChild(directory);
     await fs.writeFile(firstMissing, "collision");
     const resolve = vi.spyOn(realpathSync, "native");
 
@@ -312,13 +312,7 @@ describe("compatibility lock missing-prefix observations", () => {
 
   it("checks canonical spelling after the final missing-child probe can relocate an ancestor", async () => {
     const directory = await tempRoot("fs-safe-lock-prefix-final-name-fence-");
-    const ancestor = path.join(directory, "ancestor");
-    const parent = path.join(ancestor, "parent");
-    const relocated = path.join(directory, "relocated");
-    const firstMissing = path.join(parent, "missing");
-    const target = path.join(firstMissing, "target");
-    await fs.mkdir(parent, { recursive: true });
-    const binding = createBinding(directory, target);
+    const { ancestor, relocated, firstMissing, binding } = await bindNestedTarget(directory);
     const lstat = fsSync.lstatSync;
     let swapped = false;
     vi.spyOn(fsSync, "lstatSync").mockImplementation(((candidate, options) => {
