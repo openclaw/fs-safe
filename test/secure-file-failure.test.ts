@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import { realpathSync } from "../src/realpath.js";
+import { onNextOpen } from "./helpers/secure-file.js";
 import { readSecureFile } from "../src/secure-file.js";
 
 const { tempRoot } = useTempDirs();
@@ -107,12 +108,9 @@ describe("secure file inspection failures", () => {
   itPosix("refuses a path swapped to a symlink after the handle opens", async () => {
     const { root, filePath } = await secretFile();
     const oldPath = path.join(root, "old");
-    const realOpen = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-      const handle = await realOpen(...args);
+    onNextOpen(async () => {
       await fs.rename(filePath, oldPath);
       await fs.symlink(oldPath, filePath);
-      return handle;
     });
     await expect(readSecureFile({ filePath })).rejects.toMatchObject({ code: "symlink" });
   });
@@ -120,12 +118,9 @@ describe("secure file inspection failures", () => {
   it("refuses a different file swapped under an opened handle", async () => {
     const { root, filePath } = await secretFile();
     const oldPath = path.join(root, "old");
-    const realOpen = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-      const handle = await realOpen(...args);
+    onNextOpen(async () => {
       await fs.rename(filePath, oldPath);
       await fs.writeFile(filePath, "replacement", { mode: 0o600 });
-      return handle;
     });
     await expect(readSecureFile({ filePath })).rejects.toMatchObject({ code: "path-mismatch" });
   });
@@ -150,13 +145,10 @@ describe("secure file inspection failures", () => {
 
   it("times out a stalled read and closes its pinned handle", async () => {
     const { filePath } = await secretFile();
-    const realOpen = fs.open.bind(fs);
     let close: ReturnType<typeof vi.spyOn>;
-    vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-      const handle = await realOpen(...args);
+    onNextOpen(handle => {
       close = vi.spyOn(handle, "close");
       vi.spyOn(handle, "read").mockImplementation(() => new Promise(() => undefined));
-      return handle;
     });
     await expect(
       readSecureFile({ filePath, permissions: { allowInsecure: true }, io: { timeoutMs: 1 } }),
@@ -167,11 +159,8 @@ describe("secure file inspection failures", () => {
   it("rejects a descriptor that does not identify a regular file", async () => {
     const { root, filePath } = await secretFile();
     const directoryStat = await fs.stat(root, { bigint: true });
-    const realOpen = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-      const handle = await realOpen(...args);
+    onNextOpen(() => {
       vi.spyOn(fsSync, "fstatSync").mockReturnValueOnce(directoryStat);
-      return handle;
     });
     await expect(readSecureFile({ filePath })).rejects.toMatchObject({ code: "not-file" });
   });
@@ -193,17 +182,14 @@ describe("secure file inspection failures", () => {
 
   async function checkOwner(owner: "foreign" | "missing") {
     const { filePath } = await secretFile();
-    const realOpen = fs.open.bind(fs);
     let read: ReturnType<typeof vi.spyOn>;
     let readFile: ReturnType<typeof vi.spyOn>;
-    vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-      const handle = await realOpen(...args);
+    onNextOpen(async handle => {
       read = vi.spyOn(handle, "read");
       readFile = vi.spyOn(handle, "readFile");
       const actual = await handle.stat({ bigint: true });
       const uid = owner === "missing" ? undefined : BigInt(process.geteuid?.() ?? actual.uid) + 1n;
       vi.spyOn(fsSync, "fstatSync").mockReturnValueOnce(Object.assign(actual, { uid }));
-      return handle;
     });
     const expected = owner === "missing"
       ? { code: "permission-unverified", category: "operational" }

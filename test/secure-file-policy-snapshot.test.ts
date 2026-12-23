@@ -6,6 +6,7 @@ import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/
 import { realpathSync } from "../src/realpath.js";
 import { readSecureFile, type SecureFileReadOptions } from "../src/secure-file.js";
 import { itPosix, itWin32, useRealTempDirs } from "./helpers/vitest.js";
+import { onNextOpen } from "./helpers/secure-file.js";
 
 const { tempRoot } = useRealTempDirs();
 
@@ -13,15 +14,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   __resetFsSafeNativeConfigForTest();
 });
-
-function onNextOpen(callback: (handle: fs.FileHandle) => void | Promise<void>) {
-  const realOpen = fs.open.bind(fs);
-  return vi.spyOn(fs, "open").mockImplementationOnce(async (...args) => {
-    const handle = await realOpen(...args);
-    await callback(handle);
-    return handle;
-  });
-}
 
 async function cwdFixture() {
   const base = await tempRoot("fs-safe-secure-cwd-policy-");

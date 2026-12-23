@@ -2,11 +2,12 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertAsyncDirectoryGuard, createAsyncDirectoryGuard } from "../src/directory-guard.js";
+import { assertAsyncDirectoryGuard, assertSyncDirectoryGuard, createAsyncDirectoryGuard, createSyncDirectoryGuard } from "../src/directory-guard.js";
 import { prepareSecretFileWrite } from "../src/secret-file.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { useRealTempDirs, useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
+const { tempRoot: lexicalRoot } = useTempDirs();
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 afterEach(() => {
   vi.restoreAllMocks();
@@ -64,4 +65,22 @@ it("does not retry an exact guard filesystem failure", async () => {
   const lstat = vi.spyOn(fsSync, "lstatSync").mockImplementation(() => { throw failure; });
   await expect(assertAsyncDirectoryGuard(guard)).rejects.toBe(failure);
   expect(lstat).toHaveBeenCalledTimes(1);
+});
+
+it("retains exact identity behind rounded numeric directory metadata", async () => {
+  const dir = await lexicalRoot("fs-safe-directory-precision-");
+  const lstat = fsSync.lstatSync;
+  let ino = 2n ** 54n;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation(((pathname: fsSync.PathLike, options?: { bigint?: boolean }) => {
+    const stat = options?.bigint ? lstat(pathname, { bigint: true }) : lstat(pathname);
+    return Object.assign(stat, { ino: options?.bigint ? ino : Number(ino) });
+  }) as typeof fsSync.lstatSync);
+  const guard = createSyncDirectoryGuard(dir);
+  expect(guard.stat.ino).toBe(Number(ino));
+  expect(() => assertSyncDirectoryGuard(guard)).not.toThrow();
+  // Copying rounded metadata cannot carry the original guard's exact proof.
+  expect(() => assertSyncDirectoryGuard({ ...guard })).toThrow(expect.objectContaining({ code: "path-mismatch" }));
+  ino += 1n;
+  expect(Number(ino)).toBe(guard.stat.ino);
+  expect(() => assertSyncDirectoryGuard(guard)).toThrow(expect.objectContaining({ code: "path-mismatch" }));
 });

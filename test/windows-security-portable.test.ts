@@ -75,6 +75,14 @@ async function privateFile(name = "secret"): Promise<string> {
   return file;
 }
 
+function observeCommands() {
+  return [
+    vi.spyOn(command, "inspectWindowsDescriptorCommand"),
+    vi.spyOn(command, "readWindowsSecurityFactsCommand"),
+    vi.spyOn(command, "createPrivateWindowsDirectoryCommand"),
+  ];
+}
+
 function watchNextFileReads() {
   const open = fs.open.bind(fs);
   let read: ReturnType<typeof vi.spyOn> | undefined;
@@ -261,18 +269,14 @@ describe.runIf(process.platform === "win32")("Windows built-in security commands
       if (missing === "package") throw new Error("optional addon deliberately unavailable");
       return { closeOwnedFd: vi.fn() } as unknown as NativeBinding;
     });
-    const inspect = vi.spyOn(command, "inspectWindowsDescriptorCommand");
-    const read = vi.spyOn(command, "readWindowsSecurityFactsCommand");
-    const create = vi.spyOn(command, "createPrivateWindowsDirectoryCommand");
+    const commands = observeCommands();
     const target = path.join(path.dirname(filePath), `require-${missing}`);
     expect(() => readOwnerAndDacl(filePath)).toThrow(expect.objectContaining({ code: "helper-unavailable" }));
     await expect(createPrivateDirectory(target)).rejects.toMatchObject({ code: "helper-unavailable" });
     const watched = watchNextFileReads();
     await expect(readSecureFile({ filePath })).rejects.toMatchObject({ code: "permission-unverified" });
     await expect(fs.stat(target)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(inspect).not.toHaveBeenCalled();
-    expect(read).not.toHaveBeenCalled();
-    expect(create).not.toHaveBeenCalled();
+    for (const call of commands) expect(call).not.toHaveBeenCalled();
     expect(watched.read()).not.toHaveBeenCalled();
     expect(watched.readFile()).not.toHaveBeenCalled();
     expect(watched.close()).toHaveBeenCalledOnce();
@@ -282,15 +286,11 @@ describe.runIf(process.platform === "win32")("Windows built-in security commands
   it("allows missing-capability fallbacks in auto mode after a successful addon load", async () => {
     configureFsSafeNative({ mode: "auto" });
     __setNativeLoaderForTest(() => ({ closeOwnedFd: vi.fn() }) as unknown as NativeBinding);
-    const inspect = vi.spyOn(command, "inspectWindowsDescriptorCommand");
-    const read = vi.spyOn(command, "readWindowsSecurityFactsCommand");
-    const create = vi.spyOn(command, "createPrivateWindowsDirectoryCommand");
+    const commands = observeCommands();
     const filePath = await privateFile();
     expect(readOwnerAndDacl(filePath)).toMatchObject({ status: "supported", complete: true });
     expect((await readSecureFile({ filePath })).buffer.toString()).toBe("pinned secret");
-    expect(inspect).toHaveBeenCalledOnce();
-    expect(read).toHaveBeenCalledOnce();
-    expect(create).toHaveBeenCalledOnce();
+    for (const call of commands) expect(call).toHaveBeenCalledOnce();
   }, 95_000);
 
   it("uses the descriptor fallback when an otherwise loadable addon lacks its capability", async () => {
