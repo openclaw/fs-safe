@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Preserve replacement-directory access for non-root callers on local, ownership-enabled APFS.
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
 
 ## 0.30.0 - 2026-12-23

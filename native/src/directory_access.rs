@@ -102,8 +102,16 @@ fn supports_posix_acl_model(filesystem: u64) -> bool {
 
 #[cfg(target_os = "macos")]
 fn supports_darwin_ownership(name: &[u8], flags: u32, euid: u32) -> bool {
-    euid == 0 && matches!(name, b"apfs" | b"hfs") && flags & libc::MNT_LOCAL as u32 != 0 &&
+    (name == b"apfs" || (name == b"hfs" && euid == 0)) && flags & libc::MNT_LOCAL as u32 != 0 &&
         flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
+}
+
+#[cfg(target_os = "macos")]
+fn verify_darwin_owner_ids(uid: u32, gid: u32, euid: u32) -> NativeResult<()> {
+    if uid == u32::MAX || gid == u32::MAX || (euid != 0 && (uid == 99 || gid == 99)) {
+        return Err(native_error("permission-unverified", "directory ownership contains an unverified principal"));
+    }
+    Ok(())
 }
 
 #[allow(clippy::unnecessary_cast)]
@@ -127,9 +135,11 @@ fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
     let acl = {
         let filesystem = rustix::fs::fstatfs(fd).map_err(|e| os_error(e, "inspect directory ownership filesystem"))?;
         let name: Vec<u8> = filesystem.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-        if !supports_darwin_ownership(&name, filesystem.f_flags, unsafe { libc::geteuid() }) {
-            return Err(native_error("ENOTSUP", "directory access preservation requires root and local APFS or HFS with ownership enabled"));
+        let euid = unsafe { libc::geteuid() };
+        if !supports_darwin_ownership(&name, filesystem.f_flags, euid) {
+            return Err(native_error("ENOTSUP", "directory access preservation requires local APFS with ownership enabled, or privileged HFS access"));
         }
+        verify_darwin_owner_ids(before.st_uid, before.st_gid, euid)?;
         let receipt = crate::darwin_security::inspect_security(fd)?;
         crate::darwin_security::require_receipt_no_acl(&receipt, "directory access preservation")?;
         if !receipt.matches_identity(&before) {
@@ -231,17 +241,26 @@ mod tests {
 
 #[cfg(all(test, target_os = "macos"))]
 mod darwin_tests {
-    use super::supports_darwin_ownership;
+    use super::{supports_darwin_ownership, verify_darwin_owner_ids};
 
     #[test]
     fn rejects_disabled_or_unverified_volume_ownership() {
         let local = libc::MNT_LOCAL as u32;
         assert!(supports_darwin_ownership(b"apfs", local, 0));
         assert!(supports_darwin_ownership(b"hfs", local, 0));
-        assert!(!supports_darwin_ownership(b"apfs", local, 501));
+        assert!(supports_darwin_ownership(b"apfs", local, 501));
         assert!(!supports_darwin_ownership(b"hfs", local, 501));
         assert!(!supports_darwin_ownership(b"apfs", local | libc::MNT_IGNORE_OWNERSHIP as u32, 0));
         assert!(!supports_darwin_ownership(b"nfs", local, 0));
         assert!(!supports_darwin_ownership(b"apfs", 0, 0));
+    }
+
+    #[test]
+    fn rejects_unverified_unprivileged_principals() {
+        assert!(verify_darwin_owner_ids(501, 20, 501).is_ok());
+        assert!(verify_darwin_owner_ids(99, 20, 501).is_err());
+        assert!(verify_darwin_owner_ids(501, 99, 501).is_err());
+        assert!(verify_darwin_owner_ids(99, 99, 0).is_ok());
+        assert!(verify_darwin_owner_ids(u32::MAX, 20, 0).is_err());
     }
 }
