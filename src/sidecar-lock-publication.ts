@@ -2,6 +2,8 @@ import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { sidecarStagingPath, cleanupSidecarStages } from "./sidecar-lock-staging.js";
 import { createSuppressedError } from "./suppressed-error.js";
+import { syncFile } from "./file-sync.js";
+import { sidecarPublicationAdmission } from "./sidecar-lock-publication-context.js";
 import { FsSafeError } from "./errors.js";
 import { sameFileIdentity, sameFileIdentityForCleanup } from "./file-identity.js";
 import { readSidecarLockRawSnapshotSync } from "./sidecar-lock-reclaim.js";
@@ -239,13 +241,17 @@ export async function createSidecarFile<T extends { fd: number; close(): Promise
     let identity = publication.remember(handle.fd);
     options.prepare?.(handle.fd);
     await handle.writeFile(raw, "utf8");
-    fs.fsyncSync(handle.fd);
+    // Only the private stage can yield without extending the visible, unregistered lock window.
+    await syncFile(handle.fd);
+    const admission = sidecarPublicationAdmission.getStore();
+    if (admission?.raw === raw) admission.assertCurrent();
     if (!publication.publish(handle.fd)) {
       publication.removeTemporary(handle.fd);
       const stagedHandle = handle;
       handle = undefined;
       await stagedHandle.close();
       publication.assertParent();
+      if (admission?.raw === raw) admission.assertCurrent();
       handle = await open(targetPath);
       identity = publication.remember(handle.fd, true);
       options.prepare?.(handle.fd);

@@ -23,6 +23,7 @@ describe("uncontended raw sidecar acquisition budgets", () => {
     const mkdir = vi.spyOn(fsSync, "mkdirSync");
     const open = vi.spyOn(fs, "open");
     const syncFile = vi.spyOn(fsSync, "fsyncSync");
+    const stageFlush = vi.spyOn(fsSync, "fsync");
     const options = { payload: () => ({ pid: process.pid }), timeoutMs: 1000 };
     let held: Awaited<ReturnType<typeof acquireFileLock>> | ReturnType<typeof acquireFileLockSync> | undefined;
     try {
@@ -32,9 +33,10 @@ describe("uncontended raw sidecar acquisition budgets", () => {
       expect(guardErrors).toBe(0);
       expect(mkdir).not.toHaveBeenCalled();
       expect(open).toHaveBeenCalledTimes(sync ? 0 : 1);
-      expect(syncFile).toHaveBeenCalledTimes(process.platform === "win32" ? 1 : 2);
+      expect(stageFlush).toHaveBeenCalledTimes(sync ? 0 : 1);
+      expect(syncFile).toHaveBeenCalledTimes(Number(sync) + Number(process.platform !== "win32"));
     } finally {
-      lstat.mockRestore(); mkdir.mockRestore(); open.mockRestore(); syncFile.mockRestore();
+      lstat.mockRestore(); mkdir.mockRestore(); open.mockRestore(); syncFile.mockRestore(); stageFlush.mockRestore();
       await held?.release();
       configureFsSafeNative({ mode: "auto" });
     }
