@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { errno } from "./helpers/errno.js";
 import { expectFsSafeError } from "./helpers/security.js";
 import { itPosix, itWin32, useTempDirs } from "./helpers/vitest.js";
 import {
@@ -12,19 +13,21 @@ import {
 
 const { tempRoot } = useTempDirs();
 
-type Rename = typeof fsp.rename;
-
-function spyOnRename(
-  implementation: (
-    from: Parameters<Rename>[0],
-    to: Parameters<Rename>[1],
-    rename: Rename,
-  ) => Promise<void>,
-): void {
+function failInitialRename(source: string, dest: string, error: Error) {
   const rename = fsp.rename.bind(fsp);
   vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
-    await implementation(from, to, rename);
+    if (from === source && to === dest) throw error;
+    await rename(from, to);
   });
+}
+
+async function directoryMove(prefix: string) {
+  const base = await tempRoot(prefix);
+  const source = path.join(base, "source-dir");
+  const dest = path.join(base, "dest-dir");
+  await fsp.mkdir(source);
+  await fsp.writeFile(path.join(source, "copied.txt"), "copied");
+  return { source, dest };
 }
 
 async function withProcessPlatform(platform: NodeJS.Platform, body: () => Promise<void>): Promise<void> {
@@ -46,24 +49,13 @@ afterEach(async () => {
 
 describe("movePathWithCopyFallback regressions", () => {
   it("classifies only EXDEV and Windows EPERM as move copy fallbacks", () => {
-    expect(
-      moveCopyFallbackReasonForRenameError(
-        Object.assign(new Error("cross-device"), { code: "EXDEV" }),
-        "darwin",
-      ),
-    ).toBe("cross-device");
-    expect(
-      moveCopyFallbackReasonForRenameError(
-        Object.assign(new Error("windows rename denied"), { code: "EPERM" }),
-        "win32",
-      ),
-    ).toBe("windows-rename-denied");
-    expect(
-      moveCopyFallbackReasonForRenameError(
-        Object.assign(new Error("posix permission denied"), { code: "EPERM" }),
-        "darwin",
-      ),
-    ).toBeUndefined();
+    for (const [code, message, platform, reason] of [
+      ["EXDEV", "cross-device", "darwin", "cross-device"],
+      ["EPERM", "windows rename denied", "win32", "windows-rename-denied"],
+      ["EPERM", "posix permission denied", "darwin", undefined],
+    ] as const) {
+      expect(moveCopyFallbackReasonForRenameError(errno(code, message), platform)).toBe(reason);
+    }
   });
 
   it("rejects a hardlinked source before a same-filesystem rename", async () => {
@@ -172,14 +164,11 @@ describe("movePathWithCopyFallback regressions", () => {
   });
 
   itPosix("does not delete source entries replaced after an EXDEV copy", async () => {
-    const base = await tempRoot("fs-safe-move-exdev-replaced-source-");
-    const source = path.join(base, "source-dir");
-    const dest = path.join(base, "dest-dir");
-    await fsp.mkdir(source);
-    await fsp.writeFile(path.join(source, "copied.txt"), "copied");
-    spyOnRename(async (from, to, rename) => {
+    const { source, dest } = await directoryMove("fs-safe-move-exdev-replaced-source-");
+    const rename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
+        throw errno("EXDEV", "cross-device");
       }
       await rename(from, to);
       if (to === dest && String(from).includes(".fs-safe-move-")) {
@@ -205,12 +194,7 @@ describe("movePathWithCopyFallback regressions", () => {
     const dest = path.join(base, "dest.txt");
     await fsp.writeFile(source, "source");
     await fsp.link(source, hardlink);
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
-      }
-      return await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EXDEV", "cross-device"));
 
     await expect(
       movePathWithCopyFallback({ from: source, sourceHardlinks: "reject", to: dest }),
@@ -231,12 +215,7 @@ describe("movePathWithCopyFallback regressions", () => {
     await fsp.writeFile(first, "shared");
     await fsp.link(first, second);
     await fsp.link(first, external);
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
-      }
-      await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EXDEV", "cross-device"));
 
     await movePathWithCopyFallback({
       from: source,
@@ -263,12 +242,7 @@ describe("movePathWithCopyFallback regressions", () => {
     await fsp.writeFile(first, "shared");
     await fsp.link(first, second);
     await fsp.link(first, third);
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
-      }
-      await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EXDEV", "cross-device"));
     const realUnlink = fsp.unlink.bind(fsp);
     let removedPath: string | undefined;
     vi.spyOn(fsp, "unlink").mockImplementation(async (target) => {
@@ -308,12 +282,7 @@ describe("movePathWithCopyFallback regressions", () => {
     const dest = path.join(base, "dest.txt");
     await fsp.writeFile(source, "windows lock fallback");
 
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("rename denied"), { code: "EPERM" });
-      }
-      return await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EPERM", "rename denied"));
 
     await movePathWithCopyFallback({ from: source, to: dest });
 
@@ -327,12 +296,13 @@ describe("movePathWithCopyFallback regressions", () => {
     const dest = path.join(base, "dest.txt");
     await fsp.writeFile(source, "source");
 
-    spyOnRename(async (from, to, rename) => {
+    const rename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       if (from === source && to === dest) {
-        throw Object.assign(new Error("initial rename denied"), { code: "EPERM" });
+        throw errno("EPERM", "initial rename denied");
       }
       if (String(from).includes(".fs-safe-move-") && to === dest) {
-        throw Object.assign(new Error("destination denied"), { code: "EPERM" });
+        throw errno("EPERM", "destination denied");
       }
       return await rename(from, to);
     });
@@ -354,16 +324,11 @@ describe("movePathWithCopyFallback regressions", () => {
     const dest = path.join(base, "dest.txt");
     await fsp.writeFile(source, "source");
 
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("initial rename denied"), { code: "EPERM" });
-      }
-      return await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EPERM", "initial rename denied"));
     const realUnlink = fsp.unlink;
     vi.spyOn(fsp, "unlink").mockImplementation(async (target) => {
       if (target === source) {
-        throw Object.assign(new Error("cleanup denied"), { code: "EBUSY" });
+        throw errno("EBUSY", "cleanup denied");
       }
       return await realUnlink(target);
     });
@@ -379,18 +344,9 @@ describe("movePathWithCopyFallback regressions", () => {
   });
 
   itPosix("preserves directory modes during EXDEV move fallback", async () => {
-    const base = await tempRoot("fs-safe-move-exdev-dir-mode-");
-    const source = path.join(base, "source-dir");
-    const dest = path.join(base, "dest-dir");
-    await fsp.mkdir(source);
-    await fsp.writeFile(path.join(source, "copied.txt"), "copied");
+    const { source, dest } = await directoryMove("fs-safe-move-exdev-dir-mode-");
     await fsp.chmod(source, 0o777);
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
-      }
-      return await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EXDEV", "cross-device"));
     const realMkdir = fsp.mkdir;
     vi.spyOn(fsp, "mkdir").mockImplementation(async (target, options) => {
       const result = await realMkdir(target, options as never);
@@ -410,12 +366,9 @@ describe("movePathWithCopyFallback regressions", () => {
     { code: "EXDEV", message: "cross-device", platform: undefined },
     { code: "EPERM", message: "initial rename denied", platform: "win32" },
   ] as const)("preserves late children and removes unchanged copied children during $code cleanup", async ({ code, message, platform }) => {
-    const base = await tempRoot(`fs-safe-move-${code.toLowerCase()}-late-child-`);
-    const source = path.join(base, "source-dir");
-    const dest = path.join(base, "dest-dir");
-    await fsp.mkdir(source);
-    await fsp.writeFile(path.join(source, "copied.txt"), "copied");
-    spyOnRename(async (from, to, rename) => {
+    const { source, dest } = await directoryMove(`fs-safe-move-${code.toLowerCase()}-late-child-`);
+    const rename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, "rename").mockImplementation(async (from, to) => {
       if (from === source && to === dest) {
         throw Object.assign(new Error(message), { code });
       }
@@ -445,12 +398,7 @@ describe("movePathWithCopyFallback regressions", () => {
     await fsp.writeFile(source, "inside");
     await fsp.writeFile(outsideFile, "secret");
 
-    spyOnRename(async (from, to, rename) => {
-      if (from === source && to === dest) {
-        throw Object.assign(new Error("cross-device"), { code: "EXDEV" });
-      }
-      return await rename(from, to);
-    });
+    failInitialRename(source, dest, errno("EXDEV", "cross-device"));
     const realLstat = fs.lstatSync;
     let swapped = false;
     vi.spyOn(fs, "lstatSync").mockImplementation((candidate, options) => {
@@ -467,5 +415,41 @@ describe("movePathWithCopyFallback regressions", () => {
       code: "ESTALE",
     });
     await expect(fsp.stat(dest)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+describe.runIf(process.platform === "win32")("movePathWithCopyFallback on Windows", () => {
+  it("moves a newly created directory when hardlink rejection requires copy fallback", async () => {
+    const { source, dest } = await directoryMove("fs-safe-move-windows-ctime-");
+
+    await movePathWithCopyFallback({
+      from: source,
+      sourceHardlinks: "reject",
+      to: dest,
+    });
+
+    await expect(fsp.readFile(path.join(dest, "copied.txt"), "utf8")).resolves.toBe("copied");
+    await expect(fsp.stat(source)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("preserves directory junctions during copy fallback", async () => {
+    const base = await tempRoot("fs-safe-move-windows-junction-");
+    const source = path.join(base, "source-dir");
+    const dest = path.join(base, "dest-dir");
+    const junctionTarget = path.join(base, "junction-target");
+    await fsp.mkdir(source);
+    await fsp.mkdir(junctionTarget);
+    await fsp.symlink(junctionTarget, path.join(source, "host"), "junction");
+
+    await movePathWithCopyFallback({
+      from: source,
+      sourceHardlinks: "reject",
+      to: dest,
+    });
+
+    await expect(fsp.realpath(path.join(dest, "host"))).resolves.toBe(
+      await fsp.realpath(junctionTarget),
+    );
+    await expect(fsp.stat(source)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });
