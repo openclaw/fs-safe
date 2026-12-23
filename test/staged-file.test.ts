@@ -9,15 +9,10 @@ import {
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
 } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
-let nativeAvailable = false;
-try {
-  __loadBundledNativeForTest();
-  nativeAvailable = process.platform === "darwin" || process.platform === "linux";
-} catch {
-  // Real native cases run in the separate native CI lanes.
-}
+const nativeAvailable = !!loadTestNative("optional") && (process.platform === "darwin" || process.platform === "linux");
 const { tempRoot } = useTempDirs();
 afterEach(() => {
   vi.restoreAllMocks();

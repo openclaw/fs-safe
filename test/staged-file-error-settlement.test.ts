@@ -7,17 +7,15 @@ import { FsSafeError } from "../src/errors.js";
 import { configureFsSafeNative, root, type RootCopyPublicationReceipt } from "../src/index.js";
 import { __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding,
+  __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding,
 } from "../src/native.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import { rejection, assertWrapped, hostileErrors } from "./helpers/staged-errors.js";
 
 const posix = process.platform === "linux" || process.platform === "darwin";
-let native: NativeBinding | undefined;
-try { native = __loadBundledNativeForTest(); } catch (error) {
-  if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error;
-}
+const native = loadTestNative("required-env");
 const { tempRoot } = useRealTempDirs();
 afterEach(() => {
   vi.restoreAllMocks();
