@@ -1,5 +1,6 @@
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
+import { cleanAsyncStages } from "./sidecar-lock-stage-scan.js";
 import { sidecarStagingPath, cleanupSidecarStages } from "./sidecar-lock-staging.js";
 import { createSuppressedError } from "./suppressed-error.js";
 import { syncFile } from "./file-sync.js";
@@ -60,15 +61,15 @@ class SidecarPublication {
         ? fs.fstatSync(options.nativeParent.fd, { bigint: true })
         : fs.statSync(path.dirname(targetPath), { bigint: true });
       this.temporaryPath = sidecarStagingPath(targetPath);
-      cleanupSidecarStages(targetPath, candidate => {
-        this.assertParent();
-        if (candidate) options.assertCleanupCandidate?.(candidate);
-      }, options.nativeParent);
     } catch (error) {
       this.close();
       throw error;
     }
   }
+  readonly assertCleanup = (candidate?: string) => {
+    this.assertParent();
+    if (candidate) this.options.assertCleanupCandidate?.(candidate);
+  };
   assertParent(): void {
     this.options.assertCurrent?.();
     const parent = fs.statSync(path.dirname(this.targetPath), { bigint: true });
@@ -194,6 +195,7 @@ export function createSidecarFileSync(
   const publication = new SidecarPublication(targetPath, raw, options);
   let fd: number | undefined;
   try {
+    cleanupSidecarStages(targetPath, publication.assertCleanup, publication.options.nativeParent);
     publication.assertParent();
     fd = open(publication.temporaryPath);
     let identity = publication.remember(fd);
@@ -236,6 +238,8 @@ export async function createSidecarFile<T extends { fd: number; close(): Promise
   const publication = new SidecarPublication(targetPath, raw, options);
   let handle: T | undefined;
   try {
+    const cleanup = cleanAsyncStages(targetPath, publication.assertCleanup, publication.options.nativeParent);
+    if (typeof cleanup !== "boolean") await cleanup;
     publication.assertParent();
     handle = await open(publication.temporaryPath);
     let identity = publication.remember(handle.fd);

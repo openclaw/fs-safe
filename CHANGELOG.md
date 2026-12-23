@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
+- Avoid blocking the event loop while asynchronous lock acquisition searches large directories for a matching publication link.
 
 ## 0.30.0 - 2026-12-23
 
