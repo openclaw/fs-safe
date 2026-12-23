@@ -73,8 +73,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     await expect(scoped.mkdir("target", {
       accessFrom: "source",
       assertBeforeMutation() {
-        if (raced || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-") &&
-          fs.existsSync(path.join(directory, name, "directory")))) return;
+        if (raced || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))) return;
         raced = true;
         fs.mkdirSync(path.join(directory, "target"), { mode: 0o755 });
         fs.writeFileSync(path.join(directory, "target", "sentinel"), "kept");
@@ -114,9 +113,9 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
         if (replacement) return;
         const stage = fs.readdirSync(directory).find(name => name.startsWith(".fs-safe-directory-"));
         if (!stage) return;
-        const payload = path.join(directory, stage, "directory");
+        const payload = path.join(directory, stage);
         if (!fs.existsSync(payload) || access(payload).mode !== 0o2770) return;
-        fs.renameSync(payload, path.join(directory, stage, "saved"));
+        fs.renameSync(payload, path.join(directory, "saved-stage"));
         fs.mkdirSync(payload);
         fs.chmodSync(payload, 0o2770);
         fs.writeFileSync(path.join(payload, "sentinel"), "kept");
@@ -126,6 +125,15 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     expect(replacement).toBeDefined();
     expect(fs.readFileSync(path.join(replacement!, "sentinel"), "utf8")).toBe("kept");
     expect(fs.existsSync(path.join(directory, "target"))).toBe(false);
+  });
+
+  it("publishes a read-only directory without needing write access to the directory", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-readonly-");
+    fs.mkdirSync(path.join(directory, "source"));
+    fs.chmodSync(path.join(directory, "source"), 0o555);
+    const scoped = await root(directory);
+    await scoped.mkdir("target", { accessFrom: "source" });
+    expect(access(path.join(directory, "target"))).toEqual(access(path.join(directory, "source")));
   });
 
   it.runIf(process.platform === "linux" && process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1")("preserves Linux access and default ACLs", async () => {

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
-import { removeCreationDirectoryAsync } from "./creation-boundary.js";
 import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
 import { getNativeBinding } from "./native.js";
@@ -14,6 +13,7 @@ import { openRootFileSync } from "./root-file.js";
 import type { Root } from "./root-impl.js";
 import type { RootMkdirOptions } from "./root-options.js";
 import { resolveRootPathSync } from "./root-path.js";
+import { removePathInRootNative } from "./root-remove-native.js";
 import { resolveGuardedWritePathInRoot } from "./root-write-admission.js";
 
 function openDirectory(root: RootContext, pathname: string) {
@@ -74,8 +74,8 @@ export async function mkdirWithAccessFrom(
 ): Promise<void> {
   if (typeof options.accessFrom !== "string") throw new TypeError("accessFrom must be a relative directory path");
   if (options.private) throw new TypeError("accessFrom cannot be combined with private creation");
-  const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess");
-  if (!binding?.directoryAccessEquals || !binding.copyDirectoryAccess) {
+  const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "rootRemovalStat", "rootRemovalUnlink");
+  if (!binding) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
@@ -120,8 +120,6 @@ export async function mkdirWithAccessFrom(
   const stage = await createDirectoryWithReceipt(stagePath, { private: true, assertBeforeMutation: assertParent }, {
     expectedParentIdentity: parentIdentity,
   });
-  const payloadPath = path.join(stagePath, "directory");
-  let payload: BigIntStats | undefined;
   let failure: { error: unknown } | undefined;
   let preparedFd: number | undefined;
   const assertCleanupStage = () => {
@@ -132,34 +130,24 @@ export async function mkdirWithAccessFrom(
     assertParent();
     assertRoute(root, stagePath, stage.stat);
     if (preparedFd !== undefined) {
-      assertRoute(root, payloadPath, payload!);
       if (!preserveAccess(() => binding.directoryAccessEquals!(source.fd, preparedFd!))) {
         throw new FsSafeError("permission-unverified", "source directory access changed before publication");
       }
     }
   };
   try {
-    await resolveGuardedWritePathInRoot(root, {
-      ...mutation, relativePath: path.relative(root.rootReal, payloadPath), protectDeniedAncestors: true,
-    });
-    const created = await createDirectoryWithReceipt(payloadPath, { private: true, assertBeforeMutation: assertStage }, {
-      expectedParentIdentity: stage.stat,
-    });
-    payload = created.stat;
-    using held = openDirectory(root, payloadPath);
-    inspectDirectoryIdentitySync(payloadPath, created.stat);
-    if (held.identity.dev !== created.stat.dev || held.identity.ino !== created.stat.ino) {
+    using held = openDirectory(root, stagePath);
+    inspectDirectoryIdentitySync(stagePath, stage.stat);
+    if (held.identity.dev !== stage.stat.dev || held.identity.ino !== stage.stat.ino) {
       throw new FsSafeError("path-mismatch", "created directory changed before access preservation");
     }
     assertStage();
-    inspectDirectoryIdentitySync(payloadPath, held.identity);
     preserveAccess(() => binding.copyDirectoryAccess!(source.fd, held.fd));
     preparedFd = held.fd;
     assertStage();
-    inspectDirectoryIdentitySync(payloadPath, held.identity);
     let published = false;
     try {
-      await operations.move(path.relative(root.rootReal, payloadPath), path.relative(root.rootReal, targetPath), {
+      await operations.move(path.relative(root.rootReal, stagePath), path.relative(root.rootReal, targetPath), {
         ...mutation, overwrite: false, assertBeforeMutation: assertStage,
       });
       published = true;
@@ -173,16 +161,13 @@ export async function mkdirWithAccessFrom(
     failure = { error };
   }
   preparedFd = undefined;
-  const cleanup: unknown[] = [];
-  if (payload) {
-    try { await removeCreationDirectoryAsync(payloadPath, payload, assertCleanupStage); }
-    catch (error) { cleanup.push(error); }
-  }
-  try { await removeCreationDirectoryAsync(stagePath, stage.stat, assertCleanupParent); }
-  catch (error) { cleanup.push(error); }
-  if (cleanup.length) {
+  try {
+    await removePathInRootNative(root, stagePath, {
+      ...mutation, recursive: false, force: true, assertBeforeMutation: assertCleanupStage,
+    });
+  } catch (cleanup) {
     throw new FsSafeError("helper-failed", "directory access staging cleanup failed", {
-      cause: new AggregateError(failure === undefined ? cleanup : [failure.error, ...cleanup]),
+      cause: failure === undefined ? cleanup : new AggregateError([failure.error, cleanup]),
       details: { path: targetPath, stageDirectory: stagePath, cleanup: "preserved" },
     });
   }

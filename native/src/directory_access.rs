@@ -38,7 +38,7 @@ fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Ve
     let mut value = vec![0; 65_536];
     match rustix::fs::fgetxattr(fd, name, value.as_mut_slice()) {
         Ok(length) => { value.truncate(length); Ok(Some(value)) }
-        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(None),
+        Err(rustix::io::Errno::NODATA) => Ok(None),
         Err(error) => Err(os_error(error, "read directory ACL")),
     }
 }
@@ -84,7 +84,7 @@ fn install_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr, value: &Option<Vec<u8>
     let result = match value {
         Some(value) => rustix::fs::fsetxattr(fd, name, value, rustix::fs::XattrFlags::empty()),
         None => match rustix::fs::fremovexattr(fd, name) {
-            Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(()),
+            Err(rustix::io::Errno::NODATA) => Ok(()),
             result => result,
         },
     };
@@ -99,7 +99,8 @@ fn copy(source: i32, target: i32) -> NativeResult<()> {
     if target_stat.st_uid != access.uid || target_stat.st_gid != access.gid {
         // SAFETY: both descriptors remain borrowed for this synchronous call.
         if unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
-            return Err(os_error(rustix::io::Errno::last_os_error(), "preserve directory ownership"));
+            let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+            return Err(os_error(rustix::io::Errno::from_raw_os_error(error), "preserve directory ownership"));
         }
     }
     rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode as _))
