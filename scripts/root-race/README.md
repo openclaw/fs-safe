@@ -51,10 +51,10 @@ Interpret FileStore's fresh roots, temporary-directory helpers, advisory reads,
 and platform-specific best-effort mechanisms against their own contracts.
 
 `campaign.mjs` runs three Linux configurations and preserves their separate
-logs under a new `.artifacts/campaign-*` directory. The bootstrap scripts are
-examples for already authorized disposable machines; they do not acquire or
-release machines. The POSIX scripts require the repository's Rust/WASM build
-toolchain, and the Windows script requires an appropriate native build setup.
+logs under a new `.artifacts/campaign-*` directory. The examples for authorized
+disposable machines (`bootstrap-posix.sh`, `linux-campaign.sh` and
+`bootstrap-windows.ps1`) do not acquire or release machines. POSIX builds need
+the Rust/WASM toolchain and Windows builds need the native build tools.
 
 A zero-observation run covers only its recorded source, operations, attack
 shapes, runtime, filesystem and duration. It is not proof for every schedule or
