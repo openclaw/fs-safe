@@ -8,6 +8,7 @@ import { root } from "../src/root.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
+const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
 const supported = ["linux", "android", "darwin"].includes(process.platform) &&
   (getFsSafeNativeConfig().mode === "require" || typeof getNativeBinding()?.copyDirectoryAccess === "function");
 afterEach(() => __resetFsSafeNativeConfigForTest());
@@ -21,7 +22,14 @@ it("fails before creation when access preservation is unavailable", async () => 
   configureFsSafeNative({ mode: "off" });
   const directory = await tempRoot("fs-safe-directory-access-off-");
   const scoped = await root(directory);
-  await expect(scoped.mkdir("target", { accessFrom: "." })).rejects.toMatchObject({ code: "helper-unavailable" });
+  await expect(scoped.mkdir("target", { accessFrom: accessFrom(".") })).rejects.toMatchObject({ code: "helper-unavailable" });
+  expect(fs.readdirSync(directory)).toEqual([]);
+});
+
+it("requires explicit caller-held exclusion before creating a directory", async () => {
+  const directory = await tempRoot("fs-safe-directory-access-contract-");
+  const scoped = await root(directory);
+  await expect(Reflect.apply(scoped.mkdir, scoped, ["target", { accessFrom: { path: "." } }])).rejects.toThrow(TypeError);
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
@@ -33,11 +41,11 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.chmodSync(sourcePath, 0o2770);
     fs.writeFileSync(path.join(sourcePath, "original"), "kept");
     const scoped = await root(directory);
-    await scoped.mkdir("target", { accessFrom: source });
+    await scoped.mkdir("target", { accessFrom: accessFrom(source) });
     expect(access(path.join(directory, "target"))).toEqual(access(sourcePath));
     expect(fs.readdirSync(path.join(directory, "target"))).toEqual([]);
     expect(fs.readFileSync(path.join(sourcePath, "original"), "utf8")).toBe("kept");
-    await scoped.mkdir("target", { accessFrom: source });
+    await scoped.mkdir("target", { accessFrom: accessFrom(source) });
     expect(fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))).toBe(false);
   });
 
@@ -48,7 +56,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.writeFileSync(path.join(directory, "target", "sentinel"), "kept");
     const before = fs.statSync(path.join(directory, "target"));
     const scoped = await root(directory);
-    await expect(scoped.mkdir("target", { accessFrom: "source" })).rejects.toMatchObject({ code: "permission-unverified" });
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({ code: "permission-unverified" });
     expect(fs.statSync(path.join(directory, "target")).ino).toBe(before.ino);
     expect(access(path.join(directory, "target")).mode).toBe(before.mode & 0o7777);
     expect(fs.readFileSync(path.join(directory, "target", "sentinel"), "utf8")).toBe("kept");
@@ -59,8 +67,8 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.mkdirSync(path.join(directory, "source"));
     fs.symlinkSync("source", path.join(directory, "alias"));
     const scoped = await root(directory, { denyMutations: { paths: [path.join(directory, "denied")] } });
-    await expect(scoped.mkdir("denied", { accessFrom: "source" })).rejects.toMatchObject({ code: "denied-path" });
-    await expect(scoped.mkdir("target", { accessFrom: "alias" })).rejects.toBeDefined();
+    await expect(scoped.mkdir("denied", { accessFrom: accessFrom("source") })).rejects.toMatchObject({ code: "denied-path" });
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("alias") })).rejects.toBeDefined();
     expect(fs.existsSync(path.join(directory, "target"))).toBe(false);
     expect(fs.existsSync(path.join(directory, "denied"))).toBe(false);
   });
@@ -71,7 +79,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     const scoped = await root(directory);
     let raced = false;
     await expect(scoped.mkdir("target", {
-      accessFrom: "source",
+      accessFrom: accessFrom("source"),
       assertBeforeMutation() {
         if (raced || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))) return;
         raced = true;
@@ -90,7 +98,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     const scoped = await root(directory);
     let moved = false;
     await expect(scoped.mkdir("target", {
-      accessFrom: "source",
+      accessFrom: accessFrom("source"),
       assertBeforeMutation() {
         if (moved || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))) return;
         moved = true;
@@ -108,7 +116,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     const scoped = await root(directory);
     let replacement: string | undefined;
     await expect(scoped.mkdir("target", {
-      accessFrom: "source",
+      accessFrom: accessFrom("source"),
       assertBeforeMutation() {
         if (replacement) return;
         const stage = fs.readdirSync(directory).find(name => name.startsWith(".fs-safe-directory-"));
@@ -132,7 +140,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.mkdirSync(path.join(directory, "source"));
     fs.chmodSync(path.join(directory, "source"), 0o555);
     const scoped = await root(directory);
-    await scoped.mkdir("target", { accessFrom: "source" });
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
     expect(access(path.join(directory, "target"))).toEqual(access(path.join(directory, "source")));
   });
 
@@ -143,7 +151,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.mkdirSync(source);
     execFileSync("setfacl", ["-m", "u:12345:rwx,d:u:12345:rwx", source]);
     const scoped = await root(directory);
-    await scoped.mkdir("target", { accessFrom: "source" });
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
     const acl = (pathname: string) => execFileSync("getfacl", ["-c", "-n", pathname], { encoding: "utf8" });
     expect(acl(target)).toBe(acl(source));
     expect(access(target)).toEqual(access(source));
@@ -159,7 +167,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     fs.chmodSync(source, 0o2770);
     execFileSync("setfacl", ["-m", "d:u:12345:rwx", directory]);
     const scoped = await root(directory);
-    await scoped.mkdir("target", { accessFrom: "source" });
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
     const acl = (pathname: string) => execFileSync("getfacl", ["-c", "-n", pathname], { encoding: "utf8" });
     expect(acl(target)).toBe(acl(source));
     expect(access(target)).toEqual(access(source));

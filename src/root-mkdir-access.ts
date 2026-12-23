@@ -69,17 +69,20 @@ export async function mkdirWithAccessFrom(
   root: RootContext,
   operations: Pick<Root, "mkdir" | "move">,
   relativePath: string,
-  options: RootMkdirOptions & { accessFrom: string },
+  options: RootMkdirOptions & { accessFrom: NonNullable<RootMkdirOptions["accessFrom"]> },
   allowRoot = false,
 ): Promise<void> {
-  if (typeof options.accessFrom !== "string") throw new TypeError("accessFrom must be a relative directory path");
+  const accessFrom = options.accessFrom;
+  if (!accessFrom || typeof accessFrom.path !== "string" || accessFrom.exclusiveAccess !== true) {
+    throw new TypeError("accessFrom requires a relative path and caller-held exclusiveAccess");
+  }
   if (options.private) throw new TypeError("accessFrom cannot be combined with private creation");
   const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "rootRemovalStat", "rootRemovalUnlink");
   if (!binding) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
-  const sourcePath = (await resolvePathInRoot(root, options.accessFrom, { rejectSymlinks: true, resolveCanonical: true })).resolved;
+  const sourcePath = (await resolvePathInRoot(root, accessFrom.path, { rejectSymlinks: true, resolveCanonical: true })).resolved;
   using source = openDirectory(root, sourcePath);
   const mutation = { ...policy, mutationSymlinks: "reject" as const, assertBeforeMutation: options.assertBeforeMutation };
   const targetPath = (await resolveGuardedWritePathInRoot(root, {
@@ -117,7 +120,7 @@ export async function mkdirWithAccessFrom(
     assertCleanupParent();
     assertSource();
   };
-  const stage = await createDirectoryWithReceipt(stagePath, { private: true, assertBeforeMutation: assertParent }, {
+  const stage = await createDirectoryWithReceipt(stagePath, { mode: 0o700, assertBeforeMutation: assertParent }, {
     expectedParentIdentity: parentIdentity,
   });
   let failure: { error: unknown } | undefined;

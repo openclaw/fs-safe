@@ -57,10 +57,10 @@ fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Ve
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn validate_acl_ids(value: &[u8]) -> NativeResult<()> {
-    if value.len() < 4 || value[..4] != 2u32.to_le_bytes() || (value.len() - 4) % 8 != 0 {
+    if value.len() < 4 || value[..4] != 2u32.to_le_bytes() || !(value.len() - 4).is_multiple_of(8) {
         return Err(native_error("ENOTSUP", "directory ACL format is unverified"));
     }
-    for entry in value[4..].chunks_exact(8) {
+    for entry in value[4..].as_chunks::<8>().0 {
         let tag = u16::from_le_bytes([entry[0], entry[1]]);
         let id = u32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
         if matches!(tag, 0x02 | 0x08) && id == u32::MAX {
