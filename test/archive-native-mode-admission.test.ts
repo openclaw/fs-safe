@@ -3,14 +3,13 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractArchive } from "../src/archive.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { modeArchive } from "./helpers/archive-modes.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
-let native: NativeBinding | undefined;
-try { native = __loadBundledNativeForTest(); }
-catch (error) { if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error; }
+const native = loadTestNative("required-env");
 afterEach(() => {
   __resetFsSafeNativeConfigForTest();
   __resetNativeLoaderForTest();

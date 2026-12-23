@@ -10,6 +10,7 @@ import {
   extractArchive,
 } from "../src/archive.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import { zipRecords, type ZipRecord } from "./helpers/zip-records.js";
 
@@ -22,12 +23,7 @@ afterEach(() => {
 
 async function fixture(bytes: Buffer) {
   const work = await tempRoot("fs-safe-extraction-lifecycle-");
-  const archivePath = path.join(work, "input.zip");
-  const destDir = path.join(work, "output");
-  await fs.writeFile(archivePath, bytes);
-  await fs.mkdir(destDir);
-  await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-  return { archivePath, destDir, kind: "zip" as const };
+  return { ...await archiveWithSentinel(work, "input.zip", bytes), kind: "zip" as const };
 }
 
 function corruptFirstPayload(records: ZipRecord[], field: "size" | "crc", value: number) {
@@ -37,11 +33,6 @@ function corruptFirstPayload(records: ZipRecord[], field: "size" | "crc", value:
   bytes.writeUInt32LE(value, field === "size" ? 22 : 14);
   bytes.writeUInt32LE(value, central + (field === "size" ? 24 : 16));
   return bytes;
-}
-
-async function expectUnpublished(destDir: string) {
-  expect(await fs.readdir(destDir)).toEqual(["sentinel"]);
-  expect(await fs.readFile(path.join(destDir, "sentinel"), "utf8")).toBe("unchanged");
 }
 
 describe.each([false, true])("portable ZIP extraction lifecycle (deflate=%s)", (deflate) => {
