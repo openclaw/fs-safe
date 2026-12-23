@@ -1,15 +1,28 @@
-import fsSync from "node:fs";
+import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, vi } from "vitest";
-import { ensureSyncStoreDirectory } from "../src/file-store-sync-directory.js";
+import { afterEach, expect, it, vi } from "vitest";
+import { ensureStoreDirectorySync } from "../src/file-store-boundary.js";
+import { assertSyncStoreDirectoryReceipt, ensureSyncStoreDirectory } from "../src/file-store-sync-directory.js";
 import * as canonicalPath from "../src/realpath.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
 
+const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+const driveRoot = "C:\\";
+const exactStat = {
+  dev: 1n,
+  ino: 2n,
+  mode: 0o700n,
+  isDirectory: () => true,
+  isSymbolicLink: () => false,
+} as BigIntStats;
+const numericStat = { ...exactStat, dev: 1, ino: 2, mode: 0o700 } as unknown as Stats;
+
 afterEach(() => {
   vi.restoreAllMocks();
+  Object.defineProperty(process, "platform", platform);
 });
 
 function directoryChain(root: string, depth: number): string[] {
@@ -96,12 +109,12 @@ itPosix.each([
     const realFchmodSync = fsSync.fchmodSync.bind(fsSync);
     let invalid = false;
     let descriptor: number | undefined;
-    vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args) => {
+    vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       const stat = realLstatSync(...args);
       if (!stat || !invalid || String(args[0]) !== changed || typeof stat.ino !== "bigint") return stat;
       return Object.assign(Object.create(stat), fault === "identity" ?
         { ino: stat.ino + (1n << 56n) } : { isSymbolicLink: () => true });
-    }) as typeof fsSync.lstatSync);
+    });
     vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
       const opened = realOpenSync(...args);
       if (String(args[0]) === target) {
@@ -201,3 +214,66 @@ itPosix.each(["before-chmod", "after-chmod"])(
     expect(close).toHaveBeenCalledTimes(1);
   },
 );
+
+function simulateWindowsDirectory() {
+  Object.defineProperty(process, "platform", { value: "win32" });
+  const mkdir = vi.spyOn(fsSync, "mkdirSync").mockReturnValue(undefined);
+  const lstat = vi.spyOn(fsSync, "lstatSync").mockImplementation(
+    ((...args: Parameters<typeof fsSync.lstatSync>) =>
+      args[1]?.bigint ? exactStat : numericStat) as typeof fsSync.lstatSync,
+  );
+  const realpath = vi.spyOn(canonicalPath, "realpathSync").mockReturnValue(driveRoot);
+  const open = vi.spyOn(fsSync, "openSync");
+  return { mkdir, lstat, realpath, open };
+}
+
+it.each(["?", "."])("adapts %s namespace root dispatch while retaining the store receipt spelling", (namespace) => {
+  const observed = simulateWindowsDirectory();
+  const namespaceRoot = `\\\\${namespace}\\${driveRoot}`;
+
+  const receipt = ensureStoreDirectorySync({
+    rootDir: namespaceRoot,
+    targetDir: namespaceRoot,
+    mode: 0o700,
+    messagePrefix: "store",
+  });
+
+  expect(receipt).toMatchObject({ dir: namespaceRoot, realPath: driveRoot });
+  expect(typeof receipt.exactStat.ino).toBe("bigint");
+  expect(observed.mkdir).toHaveBeenCalledExactlyOnceWith(driveRoot, { recursive: true, mode: 0o700 });
+  expect(observed.lstat).toHaveBeenCalled();
+  expect(observed.lstat.mock.calls.every(([input]) => input === driveRoot)).toBe(true);
+  expect(observed.realpath).toHaveBeenCalled();
+  expect(observed.realpath.mock.calls.every(([input]) => input === driveRoot)).toBe(true);
+  expect(observed.open).not.toHaveBeenCalled();
+});
+
+it("rejects an alias returned by initial ordinary canonicalization", () => {
+  const observed = simulateWindowsDirectory();
+  observed.realpath.mockReturnValue(`${driveRoot}store:payload`);
+  const namespaceRoot = `\\\\?\\${driveRoot}`;
+
+  expect(() => ensureSyncStoreDirectory({
+    rootDir: namespaceRoot,
+    targetDir: namespaceRoot,
+    mode: 0o700,
+    messagePrefix: "store",
+  })).toThrow(expect.objectContaining({ code: "invalid-path" }));
+
+  expect(observed.realpath).toHaveBeenCalledExactlyOnceWith(driveRoot);
+  expect(observed.mkdir).toHaveBeenCalledTimes(1);
+  expect(observed.open).not.toHaveBeenCalled();
+});
+
+it("rejects an alias in a retained canonical receipt before filesystem observation", () => {
+  const observed = simulateWindowsDirectory();
+
+  expect(() => assertSyncStoreDirectoryReceipt({
+    dir: `\\\\?\\${driveRoot}`,
+    realPath: `${driveRoot}store:payload`,
+    exactStat,
+  })).toThrow(expect.objectContaining({ code: "invalid-path" }));
+
+  expect(observed.lstat).not.toHaveBeenCalled();
+  expect(observed.realpath).not.toHaveBeenCalled();
+});

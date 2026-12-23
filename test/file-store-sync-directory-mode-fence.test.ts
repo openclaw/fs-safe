@@ -12,6 +12,44 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function expectSwapRejected(
+  root: string, target: string, canonicalPath: string, phase: string, replace: () => void,
+) {
+  const originalOpen = fsSync.openSync.bind(fsSync);
+  const originalResolve = realpathSync.native;
+  const originalChmod = fsSync.fchmodSync.bind(fsSync);
+  let descriptor: number | undefined;
+  let repaired = false;
+  let replaced = false;
+  vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
+    const opened = originalOpen(...args);
+    if (String(args[0]) === target) descriptor = opened;
+    return opened;
+  }) as typeof fsSync.openSync);
+  const chmod = vi.spyOn(fsSync, "fchmodSync").mockImplementation((opened, mode) => {
+    originalChmod(opened, mode);
+    if (opened === descriptor) repaired = true;
+  });
+  vi.spyOn(realpathSync, "native").mockImplementation((input) => {
+    const resolved = originalResolve(input);
+    if (!replaced && descriptor !== undefined && input === canonicalPath &&
+      repaired === (phase === "after-chmod")) {
+      replace();
+      replaced = true;
+    }
+    return resolved;
+  });
+  const close = vi.spyOn(fsSync, "closeSync");
+
+  expect(() => ensureSyncStoreDirectory({
+    rootDir: root, targetDir: target, mode: 0o700, messagePrefix: "store",
+  })).toThrow(expect.objectContaining({ code: "outside-workspace" }));
+
+  expect(replaced).toBe(true);
+  expect(chmod).toHaveBeenCalledTimes(phase === "after-chmod" ? 1 : 0);
+  expect(close).toHaveBeenCalledExactlyOnceWith(descriptor);
+}
+
 itPosix.each(["root", "parent", "target"].flatMap((subject) =>
   ["root", "target"].flatMap((canonical) =>
     ["before-chmod", "after-chmod"].map((phase) => ({ subject, canonical, phase })))))(
@@ -30,40 +68,10 @@ itPosix.each(["root", "parent", "target"].flatMap((subject) =>
     ]);
     const changedPath = subject === "root" ? root : subject === "parent" ? parent : target;
     const canonicalPath = canonical === "root" ? root : target;
-    const originalOpen = fsSync.openSync.bind(fsSync);
-    const originalResolve = realpathSync.native;
-    const originalChmod = fsSync.fchmodSync.bind(fsSync);
-    let descriptor: number | undefined;
-    let repaired = false;
-    let replaced = false;
-    vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
-      const opened = originalOpen(...args);
-      if (String(args[0]) === target) descriptor = opened;
-      return opened;
-    }) as typeof fsSync.openSync);
-    const chmod = vi.spyOn(fsSync, "fchmodSync").mockImplementation((opened, mode) => {
-      originalChmod(opened, mode);
-      if (opened === descriptor) repaired = true;
+    expectSwapRejected(root, target, canonicalPath, phase, () => {
+      fsSync.renameSync(changedPath, displaced);
+      fsSync.symlinkSync(outside, changedPath, "dir");
     });
-    vi.spyOn(realpathSync, "native").mockImplementation((input) => {
-      const resolved = originalResolve(input);
-      if (!replaced && descriptor !== undefined && input === canonicalPath &&
-        repaired === (phase === "after-chmod")) {
-        fsSync.renameSync(changedPath, displaced);
-        fsSync.symlinkSync(outside, changedPath, "dir");
-        replaced = true;
-      }
-      return resolved;
-    });
-    const close = vi.spyOn(fsSync, "closeSync");
-
-    expect(() => ensureSyncStoreDirectory({
-      rootDir: root, targetDir: target, mode: 0o700, messagePrefix: "store",
-    })).toThrow(expect.objectContaining({ code: "outside-workspace" }));
-
-    expect(replaced).toBe(true);
-    expect(chmod).toHaveBeenCalledTimes(phase === "after-chmod" ? 1 : 0);
-    expect(close).toHaveBeenCalledExactlyOnceWith(descriptor);
     expect((await fs.stat(outside)).mode & 0o7777).toBe(0o755);
   },
 );
@@ -77,16 +85,11 @@ itPosix.each(["root", "component"])(
     await fs.chmod(root, 0o700);
     await fs.chmod(target, 0o755);
     const originalResolve = realpathSync.native;
-    const originalFstat = fsSync.fstatSync.bind(fsSync);
-    let descriptorChecks = 0;
+    const fstat = vi.spyOn(fsSync, "fstatSync");
     let changed = false;
-    vi.spyOn(fsSync, "fstatSync").mockImplementation(((...args) => {
-      descriptorChecks += 1;
-      return originalFstat(...args);
-    }) as typeof fsSync.fstatSync);
     vi.spyOn(realpathSync, "native").mockImplementation((input) => {
       const resolved = originalResolve(input);
-      if (!changed && input === target && descriptorChecks === 2) {
+      if (!changed && input === target && fstat.mock.calls.length === 2) {
         fsSync.chmodSync(target, 0o777);
         changed = true;
       }
@@ -119,40 +122,10 @@ itPosix.each(["root", "component"].flatMap((subject) =>
     await fs.chmod(root, 0o700);
     await fs.chmod(target, 0o755);
     const admitted = await fs.stat(target, { bigint: true });
-    const originalOpen = fsSync.openSync.bind(fsSync);
-    const originalResolve = realpathSync.native;
-    const originalChmod = fsSync.fchmodSync.bind(fsSync);
-    let descriptor: number | undefined;
-    let repaired = false;
-    let relocated = false;
-    vi.spyOn(fsSync, "openSync").mockImplementation(((...args) => {
-      const opened = originalOpen(...args);
-      if (String(args[0]) === target) descriptor = opened;
-      return opened;
-    }) as typeof fsSync.openSync);
-    const chmod = vi.spyOn(fsSync, "fchmodSync").mockImplementation((opened, mode) => {
-      originalChmod(opened, mode);
-      if (opened === descriptor) repaired = true;
+    expectSwapRejected(root, target, target, phase, () => {
+      fsSync.renameSync(ancestor, displaced);
+      fsSync.symlinkSync(displaced, ancestor, "dir");
     });
-    vi.spyOn(realpathSync, "native").mockImplementation((input) => {
-      const resolved = originalResolve(input);
-      if (!relocated && descriptor !== undefined && input === target &&
-        repaired === (phase === "after-chmod")) {
-        fsSync.renameSync(ancestor, displaced);
-        fsSync.symlinkSync(displaced, ancestor, "dir");
-        relocated = true;
-      }
-      return resolved;
-    });
-    const close = vi.spyOn(fsSync, "closeSync");
-
-    expect(() => ensureSyncStoreDirectory({
-      rootDir: root, targetDir: target, mode: 0o700, messagePrefix: "store",
-    })).toThrow(expect.objectContaining({ code: "outside-workspace" }));
-
-    expect(relocated).toBe(true);
-    expect(chmod).toHaveBeenCalledTimes(phase === "after-chmod" ? 1 : 0);
-    expect(close).toHaveBeenCalledExactlyOnceWith(descriptor);
     const current = await fs.stat(target, { bigint: true });
     expect({ dev: current.dev, ino: current.ino }).toEqual({ dev: admitted.dev, ino: admitted.ino });
     expect(current.mode & 0o7777n).toBe(phase === "after-chmod" ? 0o700n : 0o755n);

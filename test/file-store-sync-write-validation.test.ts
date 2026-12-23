@@ -126,3 +126,23 @@ describe("sync file-store write validation", () => {
     },
   );
 });
+
+describe("sync file-store read validation failures", () => {
+  it("surfaces directories as filesystem safety errors", async () => {
+    const root = await tempRoot("fs-safe-sync-store-validation-");
+    await fs.mkdir(path.join(root, "not-a-file"));
+    const store = fileStoreSync({ rootDir: root, private: true });
+
+    expectFsSafeErrorSync(() => store.readTextIfExists("not-a-file"), "not-file");
+  });
+
+  itPosix("surfaces hardlinks as filesystem safety errors", async () => {
+    const root = await tempRoot("fs-safe-sync-store-hardlink-");
+    const filePath = path.join(root, "value.txt");
+    await fs.writeFile(filePath, "secret");
+    fsSync.linkSync(filePath, path.join(root, "alias.txt"));
+    const store = fileStoreSync({ rootDir: root, private: true });
+
+    expectFsSafeErrorSync(() => store.readTextIfExists("value.txt"), "hardlink");
+  });
+});
