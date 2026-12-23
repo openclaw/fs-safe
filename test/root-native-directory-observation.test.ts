@@ -63,17 +63,14 @@ async function createDepthFixture(rootDir: string, prefix: string, depth: number
   return segments.join(path.sep);
 }
 
-async function measuredCalls<T>(
-  run: () => Promise<T>,
-  lstat: ReturnType<typeof vi.spyOn>,
-  canonical: ReturnType<typeof vi.spyOn>,
-  observeDirectory: ReturnType<typeof installDirectoryObserver>,
-) {
-  lstat.mockClear();
-  canonical.mockClear();
-  observeDirectory.mockClear();
-  const asyncLstat = vi.spyOn(fs, "lstat");
-  try {
+function measureMetadata(observeDirectory: ReturnType<typeof installDirectoryObserver>) {
+  const lstat = vi.spyOn(fsSync, "lstatSync");
+  const canonical = vi.spyOn(realpathSync, "native");
+  return async function measure<T>(run: () => Promise<T>) {
+    lstat.mockClear();
+    canonical.mockClear();
+    observeDirectory.mockClear();
+    using asyncLstat = vi.spyOn(fs, "lstat");
     const value = await run();
     return {
       value,
@@ -81,9 +78,7 @@ async function measuredCalls<T>(
       canonical: canonical.mock.calls.length,
       observations: observeDirectory.mock.calls.length,
     };
-  } finally {
-    asyncLstat.mockRestore();
-  }
+  };
 }
 
 it.each(["auto", "require"] as const)(
@@ -99,14 +94,11 @@ it.each(["auto", "require"] as const)(
     configureFsSafeNative({ mode });
     const observeDirectory = installDirectoryObserver();
     const capability = await root(rootDir);
-    const lstat = vi.spyOn(fsSync, "lstatSync");
-    const canonical = vi.spyOn(realpathSync, "native");
+    const measure = measureMetadata(observeDirectory);
 
     for (const depth of [0, 1, 2, 8]) {
       const relative = depth === 0 ? "" : statPaths.get(depth)!;
-      const calls = await measuredCalls(
-        () => capability.stat(relative), lstat, canonical, observeDirectory,
-      );
+      const calls = await measure(() => capability.stat(relative));
       expect(calls.value).toMatchObject({ isDirectory: depth === 0, isFile: depth !== 0 });
       expect(calls).toMatchObject({
         lstats: depth === 0 ? 2 : depth === 1 ? 4 : depth + 2,
@@ -117,9 +109,7 @@ it.each(["auto", "require"] as const)(
 
     for (const depth of [0, 1, 2, 8]) {
       const relative = depth === 0 ? "" : listPaths.get(depth)!;
-      const calls = await measuredCalls(
-        () => capability.list(relative), lstat, canonical, observeDirectory,
-      );
+      const calls = await measure(() => capability.list(relative));
       expect(Array.isArray(calls.value)).toBe(true);
       if (depth !== 0) expect(calls.value).toEqual([]);
       expect(calls).toMatchObject({
@@ -138,27 +128,21 @@ it("keeps native-off budgets explicit, including optimized root receipts", async
   const listed = await createDepthFixture(rootDir, "list-8", 8, false);
   configureFsSafeNative({ mode: "off" });
   const capability = await root(rootDir);
-  const lstat = vi.spyOn(fsSync, "lstatSync");
-  const canonical = vi.spyOn(realpathSync, "native");
-  const unusedObserver = vi.fn() as ReturnType<typeof installDirectoryObserver>;
+  const measure = measureMetadata(vi.fn() as ReturnType<typeof installDirectoryObserver>);
 
   for (const [relative, expected] of [
     ["", { lstats: 2, canonical: 1 }],
     [direct, { lstats: 4, canonical: 1 }],
     [nested, { lstats: 12, canonical: 2 }],
   ] as const) {
-    const calls = await measuredCalls(
-      () => capability.stat(relative), lstat, canonical, unusedObserver,
-    );
+    const calls = await measure(() => capability.stat(relative));
     expect(calls).toMatchObject({ ...expected, observations: 0 });
   }
   for (const [relative, expected] of [
     ["", { lstats: 2, canonical: 2 }],
     [listed, { lstats: 11, canonical: 2 }],
   ] as const) {
-    const calls = await measuredCalls(
-      () => capability.list(relative), lstat, canonical, unusedObserver,
-    );
+    const calls = await measure(() => capability.list(relative));
     expect(calls).toMatchObject({ ...expected, observations: 0 });
   }
 });
@@ -194,14 +178,8 @@ describe.each([0, 1, 101, 1000])("native list with %i metadata entries", (width)
     configureFsSafeNative({ mode: "auto" });
     const observeDirectory = installDirectoryObserver();
     const capability = await root(rootDir);
-    const lstat = vi.spyOn(fsSync, "lstatSync");
-    const canonical = vi.spyOn(realpathSync, "native");
-    const calls = await measuredCalls(
-      () => capability.list("selected", { withFileTypes: true }),
-      lstat,
-      canonical,
-      observeDirectory,
-    );
+    const measure = measureMetadata(observeDirectory);
+    const calls = await measure(() => capability.list("selected", { withFileTypes: true }));
     expect(calls.value).toHaveLength(width);
     expect(calls).toMatchObject({ lstats: width + 2, canonical: 0, observations: 2 });
   }));
@@ -327,7 +305,7 @@ it("rejects an ordinary selected-directory replacement at the native fence", asy
   await expect(capability.list("selected")).rejects.toMatchObject({ code: "path-mismatch" });
 });
 
-it("exports an exact same-handle observation from the bundled binding", async (context) => {
+function directoryObserver(context: { skip(message: string): never }) {
   let native: NativeBinding;
   try {
     native = __loadBundledNativeForTest();
@@ -341,67 +319,54 @@ it("exports an exact same-handle observation from the bundled binding", async (c
     }
     return context.skip("directory observation unavailable");
   }
+  return native.observeDirectory.bind(native);
+}
+
+it("exports an exact same-handle observation from the bundled binding", async (context) => {
+  const observe = directoryObserver(context);
   const container = await tempRoot("fs-safe-native-observation-integration-");
   const rootDir = path.join(container, "directory");
-  await fs.mkdir(rootDir);
-  const observed = native.observeDirectory(rootDir);
-  const exact = fsSync.lstatSync(rootDir, { bigint: true });
-  expect(observed).toMatchObject({ dev: exact.dev, ino: exact.ino });
-  expect(path.resolve(observed.realPath)).toBe(path.resolve(fsSync.realpathSync.native(rootDir)));
-
-  // Linux procfs uses this exact suffix as an annotation for unlinked handles;
-  // a live directory with the same spelling must remain observable.
-  const literalDeletedSuffix = path.join(container, "literal (deleted)");
-  await fs.mkdir(literalDeletedSuffix);
-  const literalObserved = native.observeDirectory(literalDeletedSuffix);
-  const literalExact = fsSync.lstatSync(literalDeletedSuffix, { bigint: true });
-  expect(literalObserved).toMatchObject({ dev: literalExact.dev, ino: literalExact.ino });
-  expect(path.resolve(literalObserved.realPath))
-    .toBe(path.resolve(fsSync.realpathSync.native(literalDeletedSuffix)));
+  // Linux procfs also appends this suffix to unlinked handles.
+  for (const directory of [rootDir, path.join(container, "literal (deleted)")]) {
+    await fs.mkdir(directory);
+    const observed = observe(directory);
+    const exact = fsSync.lstatSync(directory, { bigint: true });
+    expect(observed).toMatchObject({ dev: exact.dev, ino: exact.ino });
+    expect(path.resolve(observed.realPath)).toBe(path.resolve(fsSync.realpathSync.native(directory)));
+  }
 
   const alias = path.join(container, "alias");
   await fs.symlink(rootDir, alias, process.platform === "win32" ? "junction" : "dir");
-  expect(() => native.observeDirectory!(alias)).toThrow();
+  expect(() => observe(alias)).toThrow();
 });
 
-
 it.skipIf(process.platform !== "win32")("keeps native Windows directory observations exact across replacement and long paths", async (context) => {
-  let native: NativeBinding;
-  try {
-    native = __loadBundledNativeForTest();
-  } catch (error) {
-    if (requireNativeObservation) throw error;
-    return context.skip("native binding unavailable");
-  }
-  if (!native.observeDirectory) {
-    if (requireNativeObservation) throw new Error("native directory observation ABI is unavailable");
-    return context.skip("directory observation unavailable");
-  }
+  const observe = directoryObserver(context);
   const container = await tempRoot("fs-safe-win-observation-epochs-");
   const selected = path.join(container, "selected");
   const moved = path.join(container, "moved");
   await fs.mkdir(selected);
-  const before = native.observeDirectory(selected);
+  const before = observe(selected);
   await fs.rename(selected, moved);
   await fs.mkdir(selected);
-  const after = native.observeDirectory(selected);
+  const after = observe(selected);
   expect(after.dev === before.dev && after.ino === before.ino).toBe(false);
-  const retained = native.observeDirectory(moved);
+  const retained = observe(moved);
   expect(retained).toMatchObject({ dev: before.dev, ino: before.ino });
   expect(path.resolve(retained.realPath)).toBe(path.resolve(fsSync.realpathSync.native(moved)));
 
   const regular = path.join(container, "file");
   await fs.writeFile(regular, "file");
-  expect(() => native.observeDirectory!(regular)).toThrow();
+  expect(() => observe(regular)).toThrow();
   const alias = path.join(container, "alias");
   await fs.symlink(moved, alias, "junction");
-  expect(() => native.observeDirectory!(alias)).toThrow();
+  expect(() => observe(alias)).toThrow();
 
   const deep = path.join(container, ...Array.from({ length: 32 }, (_, index) =>
     `long-segment-${index}-directory`));
   expect(deep.length).toBeGreaterThan(512);
   await fs.mkdir(deep, { recursive: true });
-  const observedDeep = native.observeDirectory(deep);
+  const observedDeep = observe(deep);
   const exact = fsSync.lstatSync(deep, { bigint: true });
   expect(observedDeep).toMatchObject({ dev: exact.dev, ino: exact.ino });
   expect(path.resolve(observedDeep.realPath)).toBe(path.resolve(fsSync.realpathSync.native(deep)));
