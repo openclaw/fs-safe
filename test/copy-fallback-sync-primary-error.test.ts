@@ -6,17 +6,22 @@ import { AtomicIo, runSync } from "../src/atomic-io.js";
 import { FsSafeError } from "../src/errors.js";
 import { assertDestinationHardlinkPolicy } from "../src/replace-file-copy-fallback.js";
 import { replaceFileAtomicSync } from "../src/replace-file.js";
+import { captureSync, FAILURE_VALUES, thrownValue } from "./helpers/atomic-settlement.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
 
-function captureFailure(run: () => unknown): unknown {
-  try {
-    run();
-  } catch (error) {
-    return error;
-  }
-  throw new Error("Expected operation to fail");
+function captureFailure(run: () => unknown) {
+  return thrownValue(captureSync(run));
+}
+
+async function fixture(options: Omit<Parameters<typeof destinationAdapter>[0], "dest" | "other">) {
+  const root = await tempRoot("fs-safe-sync-admission-");
+  const dest = path.join(root, "dest");
+  const other = path.join(root, "other");
+  await fs.writeFile(dest, "original");
+  await fs.mkdir(other);
+  return { root, dest, adapter: destinationAdapter({ dest, other, ...options }) };
 }
 
 function destinationAdapter(params: {
@@ -40,7 +45,7 @@ function destinationAdapter(params: {
       }
       return Reflect.apply(fsSync.lstatSync, undefined, [inspected, ...options]);
     },
-    openSync(candidate: fsSync.PathLike, flags: fsSync.OpenMode, mode?: fsSync.Mode) {
+    openSync(candidate: fsSync.PathLike, flags: fsSync.OpenMode, mode?: fsSync.Mode | null) {
       const fd = fsSync.openSync(candidate, flags, mode);
       if (String(candidate) === params.dest) {
         destinationFds.add(fd);
@@ -89,31 +94,15 @@ function expectNoAtomicTemps(root: string): void {
   expect(fsSync.readdirSync(root).filter(name => name.startsWith(".fs-safe-replace."))).toEqual([]);
 }
 
-const FALSY_ADMISSION_FAILURES = [
-  { label: "undefined", value: undefined },
-  { label: "null", value: null },
-  { label: "false", value: false },
-  { label: "zero", value: 0 },
-  { label: "negative zero", value: -0 },
-  { label: "bigint zero", value: 0n },
-  { label: "NaN", value: Number.NaN },
-  { label: "empty string", value: "" },
-] as const;
+const FALSY_ADMISSION_FAILURES = FAILURE_VALUES.filter(({ value }) => !value);
 
 describe("synchronous copy-fallback destination admission cleanup", () => {
   it("preserves the helper's exact selected error and cause while closing exactly once", async () => {
-    const root = await tempRoot("fs-safe-sync-admission-helper-");
-    const dest = path.join(root, "dest");
-    const other = path.join(root, "other");
-    await fs.writeFile(dest, "original");
-    await fs.mkdir(other);
     const primaryCause = new Error("destination inspection failed");
     const primary = new FsSafeError("not-file", "selected destination admission failure", {
       cause: primaryCause,
     });
-    const adapter = destinationAdapter({
-      dest,
-      other,
+    const { dest, adapter } = await fixture({
       mismatch: false,
       admissionFailure: { value: primary },
     });
@@ -129,12 +118,7 @@ describe("synchronous copy-fallback destination admission cleanup", () => {
   });
 
   it("still reports a lone close failure after successful helper admission", async () => {
-    const root = await tempRoot("fs-safe-sync-admission-close-");
-    const dest = path.join(root, "dest");
-    const other = path.join(root, "other");
-    await fs.writeFile(dest, "original");
-    await fs.mkdir(other);
-    const adapter = destinationAdapter({ dest, other, mismatch: false });
+    const { dest, adapter } = await fixture({ mismatch: false });
 
     const error = captureFailure(() =>
       runSync(assertDestinationHardlinkPolicy(AtomicIo.sync(adapter.fileSystem), dest, "reject")));
@@ -166,12 +150,7 @@ describe("synchronous copy-fallback destination admission cleanup", () => {
   ] as const;
 
   it.each(publicRoutes)("preserves the public $route admission failure and cleans its stage", async (route) => {
-    const root = await tempRoot("fs-safe-sync-admission-public-");
-    const dest = path.join(root, "dest");
-    const other = path.join(root, "other");
-    await fs.writeFile(dest, "original");
-    await fs.mkdir(other);
-    const adapter = destinationAdapter({ dest, other, mismatch: true, forceCopyFallback: route.forceCopyFallback });
+    const { root, dest, adapter } = await fixture({ mismatch: true, forceCopyFallback: route.forceCopyFallback });
 
     const error = captureFailure(() => replaceFileAtomicSync({
       filePath: dest,
@@ -192,14 +171,7 @@ describe("synchronous copy-fallback destination admission cleanup", () => {
     ...publicRoutes,
   ])("$route falsy failures", (route) => {
     it.each(FALSY_ADMISSION_FAILURES)("preserves $label admission failure by exact identity", async ({ value }) => {
-      const root = await tempRoot("fs-safe-sync-admission-falsy-");
-      const dest = path.join(root, "dest");
-      const other = path.join(root, "other");
-      await fs.writeFile(dest, "original");
-      await fs.mkdir(other);
-      const adapter = destinationAdapter({
-        dest,
-        other,
+      const { root, dest, adapter } = await fixture({
         mismatch: false,
         forceCopyFallback: route.forceCopyFallback,
         admissionFailure: { value },

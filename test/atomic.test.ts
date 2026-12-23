@@ -3,6 +3,8 @@ import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { expectFsSafeError, expectFsSafeErrorSync } from "./helpers/security.js";
+import { bindHandle } from "./helpers/file-handle-proxy.js";
+import { deferred } from "./helpers/deferred.js";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
 import {
   replaceFileAtomic,
@@ -15,6 +17,19 @@ import {
 } from "../src/temp-cleanup.js";
 
 const { tempRoot } = useTempDirs();
+
+const restoreOptions = {
+  content: "replacement",
+  copyFallbackOnPermissionError: true,
+  copyFallbackRestore: "restore-original",
+  maxRestoreBytes: 1024,
+} as const;
+
+function renameDenied(): never {
+  throw Object.assign(new Error("rename denied"), { code: "EPERM" });
+}
+
+const deniedPromises = { ...fs, rename: async () => renameDenied() };
 
 describe("atomic helpers", () => {
   it("replaces a file through a sibling temp path", async () => {
@@ -42,22 +57,20 @@ describe("atomic helpers", () => {
     const root = await tempRoot("fs-safe-atomic-queue-");
     const filePath = path.join(root, "state.txt");
     const events: string[] = [];
-    let releaseFirst: (() => void) | undefined;
+    const entered = deferred();
+    const releaseFirst = deferred();
 
     const first = replaceFileAtomic({
       filePath,
       content: "first",
       beforeRename: async () => {
         events.push("first-before");
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
+        entered.resolve();
+        await releaseFirst.promise;
         events.push("first-release");
       },
     });
-    while (!releaseFirst) {
-      await new Promise((resolve) => setTimeout(resolve, 1));
-    }
+    await entered.promise;
 
     const second = replaceFileAtomic({
       filePath,
@@ -70,7 +83,7 @@ describe("atomic helpers", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(events).toEqual(["first-before"]);
 
-    releaseFirst();
+    releaseFirst.resolve();
     await Promise.all([first, second]);
 
     expect(events).toEqual(["first-before", "first-release", "second-before"]);
@@ -85,25 +98,13 @@ describe("atomic helpers", () => {
     const lstat = vi.spyOn(fsSync, "lstatSync");
     const unregister = registerTempPathForExit(tempPath, { identity });
 
-    __cleanupRegisteredTempPathForTest(tempPath);
-    expect(lstat).toHaveBeenCalledWith(tempPath, { bigint: true });
-
-    await expect(fs.access(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
-    unregister();
-  });
-
-  it("compares exact identities during exit cleanup", async () => {
-    const root = await tempRoot("fs-safe-temp-cleanup-exact-");
-    const tempPath = path.join(root, "leftover.tmp");
-    await fs.writeFile(tempPath, "temp", "utf8");
-    const identity = await fs.lstat(tempPath, { bigint: true });
-    registerTempPathForExit(tempPath, { identity });
-    const lstat = vi.spyOn(fsSync, "lstatSync");
     try {
       __cleanupRegisteredTempPathForTest(tempPath);
       expect(lstat).toHaveBeenCalledWith(tempPath, { bigint: true });
+      await expect(fs.access(tempPath)).rejects.toMatchObject({ code: "ENOENT" });
     } finally {
       lstat.mockRestore();
+      unregister();
     }
   });
 
@@ -149,16 +150,7 @@ describe("atomic helpers", () => {
       filePath,
       content: "new",
       copyFallbackOnPermissionError: true,
-      fileSystem: {
-        promises: {
-          ...fs,
-          rename: async () => {
-            const error = new Error("rename denied") as NodeJS.ErrnoException;
-            error.code = "EPERM";
-            throw error;
-          },
-        },
-      },
+      fileSystem: { promises: deniedPromises },
     });
 
     expect(result).toEqual({ method: "copy-fallback" });
@@ -179,12 +171,12 @@ describe("atomic helpers", () => {
         fileSystem: {
           promises: {
             ...fs,
-            lstat: async (candidate, options) => {
-              const stat = await fs.lstat(candidate, options as never);
+            lstat: (async (candidate, options) => {
+              const stat = await fs.lstat(candidate, options);
               return candidate === filePath
                 ? new Proxy(stat, { get: (target, property) => property === "nlink" ? 1 : Reflect.get(target, property) })
                 : stat;
-            },
+            }) as typeof fs.lstat,
           },
         },
       }), "hardlink");
@@ -210,139 +202,55 @@ describe("atomic helpers", () => {
     expect(fsSync.readFileSync(otherPath, "utf8")).toBe("old");
   });
 
-  it("restores a destination after a torn copy-fallback write", async () => {
-    const root = await tempRoot("fs-safe-atomic-restore-");
-    const filePath = path.join(root, "state.txt");
-    await fs.writeFile(filePath, "original", "utf8");
-    let replacementWrites = 0;
-    let syncs = 0;
-    const open: typeof fs.open = async (candidate, flags, mode) => {
-      const handle = await fs.open(candidate, flags, mode);
-      if (candidate !== filePath || typeof flags !== "number" || !(flags & fsSync.constants.O_RDWR)) {
-        return handle;
-      }
-      return new Proxy(handle, {
-        get(target, property) {
-          if (property === "write") {
-            return async (buffer: Buffer, offset: number, length: number, position: number) => {
-              replacementWrites += 1;
-              if (replacementWrites === 1) {
-                await target.write(buffer, offset, 2, position);
-                throw Object.assign(new Error("simulated torn write"), { code: "EIO" });
-              }
-              return await target.write(buffer, offset, length, position);
-            };
-          }
-          if (property === "sync") {
-            return async () => {
-              syncs += 1;
-              await target.sync();
-            };
-          }
-          const value = Reflect.get(target, property);
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      }) as FileHandle;
-    };
-
-    await expect(
-      replaceFileAtomic({
-        filePath,
-        content: "replacement",
-        copyFallbackOnPermissionError: true,
-        copyFallbackRestore: "restore-original",
-        maxRestoreBytes: 1024,
-        fileSystem: {
-          promises: {
-            ...fs,
-            open,
-            rename: async () => {
-              throw Object.assign(new Error("rename denied"), { code: "EPERM" });
-            },
+  it.each(["restored", "restore-failed"] as const)(
+    "handles a torn copy-fallback write (%s)", async (cleanup) => {
+      const root = await tempRoot("fs-safe-atomic-restore-");
+      const filePath = path.join(root, "state.txt");
+      await fs.writeFile(filePath, "original");
+      let writes = 0;
+      let syncs = 0;
+      const open: typeof fs.open = async (candidate, flags, mode) => {
+        const handle = await fs.open(candidate, flags, mode);
+        if (candidate !== filePath || typeof flags !== "number" || !(flags & fsSync.constants.O_RDWR)) {
+          return handle;
+        }
+        return bindHandle(handle, {
+          write: (async (buffer: Buffer, offset: number, length: number, position: number) => {
+            if (++writes === 1 || cleanup === "restore-failed") {
+              await handle.write(buffer, offset, writes === 1 ? 2 : 1, position);
+              throw Object.assign(new Error(writes === 1 ? "write failed" : "restore failed"), { code: "EIO" });
+            }
+            return handle.write(buffer, offset, length, position);
+          }) as FileHandle["write"],
+          async sync() {
+            syncs++;
+            await handle.sync();
           },
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: "helper-failed",
-      details: { cleanup: "restored" },
-    });
+        });
+      };
 
-    expect(syncs).toBe(1);
-    await expect(fs.readFile(filePath, "utf8")).resolves.toBe("original");
-  });
-
-  it("reports a restore-failed double fault", async () => {
-    const root = await tempRoot("fs-safe-atomic-restore-failed-");
-    const filePath = path.join(root, "state.txt");
-    await fs.writeFile(filePath, "original", "utf8");
-    let writes = 0;
-    const open: typeof fs.open = async (candidate, flags, mode) => {
-      const handle = await fs.open(candidate, flags, mode);
-      if (candidate !== filePath || typeof flags !== "number" || !(flags & fsSync.constants.O_RDWR)) {
-        return handle;
+      await expect(replaceFileAtomic({
+        ...restoreOptions, filePath, fileSystem: { promises: { ...deniedPromises, open } },
+      })).rejects.toMatchObject({
+        code: "helper-failed",
+        details: { cleanup },
+        ...(cleanup === "restore-failed" ? { cause: expect.any(AggregateError) } : {}),
+      });
+      if (cleanup === "restored") {
+        expect(syncs).toBe(1);
+        await expect(fs.readFile(filePath, "utf8")).resolves.toBe("original");
       }
-      return new Proxy(handle, {
-        get(target, property) {
-          if (property === "write") {
-            return async (buffer: Buffer, offset: number, _length: number, position: number) => {
-              writes += 1;
-              await target.write(buffer, offset, writes === 1 ? 2 : 1, position);
-              throw Object.assign(new Error(writes === 1 ? "write failed" : "restore failed"), {
-                code: "EIO",
-              });
-            };
-          }
-          const value = Reflect.get(target, property);
-          return typeof value === "function" ? value.bind(target) : value;
-        },
-      }) as FileHandle;
-    };
-
-    await expect(
-      replaceFileAtomic({
-        filePath,
-        content: "replacement",
-        copyFallbackOnPermissionError: true,
-        copyFallbackRestore: "restore-original",
-        maxRestoreBytes: 1024,
-        fileSystem: {
-          promises: {
-            ...fs,
-            open,
-            rename: async () => {
-              throw Object.assign(new Error("rename denied"), { code: "EPERM" });
-            },
-          },
-        },
-      }),
-    ).rejects.toMatchObject({
-      code: "helper-failed",
-      details: { cleanup: "restore-failed" },
-      cause: expect.any(AggregateError),
-    });
-  });
+    },
+  );
 
   it("refuses an oversized restore snapshot before modifying the destination", async () => {
     const root = await tempRoot("fs-safe-atomic-restore-limit-");
     const filePath = path.join(root, "state.txt");
-    await fs.writeFile(filePath, "original", "utf8");
-
+    await fs.writeFile(filePath, "original");
     await expectFsSafeError(replaceFileAtomic({
-        filePath,
-        content: "new",
-        copyFallbackOnPermissionError: true,
-        copyFallbackRestore: "restore-original",
-        maxRestoreBytes: 3,
-        fileSystem: {
-          promises: {
-            ...fs,
-            rename: async () => {
-              throw Object.assign(new Error("rename denied"), { code: "EPERM" });
-            },
-          },
-        },
-      }), "too-large");
-
+      ...restoreOptions, filePath, content: "new", maxRestoreBytes: 3,
+      fileSystem: { promises: deniedPromises },
+    }), "too-large");
     await expect(fs.readFile(filePath, "utf8")).resolves.toBe("original");
   });
 
@@ -354,9 +262,7 @@ describe("atomic helpers", () => {
     let writes = 0;
     const fileSystem = {
       ...fsSync,
-      renameSync: () => {
-        throw Object.assign(new Error("rename denied"), { code: "EPERM" });
-      },
+      renameSync: renameDenied,
       openSync: ((candidate: fsSync.PathLike, flags: fsSync.OpenMode, mode?: fsSync.Mode) => {
         const fd = fsSync.openSync(candidate, flags, mode);
         if (candidate === filePath && typeof flags === "number" && (flags & fsSync.constants.O_RDWR)) {
@@ -378,12 +284,7 @@ describe("atomic helpers", () => {
 
     expect(() =>
       replaceFileAtomicSync({
-        filePath,
-        content: "replacement",
-        copyFallbackOnPermissionError: true,
-        copyFallbackRestore: "restore-original",
-        maxRestoreBytes: 1024,
-        fileSystem,
+        ...restoreOptions, filePath, fileSystem,
       }),
     ).toThrow(expect.objectContaining({
       code: "helper-failed",
@@ -398,24 +299,17 @@ describe("atomic helpers", () => {
     const outsidePath = path.join(root, "outside.txt");
     await fs.writeFile(outsidePath, "outside", "utf8");
     await fs.symlink(outsidePath, filePath);
-    const options = {
-      filePath,
-      content: "new",
-      copyFallbackOnPermissionError: true,
-      copyFallbackRestore: "restore-original",
-      maxRestoreBytes: 1024,
-    } as const;
-    const renameDenied = () => Object.assign(new Error("rename denied"), { code: "EPERM" });
+    const options = { ...restoreOptions, filePath, content: "new" };
     const message = "Refusing copy fallback through symlink destination";
     if (mode === "async") {
       await expect(replaceFileAtomic({
         ...options,
-        fileSystem: { promises: { ...fs, rename: async () => { throw renameDenied(); } } },
+        fileSystem: { promises: deniedPromises },
       })).rejects.toThrow(message);
     } else {
       expect(() => replaceFileAtomicSync({
         ...options,
-        fileSystem: { ...fsSync, renameSync: () => { throw renameDenied(); } },
+        fileSystem: { ...fsSync, renameSync: renameDenied },
       })).toThrow(message);
     }
 

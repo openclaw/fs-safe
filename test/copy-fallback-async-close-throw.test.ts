@@ -4,20 +4,14 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { FsSafeError } from "../src/errors.js";
 import { replaceFileAtomic, type ReplaceFileAtomicFileSystem } from "../src/atomic.js";
+import { FAILURE_VALUES } from "./helpers/atomic-settlement.js";
 import { useTempDirs } from "./helpers/vitest.js";
 import { bindHandle } from "./helpers/file-handle-proxy.js";
 
 const { tempRoot } = useTempDirs();
 const PRIMARY_FAILURES = [
   { label: "Error with cause", value: new FsSafeError("path-mismatch", "primary admission failure", { cause: new Error("primary cause") }) },
-  { label: "undefined", value: undefined },
-  { label: "null", value: null },
-  { label: "false", value: false },
-  { label: "zero", value: 0 },
-  { label: "negative zero", value: -0 },
-  { label: "bigint zero", value: 0n },
-  { label: "empty string", value: "" },
-  { label: "NaN", value: Number.NaN },
+  ...FAILURE_VALUES.filter(({ value }) => !value),
 ] as const;
 const PHASES = ["source-admission", "source-read", "hardlink-admission", "restore-admission"] as const;
 type Phase = typeof PHASES[number];
