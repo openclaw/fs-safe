@@ -2,31 +2,12 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { observeClose, observeStreams, onDirectoryOpen } from "./root-directory-stream-fixture.js";
 import { root, type RootEntriesOptions } from "../src/root.js";
 import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 afterEach(() => vi.restoreAllMocks());
-
-function observeStreams() {
-  const calls = { read: 0, close: 0 };
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
-    const read = handle.read.bind(handle);
-    vi.spyOn(handle, "read").mockImplementation(async () => {
-      calls.read += 1;
-      return await read();
-    });
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      calls.close += 1;
-      await close();
-    });
-    return handle;
-  });
-  return calls;
-}
 
 it.each(["filesystem", "sorted"] as const)("observes one directory without descending in %s order", async (order) => {
   const directory = await tempRoot("fs-safe-entries-");
@@ -177,11 +158,9 @@ it("settles cancellation during bounded sorted-name collection and closes the st
   const capability = await root(directory);
   const controller = new AbortController();
   const refusal = new Error("cancelled during directory read");
-  const opendir = fs.opendir.bind(fs);
   let closed = false;
   let settled = false;
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
+  onDirectoryOpen(handle => {
     const read = handle.read.bind(handle);
     vi.spyOn(handle, "read").mockImplementation(async () => {
       const entry = await read();
@@ -189,12 +168,7 @@ it("settles cancellation during bounded sorted-name collection and closes the st
       settled = true;
       return entry;
     });
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      await close();
-      closed = true;
-    });
-    return handle;
+    observeClose(handle, () => { closed = true; });
   });
   await expect(Array.fromAsync(capability.entries("", { order: "sorted", maxEntries: 2, signal: controller.signal })))
     .rejects.toBe(refusal);
@@ -209,16 +183,7 @@ it("retains an iteration failure when directory disposal also fails", async () =
   const controller = new AbortController();
   const refusal = new Error("cancelled");
   const closeFailure = new Error("close failed");
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      await close();
-      throw closeFailure;
-    });
-    return handle;
-  });
+  onDirectoryOpen(handle => observeClose(handle, () => { throw closeFailure; }));
   const iterator = capability.entries("", { signal: controller.signal });
   await iterator.next();
   controller.abort(refusal);

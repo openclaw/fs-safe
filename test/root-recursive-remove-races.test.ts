@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { failDirectoryClose, observeClose, onDirectoryOpen } from "./root-directory-stream-fixture.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { FsSafeError } from "../src/errors.js";
 import { root } from "../src/root.js";
@@ -43,12 +44,8 @@ it.each(["authority", "abort"] as const)("settles an admitted unlink and stops a
     await new Promise<void>(resolve => setImmediate(resolve));
     settled = true;
   });
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => { await close(); closed += 1; });
-    return handle;
+  onDirectoryOpen(handle => {
+    observeClose(handle, () => { closed += 1; });
   });
   await expect(scoped.remove("tree", {
     recursive: true,
@@ -223,16 +220,13 @@ it("rejects a replacement after a tolerated missing directory observation", asyn
 
 it("keeps collected children when a missing read leaves the directory present", async () => {
   const { tree, scoped } = await fixture();
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
+  onDirectoryOpen(handle => {
     const read = handle.read.bind(handle);
     let reads = 0;
     vi.spyOn(handle, "read").mockImplementation(async () => {
       if (++reads === 2) throw Object.assign(new Error("directory read disappeared"), { code: "ENOENT" });
       return await read();
     });
-    return handle;
   });
 
   await expect(scoped.remove("tree", { recursive: true, order: "sorted", force: true }))
@@ -263,9 +257,7 @@ it.each(["replaced", "symlink", "missing"] as const)("refuses a %s ancestor afte
   await fs.writeFile(path.join(outside, "first"), "outside");
   const saved = path.join(directory, "saved");
   let changed = false;
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
+  onDirectoryOpen(handle => {
     const read = handle.read.bind(handle);
     vi.spyOn(handle, "read").mockImplementation(async () => {
       const entry = await read();
@@ -281,7 +273,6 @@ it.each(["replaced", "symlink", "missing"] as const)("refuses a %s ancestor afte
       }
       return entry;
     });
-    return handle;
   });
   await expect(scoped.remove("tree", { recursive: true, force: true })).rejects.toMatchObject({ code: "path-mismatch" });
   expect(changed).toBe(true);
@@ -416,22 +407,14 @@ it.each(["abort", "read", "missing-read-abort", "close"] as const)("retains disp
   const primary = Object.assign(new Error("operation failed"), { code: "EACCES" });
   const closeFailure = Object.assign(new Error("close failed"), { code: "EIO" });
   let closeAttempts = 0;
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => {
-      closeAttempts += 1;
-      await close();
-      throw closeFailure;
-    });
+  onDirectoryOpen(handle => {
+    failDirectoryClose(handle, closeFailure, () => { closeAttempts += 1; });
     if (failure === "abort") controller.abort(primary);
     if (failure === "read") vi.spyOn(handle, "read").mockRejectedValueOnce(primary);
     if (failure === "missing-read-abort") vi.spyOn(handle, "read").mockImplementationOnce(async () => {
       controller.abort(primary);
       throw Object.assign(new Error("missing directory observation"), { code: "ENOENT" });
     });
-    return handle;
   });
   const pending = scoped.remove("tree", { recursive: true, force: failure === "missing-read-abort", signal: controller.signal });
   const normalizedClose = { code: "not-removable", cause: closeFailure };
