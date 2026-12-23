@@ -3,8 +3,8 @@ import path from "node:path";
 import { setImmediate as immediate, setTimeout as settle } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { root } from "../src/root.js";
-import * as native from "../src/watch-native.js";
-import type { NativeBinding } from "../src/native.js";
+import type * as native from "../src/watch-native.js";
+import { mockWatchHints } from "./helpers/watch-hints.js";
 import { __setFsSafeTestHooksForTest as hooks } from "../src/test-hooks.js";
 import { watch, type WatchInvalidation, type WatchSubscription } from "../src/watch.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
@@ -22,11 +22,8 @@ async function fixture() {
   await fs.writeFile(path.join(directory, "tree/b/file"), "before");
   await settle(1100);
   const capability = await root(directory);
-  vi.spyOn(native, "watchBinding").mockReturnValue({ watchRegister: () => 1, watchAdd() {}, watchConfigure() {},
-    watchEntries: () => ({ changed: false, directories: 0 }), watchUnregister() {},
-  } as unknown as NativeBinding);
   let emit!: (batch: native.NativeWatchBatch) => void;
-  hooks({ afterWatchBackendCreated: (_, callback) => { emit = callback; } });
+  mockWatchHints(callback => { emit = callback; });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const values: WatchInvalidation[] = [];
   let complete: (() => void) | undefined;

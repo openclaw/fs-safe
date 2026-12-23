@@ -1,5 +1,10 @@
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { FsSafeError } from "../src/errors.js";
+import { createSuppressedError } from "../src/suppressed-error.js";
+import { encodeWatchError, decodeWatchError } from "../src/watch-io-error.js";
+import { rootHandleContext } from "../src/root-handle-context.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { root } from "../src/root.js";
 import { watch, type WatchSubscription } from "../src/watch.js";
@@ -53,4 +58,42 @@ it("does not treat other descriptor syscalls as path churn", () => {
   expect(isWatchPathError(descriptorRace("read"))).toBe(false);
   expect(isWatchPathError(descriptorRace("lstat"))).toBe(false);
   expect(isWatchPathError(descriptorRace())).toBe(true);
+});
+
+it.each(["realpath", "lstat"])("preserves the %s syscall for bounded retry classification", syscall => {
+  const error = descriptorRace(syscall);
+  expect(decodeWatchError(structuredClone(encodeWatchError(error)))).toMatchObject({ code: "EBADF", syscall });
+});
+
+it("retains both scan and retirement failures across the worker boundary", () => {
+  const scan = new FsSafeError("path-mismatch", "directory replaced", { details: { operation: "scan" }, cause: new Error("identity") });
+  const close = Object.assign(new Error("close failed"), { code: "EIO" });
+  const wire = structuredClone(encodeWatchError(createSuppressedError(close, scan, "scan and close failed")));
+  const decoded = decodeWatchError(wire) as Error & { error: unknown; suppressed: FsSafeError };
+  expect(decoded).toMatchObject({ name: "SuppressedError", message: "scan and close failed",
+    error: { message: "close failed", code: "EIO" }, suppressed: { code: "path-mismatch", details: { operation: "scan" }, cause: { message: "identity" } } });
+  expect(decoded.suppressed).toBeInstanceOf(FsSafeError);
+});
+
+it("classifies a Root disappearing between watch observations as an identity failure", async () => {
+  const parent = await tempRoot("watch-root-observation-");
+  const directory = path.join(parent, "authority");
+  const moved = path.join(parent, "original");
+  await fs.mkdir(directory);
+  const context = rootHandleContext(await root(directory));
+  const lstat = fsSync.lstatSync;
+  let observations = 0;
+  vi.spyOn(fsSync, "lstatSync").mockImplementation(((file: fsSync.PathLike, options: unknown) => {
+    if (String(file).endsWith(path.sep + "authority") && ++observations === 2) {
+      fsSync.renameSync(directory, moved);
+    }
+    return lstat(file, options as never);
+  }) as typeof fsSync.lstatSync);
+
+  await expect(io.checkWatchRoot(context)).rejects.toMatchObject({
+    code: "path-mismatch", cause: { code: "ENOENT" },
+  });
+  expect(observations).toBeGreaterThanOrEqual(2);
+  expect(fsSync.existsSync(moved)).toBe(true);
+  expect(fsSync.existsSync(directory)).toBe(false);
 });
