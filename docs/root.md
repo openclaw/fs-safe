@@ -145,6 +145,8 @@ group includes every other-user permission. It writes the observed IDs to the
 destination, including an existing destination whose observed policy already
 matches. A mismatched destination remains untouched. The source is never
 normalized or changed, including when both paths name the same directory.
+The caller must be able to retain the observed owner and any setgid policy;
+otherwise the operation fails before changing an existing destination.
 This mode is intended only for migration-owned directories and can narrow
 historically ambiguous ownership; use the default when exact stored ownership
 must be retained. Other filesystems and unsupported policies fail explicitly.

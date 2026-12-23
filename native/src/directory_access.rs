@@ -228,6 +228,30 @@ pub fn directory_access_equals(env: Env, source: i32, target: i32) -> Result<boo
 }
 
 #[cfg(target_os = "macos")]
+fn require_restorable_observed_access(access: &Access) -> NativeResult<()> {
+    let uid = unsafe { libc::geteuid() };
+    if uid == 0 {
+        return Ok(());
+    }
+    if access.uid != uid {
+        return Err(native_error("EACCES", "caller does not own the observed directory policy"));
+    }
+    if access.mode & 0o2000 == 0 || access.gid == unsafe { libc::getegid() } {
+        return Ok(());
+    }
+    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
+    if count < 0 {
+        return Err(native_error("EACCES", "cannot verify directory group membership"));
+    }
+    let mut groups = vec![0 as libc::gid_t; count as usize];
+    let length = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
+    if length < 0 || length as usize > groups.len() || !groups[..length as usize].contains(&access.gid) {
+        return Err(native_error("EACCES", "caller cannot retain the directory setgid policy"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
 fn preserve_observed(source: i32, target: i32, match_existing: bool) -> NativeResult<bool> {
     nonnegative_fd(source, "directory access source")?;
     nonnegative_fd(target, "directory access target")?;
@@ -241,6 +265,7 @@ fn preserve_observed(source: i32, target: i32, match_existing: bool) -> NativeRe
     if source_identity.st_dev == target_identity.st_dev && source_identity.st_ino == target_identity.st_ino {
         return Ok(true);
     }
+    require_restorable_observed_access(&access)?;
     if !match_existing {
         copy(source, target, true)?;
     } else {

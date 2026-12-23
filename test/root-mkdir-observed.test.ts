@@ -22,8 +22,8 @@ function access(pathname: string) {
 }
 
 function storedAccess(pathname: string) {
-  const [uid, gid, mode] = execFileSync("sudo", ["-n", "/usr/bin/stat", "-f", "%u:%g:%Lp", pathname], { encoding: "utf8" }).trim().split(":");
-  return { uid: Number(uid), gid: Number(gid), mode: Number.parseInt(mode!, 8) };
+  const [uid, gid, mode] = execFileSync("sudo", ["-n", "/usr/bin/stat", "-f", "%u:%g:%p", pathname], { encoding: "utf8" }).trim().split(":");
+  return { uid: Number(uid), gid: Number(gid), mode: Number.parseInt(mode!, 8) & 0o7777 };
 }
 
 it.runIf(available && !darwin)("rejects caller-observed access outside supported APFS", async () => {
@@ -120,5 +120,24 @@ describe.skipIf(!available || !darwin)("caller-observed directory access", () =>
     const scoped = await root(directory);
     await expect(scoped.mkdir("target", { accessFrom: observed("source") })).rejects.toMatchObject({ code: "permission-unverified" });
     expect(storedAccess(target)).toEqual(before);
+  });
+
+  it.runIf(privilegedProof)("rejects an unretainable setgid policy before changing a matching destination", async () => {
+    const directory = await temporary.tempRoot("fs-safe-observed-foreign-group-");
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    const groups = new Set([process.getegid!(), ...process.getgroups!()]);
+    const gid = [12345, 23456, 34567].find(candidate => !groups.has(candidate))!;
+    expect(gid).toBeDefined();
+    for (const pathname of [source, target]) {
+      fs.mkdirSync(pathname);
+      execFileSync("sudo", ["-n", "chown", `99:${gid}`, pathname]);
+      execFileSync("sudo", ["-n", "chmod", "2770", pathname]);
+    }
+    const before = storedAccess(target);
+    const scoped = await root(directory);
+    await expect(scoped.mkdir("target", { accessFrom: observed("source") })).rejects.toMatchObject({ code: "permission-denied" });
+    expect(storedAccess(target)).toEqual(before);
+    expect(storedAccess(source)).toEqual(before);
   });
 });
