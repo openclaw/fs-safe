@@ -23,7 +23,7 @@ import { createStagedFileReceipt, stagedFailure } from "./staged-file-settlement
 import { noReplaceUnavailable, rememberNoReplaceUnavailable } from "./native-noreplace.js";
 import { isFsSafeNativeRequired } from "./native-config.js";
 import { restoreCopyMetadata } from "./copy-metadata.js";
-import { annotateReadOnlyOpenError } from "./file-open-error.js";
+import { annotateNativeOpenError } from "./file-open-error.js";
 import { hasErrorCode } from "./file-cleanup.js";
 import { reopenRecoveredNativeFile, assertRecoveredPublication, recoverAfterHiddenRenameSync, shouldPrepareDrvfsRecovery, mayPrepareDrvfsRecoveryAtFd } from "./publication-recovery.js";
 
@@ -242,7 +242,7 @@ class NativeStagedFile implements StagedFile {
         try {
           state.fileFd = await this.#owner.binding.createStagedFile(this.#owner.parentFd, this.#owner.name);
         } catch (error) {
-          annotateReadOnlyOpenError(error, path.join(this.#owner.directory.realPath, this.#owner.name));
+          annotateNativeOpenError(error, path.join(this.#owner.directory.realPath, this.#owner.name));
           throw error;
         }
       }

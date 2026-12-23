@@ -21,6 +21,7 @@ pub struct NativeFileCopyResult {
     pub method: String,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    pub error_errno: Option<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -50,14 +51,15 @@ impl CreatedCopy {
     }
 
     fn release(mut self) -> NativeFileCopyResult {
-        let (error_code, error_message) = self.error.take().map_or((None, None), |error| {
-            (Some(error.status), Some(error.reason))
+        let (error_code, error_message, error_errno) = self.error.take().map_or((None, None, None), |error| {
+            (Some(error.status), Some(error.reason), error.errno)
         });
         NativeFileCopyResult {
             fd: self.target.take().unwrap().into_raw_fd(),
             method: self.method.to_owned(),
             error_code,
             error_message,
+            error_errno,
         }
     }
 }
@@ -167,13 +169,10 @@ impl FileCopyTask {
             (target, "clone")
         } else {
             self.check_cancelled()?;
-            let target = rustix::fs::openat(
-                &parent,
-                self.name.as_str(),
-                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_bits_retain(0o600),
-            )
-            .map_err(|error| os_error(error, "create copy stage"))?;
+            let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let target = rustix::fs::openat(&parent, self.name.as_str(), flags, Mode::from_bits_retain(0o600))
+                .map_err(|error| os_error(error, "create copy stage")
+                    .with_open_context(&self.name, "createCopyStage", flags.bits() as i32))?;
             (target, "copy")
         };
         let mut created = CreatedCopy {

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalizeBudgetSyscalls, isRuntimeClockProbe } from "./native-call-budget-trace.mjs";
+import { canonicalizeBudgetSyscalls, isRuntimeCpuProbe } from "./native-call-budget-trace.mjs";
 
 const script = fileURLToPath(import.meta.url);
 const operation = process.argv.includes("--operation") ? process.argv[process.argv.indexOf("--operation") + 1] : "mkdir";
@@ -107,7 +107,7 @@ if (process.argv.includes("--child")) {
           if (current) counts[current] = {};
           continue;
         }
-        if (!current || /anon_inode:\[(?:eventfd|eventpoll)\]|pipe:\[/.test(line) || isRuntimeClockProbe(line)) continue;
+        if (!current || /anon_inode:\[(?:eventfd|eventpoll)\]|pipe:\[/.test(line) || isRuntimeCpuProbe(line)) continue;
         const syscall = /^\d+\s+(\w+)\(/.exec(line)?.[1];
         if ((syscall === "read" || syscall === "write") && !/\(\d+<\//.test(line)) continue;
         if (syscall) counts[current][syscall] = (counts[current][syscall] ?? 0) + 1;

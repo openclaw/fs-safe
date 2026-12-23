@@ -2,33 +2,33 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { platform } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { describe, expect, it, vi } from "vitest";
+import { useCleanupFixture, bundledCleanupBinding } from "./helpers/temp-workspace.js";
+import { configureFsSafeNative } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
 import * as nativeHelpers from "../src/native.js";
-import { tempWorkspace, tempWorkspaceSync, withTempWorkspace, withTempWorkspaceSync } from "../src/temp.js";
+import { tempWorkspace, tempWorkspaceSync, withTempWorkspace, withTempWorkspaceSync, type TempWorkspaceOptions } from "../src/temp.js";
 import * as cleanup from "../src/temp-cleanup.js";
 import { TempWorkspaceRetainedChild } from "../src/temp-workspace-descriptor.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
 import { mockCleanupBinding } from "./helpers/cleanup-binding.js";
 
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch {
-  // Native CI builds the binding; fallback behavior remains testable without it.
-}
-const { tempRoot } = useRealTempDirs();
+const native = bundledCleanupBinding();
+const { tempRoot } = useCleanupFixture();
 const bunPosix = Boolean(process.versions.bun) && ["darwin", "linux"].includes(platform());
 
 // Only the readable root is canonicalized; restrictive child modes stay real.
 function canonicalizeFixtureRoot(pathname: string) {
   return { path: fsSync.realpathSync(pathname) };
+}
+
+function expectNoNativeRemoval(binding: ReturnType<typeof mockCleanupBinding>) {
+  expect(binding.renameNoReplace).not.toHaveBeenCalled();
+  expect(binding.removeOwnedTree).not.toHaveBeenCalled();
+  expect(binding.removeOwnedTreeSync).not.toHaveBeenCalled();
 }
 
 function unavailableCleanupBinding(result: "missing" | "false" | "throws") {
@@ -40,15 +40,17 @@ function unavailableCleanupBinding(result: "missing" | "false" | "throws") {
   return { ...mockCleanupBinding(probe), canonicalizePath: canonicalizeFixtureRoot };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanup.__cleanupRegisteredTempPathsForTest();
-  __resetNativeLoaderForTest();
-  __resetFsSafeNativeConfigForTest();
-});
-
 for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
   describe(`${variant} workspace cleanup capability`, () => {
+    async function expectCleaned(created: Awaited<ReturnType<typeof create>>) {
+      if (typeof created === "object") {
+        expect(await created.cleanup()).toBe("removed");
+        expect(await created.cleanup()).toBe("missing");
+      } else {
+        expect(created).toBe("done");
+      }
+    }
+
     async function create(
       rootDir: string,
       run: (dir: string) => void,
@@ -112,13 +114,8 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
         const workspace = typeof created === "object" ? created : undefined;
         const dir = workspace?.dir ?? callbackDir;
         expect(dir).not.toBe("");
-        if (workspace) {
-          await fs.writeFile(path.join(workspace.dir, "owned.txt"), "owned");
-          expect(await workspace.cleanup()).toBe("removed");
-          expect(await workspace.cleanup()).toBe("missing");
-        } else {
-          expect(created).toBe("done");
-        }
+        if (workspace) await fs.writeFile(path.join(workspace.dir, "owned.txt"), "owned");
+        await expectCleaned(created);
         await expect(fs.lstat(dir)).rejects.toMatchObject({ code: "ENOENT" });
         expect(loader).toHaveBeenCalledTimes(availability === "off" ? 0 : 1);
       },
@@ -145,12 +142,7 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
         expect(register).not.toHaveBeenCalled();
       } else {
         const created = await pending;
-        if (typeof created === "object") {
-          expect(await created.cleanup()).toBe("removed");
-          expect(await created.cleanup()).toBe("missing");
-        } else {
-          expect(created).toBe("done");
-        }
+        await expectCleaned(created);
         expect(run).toHaveBeenCalledTimes(1);
         expect(register).toHaveBeenCalledTimes(1);
       }
@@ -172,18 +164,11 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
             // A later probe result must not upgrade this workspace's authority.
             binding.ownedTreeRemovalAvailable?.mockReturnValue(true);
           });
-          if (typeof created === "object") {
-            expect(await created.cleanup()).toBe("removed");
-            expect(await created.cleanup()).toBe("missing");
-          } else {
-            expect(created).toBe("done");
-          }
+          await expectCleaned(created);
           if (binding.ownedTreeRemovalAvailable) {
             expect(binding.ownedTreeRemovalAvailable).toHaveBeenCalledTimes(1);
           }
-          expect(binding.renameNoReplace).not.toHaveBeenCalled();
-          expect(binding.removeOwnedTree).not.toHaveBeenCalled();
-          expect(binding.removeOwnedTreeSync).not.toHaveBeenCalled();
+          expectNoNativeRemoval(binding);
           expect(await fs.readdir(rootDir)).toEqual([]);
         },
       );
@@ -215,12 +200,17 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
           if (binding.ownedTreeRemovalAvailable) {
             expect(binding.ownedTreeRemovalAvailable).toHaveBeenCalledExactlyOnceWith(parentFd);
           }
-          expect(binding.renameNoReplace).not.toHaveBeenCalled();
-          expect(binding.removeOwnedTree).not.toHaveBeenCalled();
-          expect(binding.removeOwnedTreeSync).not.toHaveBeenCalled();
+          expectNoNativeRemoval(binding);
           expect(await fs.readdir(rootDir)).toEqual([]);
         },
       );
+    }
+
+    async function attempt(options: TempWorkspaceOptions, run: () => void = () => {}) {
+      if (variant === "async") return await tempWorkspace(options);
+      if (variant === "sync") return tempWorkspaceSync(options);
+      if (variant === "with-async") return await withTempWorkspace(options, async () => run());
+      return withTempWorkspaceSync(options, () => run());
     }
 
     it("rejects invalid cleanup safety before filesystem mutation", async () => {
@@ -232,13 +222,7 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
         dirMode: 0,
         cleanupSafety: "unexpected" as never,
       };
-      const operation = async () => {
-        if (variant === "async") return await tempWorkspace(options);
-        if (variant === "sync") return tempWorkspaceSync(options);
-        if (variant === "with-async") return await withTempWorkspace(options, async () => undefined);
-        return withTempWorkspaceSync(options, () => undefined);
-      };
-      await expect(operation()).rejects.toThrow("cleanupSafety must be compatible or require-bounded");
+      await expect(attempt(options)).rejects.toThrow("cleanupSafety must be compatible or require-bounded");
       await expect(fs.lstat(rootDir)).rejects.toMatchObject({ code: "ENOENT" });
     });
 
@@ -277,9 +261,7 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
           expect(binding.canonicalizePath).not.toHaveBeenCalled();
         }
         expect(binding.ownedTreeRemovalAvailable).not.toHaveBeenCalled();
-        expect(binding.renameNoReplace).not.toHaveBeenCalled();
-        expect(binding.removeOwnedTree).not.toHaveBeenCalled();
-        expect(binding.removeOwnedTreeSync).not.toHaveBeenCalled();
+        expectNoNativeRemoval(binding);
         expect(await fs.readdir(rootDir)).toEqual([]);
       },
     );
@@ -300,13 +282,7 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
       configureFsSafeNative({ mode: "off" });
       const options = { rootDir, prefix: "workspace-", cleanupSafety: "require-bounded" as const };
       const run = vi.fn();
-      const operation = async () => {
-        if (variant === "async") return await tempWorkspace(options);
-        if (variant === "sync") return tempWorkspaceSync(options);
-        if (variant === "with-async") return await withTempWorkspace(options, async () => run());
-        return withTempWorkspaceSync(options, () => run());
-      };
-      await expect(operation()).rejects.toMatchObject({
+      await expect(attempt(options, run)).rejects.toMatchObject({
         name: "FsSafeError",
         code: "helper-unavailable",
       });
@@ -327,13 +303,7 @@ for (const variant of ["async", "sync", "with-async", "with-sync"] as const) {
         return open(name, ...args);
       });
       const options = { rootDir, prefix: "workspace-", cleanupSafety: "require-bounded" as const };
-      const operation = async () => {
-        if (variant === "async") return await tempWorkspace(options);
-        if (variant === "sync") return tempWorkspaceSync(options);
-        if (variant === "with-async") return await withTempWorkspace(options, async () => undefined);
-        return withTempWorkspaceSync(options, () => undefined);
-      };
-      await expect(operation()).rejects.toMatchObject({
+      await expect(attempt(options)).rejects.toMatchObject({
         name: "FsSafeError",
         code: "helper-unavailable",
       });
@@ -375,9 +345,7 @@ for (const variant of ["async", "sync"] as const) {
         expect(await workspace.cleanup()).toBe("removed");
         expect(rm).toHaveBeenCalledTimes(variant === "async" ? 1 : 0);
         expect(rmSync).toHaveBeenCalledTimes(variant === "sync" ? 1 : 0);
-        expect(binding.renameNoReplace).not.toHaveBeenCalled();
-        expect(binding.removeOwnedTree).not.toHaveBeenCalled();
-        expect(binding.removeOwnedTreeSync).not.toHaveBeenCalled();
+        expectNoNativeRemoval(binding);
         expect(await fs.readdir(rootDir)).toEqual([]);
       },
     );

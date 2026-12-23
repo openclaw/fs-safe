@@ -3,7 +3,7 @@ import path from "node:path";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
 import { getNativeBinding, type NativeBinding } from "./native.js";
 import { captureNativeFdClose } from "./native-binding.js";
-import { annotateReadOnlyOpenError } from "./file-open-error.js";
+import { annotateNativeOpenError } from "./file-open-error.js";
 
 export type NativeFileHandle = {
   readonly fd: number;
@@ -80,11 +80,7 @@ export async function createNativeExclusiveFile(
       // The parent open above and every post-create operation remain untagged.
       // Only this exclusive-open failure has enough provenance for a caller to
       // classify a Windows lock-file denial without swallowing setup failures.
-      const openError = error as NodeJS.ErrnoException;
-      if (process.platform === "win32" && openError.code === "EPERM") {
-        openError.path = targetPath;
-      }
-      annotateReadOnlyOpenError(error, targetPath);
+      annotateNativeOpenError(error, targetPath);
       throw error;
     }
     fd = opened.fd;

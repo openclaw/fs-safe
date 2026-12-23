@@ -4,7 +4,7 @@ import path from "node:path";
 import { assertSyncDirectoryGuard, type AnyAsyncDirectoryGuard } from "./directory-guard.js";
 import { createSuppressedError } from "./suppressed-error.js";
 import { FsSafeError } from "./errors.js";
-import { annotateReadOnlyOpenError } from "./file-open-error.js";
+import { annotateNativeOpenError } from "./file-open-error.js";
 import { recordFileObservationFailure } from "./file-observation.js";
 import { captureNativeFdClose } from "./native-binding.js";
 import { nativeOpenFlags } from "./native-operations.js";
@@ -51,7 +51,7 @@ async function writeAtParent(
   const created = await createSidecarFile(target, raw, async pathname => {
     assertCurrent();
     const failedOpen = (error: unknown): never => {
-      if (native) annotateReadOnlyOpenError(error, pathname);
+      if (native) annotateNativeOpenError(error, pathname);
       if (isTransientLockFileDenial(error, pathname)) recordFileObservationFailure(error, `sidecar-create-denial:${target}`);
       if (pathname === target) onConflict(error);
       throw error;
@@ -77,10 +77,6 @@ async function writeAtParent(
         : native.binding.openBeneath!(native.fd, path.basename(pathname),
           nativeOpenFlags(fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_EXCL)).fd;
     } catch (error) {
-      const failure = error as NodeJS.ErrnoException;
-      if (process.platform === "win32" && failure?.code === "EPERM" && failure.path === undefined) {
-        try { failure.path = pathname; } catch { /* Keep immutable native diagnostics. */ }
-      }
       return failedOpen(error);
     }
     return {

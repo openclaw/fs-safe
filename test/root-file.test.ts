@@ -153,20 +153,17 @@ describe("root-file", () => {
     expect(openPinnedFileSyncMock).not.toHaveBeenCalled();
   });
 
+  function rejectPinnedOpen() {
+    openPinnedFileSyncMock.mockReturnValue({ ok: false, reason: "validation", error: new Error("finished") });
+  }
+
   it("snapshots every async option before boundary resolution yields", async () => {
     const gate = Promise.withResolvers<void>();
     resolveRootPathMock.mockImplementation(async () => {
       await gate.promise;
-      return {
-        canonicalPath: "/real/value",
-        rootCanonicalPath: "/real/root",
-      };
+      return { canonicalPath: "/real/value", rootCanonicalPath: "/real/root" };
     });
-    openPinnedFileSyncMock.mockReturnValue({
-      ok: false,
-      reason: "validation",
-      error: new Error("finished"),
-    });
+    rejectPinnedOpen();
     const aliasPolicy = {
       allowFinalSymlinkForUnlink: true,
       allowFinalHardlinkForUnlink: false,
@@ -222,42 +219,22 @@ describe("root-file", () => {
   });
 
   it("preserves async getter failure categories while snapshotting", async () => {
+    const params = { absolutePath: "/input/value", rootPath: "/input/root", boundaryLabel: "fixture" };
     const policyFailure = new Error("policy getter failed");
     const policyResult = await openRootFile({
-      absolutePath: "/input/value",
-      rootPath: "/input/root",
-      boundaryLabel: "fixture",
-      get aliasPolicy() {
-        throw policyFailure;
-      },
+      ...params, get aliasPolicy(): never { throw policyFailure; },
     });
-    expect(policyResult).toEqual({
-      ok: false,
-      reason: "validation",
-      error: policyFailure,
-    });
+    expect(policyResult).toEqual({ ok: false, reason: "validation", error: policyFailure });
 
     const openFailure = new Error("open getter failed");
     await expect(openRootFile({
-      absolutePath: "/input/value",
-      rootPath: "/input/root",
-      boundaryLabel: "fixture",
-      get maxBytes(): number {
-        throw openFailure;
-      },
+      ...params, get maxBytes(): never { throw openFailure; },
     })).rejects.toBe(openFailure);
   });
 
   it("reads async option getters once and shallow-snapshots alias policy", async () => {
-    resolveRootPathMock.mockResolvedValue({
-      canonicalPath: "/real/value",
-      rootCanonicalPath: "/real/root",
-    });
-    openPinnedFileSyncMock.mockReturnValue({
-      ok: false,
-      reason: "validation",
-      error: new Error("finished"),
-    });
+    resolveRootPathMock.mockResolvedValue({ canonicalPath: "/real/value", rootCanonicalPath: "/real/root" });
+    rejectPinnedOpen();
     function countReads<T extends object>(values: T) {
       const reads = new Map<PropertyKey, number>();
       const proxy = new Proxy(values, {
@@ -296,30 +273,16 @@ describe("root-file", () => {
   });
 
   it("matches boundary file failures by reason with fallback support", () => {
-    const missing = matchRootFileOpenFailure(
-      { ok: false, reason: "path", error: new Error("missing") },
-      {
-        path: () => "missing",
-        fallback: () => "fallback",
-      },
-    );
-    const io = matchRootFileOpenFailure(
-      { ok: false, reason: "io", error: new Error("io") },
-      {
-        io: () => "io",
-        fallback: () => "fallback",
-      },
-    );
-    const validation = matchRootFileOpenFailure(
+    for (const [reason, result] of [["path", "missing"], ["io", "io"]] as const) {
+      const failure = { ok: false, reason, error: new Error(result) } as const;
+      expect(matchRootFileOpenFailure(failure, {
+        [reason]: () => result, fallback: () => "fallback",
+      })).toBe(result);
+    }
+    expect(matchRootFileOpenFailure(
       { ok: false, reason: "validation", error: new Error("blocked") },
-      {
-        fallback: (failure) => failure.reason,
-      },
-    );
-
-    expect(missing).toBe("missing");
-    expect(io).toBe("io");
-    expect(validation).toBe("validation");
+      { fallback: failure => failure.reason },
+    )).toBe("validation");
   });
 
   it.each(["path", "validation", "io"] as const)("reads the selected %s handler once", (reason) => {

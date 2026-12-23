@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+- Show the attempted path and preserve OS error numbers when native file opens and writes fail, including lock creation in a non-writable directory.
+- Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
+- Keep the selected `accessFrom` policy in `mkdir` and `ensureRoot`, and reject conflicting `private: true` even when inherited.
 - Keep the event loop responsive while asynchronous file locks flush their private staging files.
 - Prevent `accessFrom` from leaking an open directory descriptor if a metadata read fails.
 - Apply normal `mkdir` path checks to both `accessFrom` paths before creating parents and keep literal `./~/` directories intact.
-- Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
+- Preserve directory creation, verification, and sync errors when closing a directory descriptor also fails.
 
 ## 0.30.0 - 2026-12-23
 

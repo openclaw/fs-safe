@@ -1,47 +1,25 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import * as stores from "../src/file-store.js";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { describe, expect, it, vi } from "vitest";
 import {
-  __loadBundledNativeForTest,
-  __resetNativeLoaderForTest,
+  observeSyncOpen,
+  useCleanupFixture, bundledCleanupBinding, projectSafeIdentity,
+} from "./helpers/temp-workspace.js";
+import * as stores from "../src/file-store.js";
+import { configureFsSafeNative } from "../src/native-config.js";
+import {
   __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
 import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
-import { observeSyncOpen } from "./helpers/temp-workspace.js";
 import * as cleanup from "../src/remove-path.js";
 
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch {
-  // Native CI builds the binding; ordinary JavaScript lanes skip this suite.
-}
+const native = bundledCleanupBinding();
 const nativeCleanup = native && typeof native.removeOwnedTree === "function" &&
   typeof native.removeOwnedTreeSync === "function";
-const { tempRoot } = useRealTempDirs();
-type SafeIdentity = Readonly<{ dev: number; ino: number }>;
-
-function projectSafeIdentity(
-  stat: { dev: number | bigint; ino: number | bigint },
-  identity: SafeIdentity,
-): void {
-  stat.dev = typeof stat.dev === "bigint" ? BigInt(identity.dev) : identity.dev;
-  stat.ino = typeof stat.ino === "bigint" ? BigInt(identity.ino) : identity.ino;
-}
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  __cleanupRegisteredTempPathsForTest();
-  __resetNativeLoaderForTest();
-  __resetFsSafeNativeConfigForTest();
-});
-
+const { tempRoot } = useCleanupFixture();
 describe.runIf(nativeCleanup).each(["async", "sync"] as const)("%s workspace cleanup admission", (variant) => {
   async function create(rootDir: string) {
     const options = { rootDir, prefix: "workspace-" };
@@ -163,7 +141,7 @@ describe.each(["async", "sync"] as const)("%s compatible cleanup receipt reuse",
     });
     const lstat = fsSync.lstatSync.bind(fsSync);
     vi.spyOn(fsSync, "lstatSync").mockImplementation((name, statOptions) => {
-      const stat = lstat(name, statOptions);
+      const stat = lstat(name, statOptions)!;
       if (name === admittedRoot) {
         projectSafeIdentity(stat, identity);
         if (measuring) {

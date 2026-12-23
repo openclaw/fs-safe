@@ -162,37 +162,27 @@ it("falls back to a full guarded pass on a metadata error", async () => {
   expect(listing.mock.calls.length).toBe(33);
 });
 
-it("uses full scans on filesystems with coarse timestamps", async () => {
-  const original = fs.lstatSync;
-  vi.spyOn(fs, "lstatSync").mockImplementation(((name: fs.PathLike, options: { bigint?: boolean }) => {
-    const stat = original(name, options as { bigint: true });
-    if (typeof stat.mtimeNs === "bigint") {
-      stat.mtimeNs -= stat.mtimeNs % 1_000_000_000n;
-      stat.ctimeNs -= stat.ctimeNs % 1_000_000_000n;
-    }
-    return stat;
-  }) as typeof fs.lstatSync);
-  const { tick } = await fixture();
-  const listing = vi.spyOn(fsPromises, "opendir");
-  await tick();
-  expect(listing.mock.calls.length).toBe(33);
-});
-
-it("does not mistake one timestamp-aligned file for a coarse filesystem", async () => {
-  const original = fs.lstatSync;
-  vi.spyOn(fs, "lstatSync").mockImplementation(((name: fs.PathLike, options: { bigint?: boolean }) => {
-    const stat = original(name, options as { bigint: true });
-    if (String(name).endsWith(path.join("d4", "deep", "f1")) && typeof stat.mtimeNs === "bigint") {
-      stat.mtimeNs -= stat.mtimeNs % 1_000_000n;
-      stat.ctimeNs -= stat.ctimeNs % 1_000_000n;
-    }
-    return stat;
-  }) as typeof fs.lstatSync);
-  const { tick } = await fixture();
-  const listing = vi.spyOn(fsPromises, "opendir");
-  await tick();
-  expect(listing).not.toHaveBeenCalled();
-});
+for (const [title, precision, singleFile] of [
+  ["uses full scans on filesystems with coarse timestamps", 1_000_000_000n, false],
+  ["does not mistake one timestamp-aligned file for a coarse filesystem", 1_000_000n, true],
+] as const) {
+  it(title, async () => {
+    const original = fs.lstatSync;
+    vi.spyOn(fs, "lstatSync").mockImplementation(((name: fs.PathLike, options: { bigint?: boolean }) => {
+      const stat = original(name, options as { bigint: true });
+      if ((!singleFile || String(name).endsWith(path.join("d4", "deep", "f1"))) && typeof stat.mtimeNs === "bigint") {
+        stat.mtimeNs -= stat.mtimeNs % precision;
+        stat.ctimeNs -= stat.ctimeNs % precision;
+      }
+      return stat;
+    }) as typeof fs.lstatSync);
+    const { tick } = await fixture();
+    const listing = vi.spyOn(fsPromises, "opendir");
+    await tick();
+    if (singleFile) expect(listing).not.toHaveBeenCalled();
+    else expect(listing.mock.calls.length).toBe(33);
+  });
+}
 
 it("uses a full scan when an observed clock goes backwards", async () => {
   const { directory, tick } = await fixture();

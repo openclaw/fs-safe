@@ -1,7 +1,7 @@
 import type { Stats } from "node:fs";
 import fsSync from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertDirectoryIdentitySync,
   assertAsyncDirectoryGuard,
@@ -15,86 +15,48 @@ import {
   readDirectoryIdentity,
 } from "../src/directory-guard.js";
 import * as realpath from "../src/realpath.js";
+import { aliasError, useWindowsPlatform } from "./helpers/windows-alias.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
-const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-const aliasError = {
-  code: "invalid-path",
-  details: { reason: "windows-path-alias" },
-};
+const simulateWindows = useWindowsPlatform();
 
-function simulateWindows(): void {
-  Object.defineProperty(process, "platform", {
-    ...platformDescriptor,
-    value: "win32",
-  });
-}
-
-function withSingleReadFields(guard: AnyAsyncDirectoryGuard): {
-  guard: AnyAsyncDirectoryGuard;
-  reads: () => [number, number, number];
-} {
-  let dirReads = 0;
-  let realPathReads = 0;
-  let statReads = 0;
+function once<T>(name: string, value: () => T) {
+  let count = 0;
   return {
-    guard: {
-      get dir() {
-        dirReads += 1;
-        if (dirReads > 1) throw new Error("dir read more than once");
-        return guard.dir;
-      },
-      get realPath() {
-        realPathReads += 1;
-        if (realPathReads > 1) throw new Error("realPath read more than once");
-        return guard.realPath;
-      },
-      get stat() {
-        statReads += 1;
-        if (statReads > 1) throw new Error("stat read more than once");
-        return guard.stat;
-      },
+    get() {
+      if (++count > 1) throw new Error(`${name} read more than once`);
+      return value();
     },
-    reads: () => [dirReads, realPathReads, statReads],
+    reads: () => count,
   };
 }
 
-function withSingleReadIdentity(guard: AnyAsyncDirectoryGuard): {
-  guard: AnyAsyncDirectoryGuard;
-  reads: () => [number, number, number, number, number];
-} {
-  const expectedStat = guard.stat;
-  let devReads = 0;
-  let inoReads = 0;
-  const stat = Object.create(expectedStat) as AnyAsyncDirectoryGuard["stat"];
-  Object.defineProperties(stat, {
-    dev: {
-      get() {
-        devReads += 1;
-        if (devReads > 1) throw new Error("dev read more than once");
-        return expectedStat.dev;
-      },
+function withSingleReadFields(guard: AnyAsyncDirectoryGuard) {
+  const dir = once("dir", () => guard.dir);
+  const realPath = once("realPath", () => guard.realPath);
+  const stat = once("stat", () => guard.stat);
+  return {
+    guard: {
+      get dir() { return dir.get(); },
+      get realPath() { return realPath.get(); },
+      get stat() { return stat.get(); },
     },
-    ino: {
-      get() {
-        inoReads += 1;
-        if (inoReads > 1) throw new Error("ino read more than once");
-        return expectedStat.ino;
-      },
-    },
-  });
+    reads: () => [dir.reads(), realPath.reads(), stat.reads()],
+  };
+}
+
+function withSingleReadIdentity(guard: AnyAsyncDirectoryGuard) {
+  const expected = guard.stat;
+  const dev = once("dev", () => expected.dev);
+  const ino = once("ino", () => expected.ino);
+  const stat = Object.create(expected, { dev: { get: dev.get }, ino: { get: ino.get } }) as typeof expected;
   const wrapped = withSingleReadFields({ ...guard, stat });
   return {
     guard: wrapped.guard,
-    reads: () => [...wrapped.reads(), devReads, inoReads],
+    reads: () => [...wrapped.reads(), dev.reads(), ino.reads()],
   };
 }
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  Object.defineProperty(process, "platform", platformDescriptor);
-});
 
 describe("directory guard Windows pathname admission", () => {
   it("admits public identity paths before receipt access or filesystem work", async () => {

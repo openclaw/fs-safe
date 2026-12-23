@@ -21,21 +21,16 @@ import {
   writeJsonSync,
 } from "../src/json.js";
 import { useTempDirs } from "./helpers/vitest.js";
+import { aliasError } from "./helpers/windows-alias.js";
 
 const { tempRoot } = useTempDirs();
 
 function expectInvalidPath(run: () => unknown): void {
-  expect(run).toThrow(expect.objectContaining({
-    code: "invalid-path",
-    details: { reason: "windows-path-alias" },
-  }));
+  expect(run).toThrow(expect.objectContaining(aliasError));
 }
 
 async function expectInvalidPathAsync(operation: Promise<unknown>): Promise<void> {
-  await expect(operation).rejects.toMatchObject({
-    code: "invalid-path",
-    details: { reason: "windows-path-alias" },
-  });
+  await expect(operation).rejects.toMatchObject(aliasError);
 }
 
 describe.runIf(process.platform === "win32")("Windows JSON namespace aliases", () => {
@@ -73,10 +68,7 @@ describe.runIf(process.platform === "win32")("Windows JSON namespace aliases", (
         failure: {
           ok: false,
           reason: "validation",
-          error: {
-            code: "invalid-path",
-            details: { reason: "windows-path-alias" },
-          },
+          error: aliasError,
         },
       });
     }
