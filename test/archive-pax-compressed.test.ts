@@ -5,6 +5,7 @@ import { extractArchive, readArchiveEntry } from "../src/archive.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { writeArchive } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -28,10 +29,7 @@ describe.skipIf(!paxNative).each(["auto", "require"] as const)("PAX compressed n
 
   it.each(["tar-bzip2", "tar-zstd"] as const)("extracts and reads %s with effective budgets", async (kind) => {
     const root = await tempRoot("fs-safe-pax-compressed-");
-    const archivePath = path.join(root, "fixture.bin");
-    const destDir = path.join(root, "out");
-    await fs.mkdir(destDir);
-    await fs.writeFile(archivePath, Buffer.from(fixtures[kind], "base64"));
+    const { archivePath, destDir } = await writeArchive(root, "fixture.bin", Buffer.from(fixtures[kind], "base64"));
     await extractArchive({ archivePath, destDir, kind, timeoutMs: 10_000, limits: { maxMetaEntryBytes: 164, maxEntries: 2, maxEntryBytes: 700, maxExtractedBytes: 703 } });
     expect(await fs.readFile(path.join(destDir, "renamed"))).toEqual(Buffer.alloc(700, 0x61));
     expect(await fs.readFile(path.join(destDir, "sentinel"), "utf8")).toBe("end");
@@ -51,10 +49,7 @@ describe.skipIf(!paxNative).each(["auto", "require"] as const)("PAX compressed n
 
   it.each(["tar-bzip2", "tar-zstd"] as const)("charges only accepted %s payloads while bounding complete decoding", async (kind) => {
     const root = await tempRoot("fs-safe-pax-compressed-filter-");
-    const archivePath = path.join(root, "fixture.bin");
-    const destDir = path.join(root, "out");
-    await fs.mkdir(destDir);
-    await fs.writeFile(archivePath, Buffer.from(fixtures[kind], "base64"));
+    const { archivePath, destDir } = await writeArchive(root, "fixture.bin", Buffer.from(fixtures[kind], "base64"));
     const options = { archivePath, destDir, kind, timeoutMs: 10_000, limits: { maxEntryBytes: 3, maxExtractedBytes: 3 } };
     await extractArchive({ ...options, entryFilter: (entry) => entry.path === "renamed" ? "skip" : "extract", onFiltered: "skip-entry" });
     expect(await fs.readdir(destDir)).toEqual(["sentinel"]);

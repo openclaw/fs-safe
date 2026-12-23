@@ -9,6 +9,7 @@ import * as admission from "../src/archive-zip-admission.js";
 import { resolveExtractLimits } from "../src/archive-limits.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
 import { unicodePath, zipRecords } from "./helpers/zip-records.js";
+import { writeArchive } from "./helpers/archive-input.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -16,9 +17,7 @@ afterEach(() => { vi.restoreAllMocks(); __resetFsSafeNativeConfigForTest(); __re
 
 async function fixture(bytes: Buffer, prefix = "fs-safe-zip-portable-metadata-") {
   const root = await tempRoot(prefix);
-  const archivePath = path.join(root, "fixture.zip"); const destDir = path.join(root, "out");
-  await fs.mkdir(destDir); await fs.writeFile(archivePath, bytes);
-  return { archivePath, destDir, timeoutMs: 10_000 };
+  return { ...await writeArchive(root, "fixture.zip", bytes), timeoutMs: 10_000 };
 }
 
 function inspectLoadedArchive(inspect: (archive: JSZip) => void) {

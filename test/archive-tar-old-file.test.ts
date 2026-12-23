@@ -10,6 +10,7 @@ import { extractArchive, readArchiveEntry } from "../src/archive.js";
 import { type TarEntryInfo } from "../src/archive-plan.js";
 import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/native-config.js";
 import { tarFixture, type TarFixtureEntry } from "./helpers/archive-fuzz.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -40,13 +41,8 @@ describe.each(["tar", "gzip"] as const)("NUL-typeflag public JS %s", (format) =>
 
   async function setup(entries: TarFixtureEntry[]) {
     const root = await tempRoot("fs-safe-tar-old-file-");
-    const archivePath = path.join(root, format === "gzip" ? "fixture.tar.gz" : "fixture.tar");
-    const destDir = path.join(root, "out");
     const bytes = tarFixture(entries);
-    await fs.writeFile(archivePath, format === "gzip" ? gzipSync(bytes) : bytes);
-    await fs.mkdir(destDir);
-    await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-    return { archivePath, destDir };
+    return archiveWithSentinel(root, format === "gzip" ? "fixture.tar.gz" : "fixture.tar", format === "gzip" ? gzipSync(bytes) : bytes);
   }
 
   it.each([0, 1])("extracts regular-file bytes with canonical filtering and strip=%i", async (stripComponents) => {
@@ -80,8 +76,7 @@ describe.each(["tar", "gzip"] as const)("NUL-typeflag public JS %s", (format) =>
     await expect(extractArchive({ ...options, stripComponents, entryFilter }))
       .rejects.toMatchObject({ name: "ArchiveSecurityError", code: "entry-path" });
     expect(entryFilter.mock.calls).toEqual([[{ path: "pkg/legacy.bin", kind: "file", size: payload.length }]]);
-    expect(await fs.readdir(options.destDir)).toEqual(["sentinel"]);
-    expect(await fs.readFile(path.join(options.destDir, "sentinel"), "utf8")).toBe("unchanged");
+    await expectUnpublished(options.destDir);
   });
 
   it("omits a fully stripped NUL file before filtering", async () => {
@@ -98,7 +93,6 @@ describe.each(["tar", "gzip"] as const)("NUL-typeflag public JS %s", (format) =>
     const options = await setup([oldFile("./pkg//legacy.bin"), { path: "pkg/modern.bin", body: "modern" }]);
     await expect(readArchiveEntry(options.archivePath, "pkg/legacy.bin", { maxBytes: payload.length }))
       .resolves.toEqual(payload);
-    expect(await fs.readdir(options.destDir)).toEqual(["sentinel"]);
-    expect(await fs.readFile(path.join(options.destDir, "sentinel"), "utf8")).toBe("unchanged");
+    await expectUnpublished(options.destDir);
   });
 });

@@ -1,35 +1,19 @@
 import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { mergeExtractedTreeIntoDestination } from "../src/archive.js";
 import { withExtractionDeadline } from "../src/archive-deadline.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
-import { removeModeFixture } from "./helpers/archive-modes.js";
-import { useSuiteFixture } from "./helpers/suite-fixture.js";
+import { useModeSuite } from "./helpers/archive-modes.js";
 import { deferred } from "./helpers/deferred.js";
 
-let suiteDir: string | undefined;
-const runFixture = useSuiteFixture(async () => {
-  suiteDir = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-dir-publication-"));
-  return await fs.realpath(suiteDir);
-}, async () => {
-  if (suiteDir) await removeModeFixture(suiteDir);
+const run = useModeSuite("fs-safe-dir-publication-", () => {
+  __setFsSafeTestHooksForTest(undefined);
+  __resetFsSafeNativeConfigForTest();
+  vi.restoreAllMocks();
 });
-
-function run(operation: (directory: string) => Promise<void>) {
-  return runFixture(async (directory) => {
-    try { await operation(directory); }
-    finally {
-      // A Vitest timeout must not reset hooks while publication is still running.
-      __setFsSafeTestHooksForTest(undefined);
-      __resetFsSafeNativeConfigForTest();
-      vi.restoreAllMocks();
-    }
-  });
-}
 
 async function fixture(directory: string, children = true) {
   configureFsSafeNative({ mode: "off" });

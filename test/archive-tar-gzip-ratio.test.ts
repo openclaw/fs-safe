@@ -14,6 +14,7 @@ import {
 } from "../src/native.js";
 import { tarFixture } from "./helpers/archive-fuzz.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -75,11 +76,7 @@ for (const backend of ["off", "auto-missing", "auto", "require"] as const) {
         );
 
         const root = await tempRoot("fs-safe-tar-gzip-ratio-");
-        const archivePath = path.join(root, "fixture.tar.gz");
-        const destDir = path.join(root, "out");
-        await fs.writeFile(archivePath, compressed);
-        await fs.mkdir(destDir);
-        await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
+        const { archivePath, destDir } = await archiveWithSentinel(root, "fixture.tar.gz", compressed);
 
         await extractArchive({
           archivePath,

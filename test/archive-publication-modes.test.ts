@@ -1,37 +1,21 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { extractArchive } from "../src/archive.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
-import { __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest, type NativeBinding } from "../src/native.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { archiveCodecFixtures } from "./helpers/archive-codec-fixtures.js";
-import { modeArchive, removeModeFixture, type ModeEntry } from "./helpers/archive-modes.js";
-import { useSuiteFixture } from "./helpers/suite-fixture.js";
+import { modeArchive, useModeSuite, type ModeEntry } from "./helpers/archive-modes.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 
-let suiteDir: string | undefined;
-const runFixture = useSuiteFixture(async () => {
-  suiteDir = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-publication-modes-"));
-  return await fs.realpath(suiteDir);
-}, async () => {
-  if (suiteDir) await removeModeFixture(suiteDir);
-});
-let native: NativeBinding | undefined;
-try { native = __loadBundledNativeForTest(); }
-catch (error) { if (process.env.FS_SAFE_NATIVE_MODE === "require") throw error; }
+const native = loadTestNative("required-env");
 const backends = native ? ["off", "require"] as const : ["off"] as const;
 const nonRootPosix = process.platform !== "win32" && process.getuid?.() !== 0;
 
-function run(operation: (directory: string) => Promise<void>) {
-  return runFixture(async (directory) => {
-    try { await operation(directory); }
-    finally {
-      // Reset backend selection only after timed-out test work has settled.
-      __resetFsSafeNativeConfigForTest();
-      __resetNativeLoaderForTest();
-    }
-  });
-}
+const run = useModeSuite("fs-safe-publication-modes-", () => {
+  __resetFsSafeNativeConfigForTest();
+  __resetNativeLoaderForTest();
+});
 
 async function fixture(directory: string, kind: "tar" | "zip", entries: ModeEntry[]) {
   const base = await fs.mkdtemp(path.join(directory, "case-"));
