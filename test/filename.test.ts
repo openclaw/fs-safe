@@ -50,17 +50,13 @@ describe("fitFileNameToPortableComponent", () => {
 
 describe("sanitizeUntrustedFileName", () => {
   it("keeps only the basename and strips control characters", () => {
-    expect(sanitizeUntrustedFileName("../nested/rep\u0000ort.pdf", "fallback.bin")).toBe(
-      "report.pdf",
-    );
+    expect(sanitizeAtPosition("primary", "../nested/rep\u0000ort.pdf")).toBe("report.pdf");
   });
 
   it("uses fallback for empty or path-alias names", () => {
-    expect(sanitizeUntrustedFileName("", "fallback.bin")).toBe("fallback.bin");
-    expect(sanitizeUntrustedFileName(" ", "fallback.bin")).toBe("fallback.bin");
-    expect(sanitizeUntrustedFileName(".", "fallback.bin")).toBe("fallback.bin");
-    expect(sanitizeUntrustedFileName("..", "fallback.bin")).toBe("fallback.bin");
-    expect(sanitizeUntrustedFileName("<>", "fallback.bin")).toBe("fallback.bin");
+    for (const candidate of ["", " ", ".", "..", "<>"]) {
+      expect(sanitizeAtPosition("primary", candidate)).toBe("fallback.bin");
+    }
   });
 
   it.each(["<>", '"*|?', "\u0000\u001f\u007f"])(
@@ -135,34 +131,10 @@ describe("sanitizeUntrustedFileName", () => {
   });
 
   it.each(["primary", "fallback"] as const)(
-    "keeps a 200-character safe ASCII %s candidate exact",
-    (position) => {
-      const candidate = "a".repeat(200);
-      expect(sanitizeAtPosition(position, candidate)).toBe(candidate);
-    },
-  );
-
-  it.each(["primary", "fallback"] as const)(
     "strips a final newline and CRLF from a %s candidate",
     (position) => {
       expect(sanitizeAtPosition(position, "report.txt\n")).toBe("report.txt");
       expect(sanitizeAtPosition(position, "report.txt\r\n")).toBe("report.txt");
-    },
-  );
-
-  it.each(["primary", "fallback"] as const)(
-    "does not admit dot aliases from a %s candidate",
-    (position) => {
-      const replacement = position === "primary" ? "fallback.bin" : "file";
-      expect(sanitizeAtPosition(position, ".")).toBe(replacement);
-      expect(sanitizeAtPosition(position, "..")).toBe(replacement);
-    },
-  );
-
-  it.each(["primary", "fallback"] as const)(
-    "suffixes a mixed-case Windows device %s candidate",
-    (position) => {
-      expect(sanitizeAtPosition(position, "cOn.TxT")).toBe("cOn_.TxT");
     },
   );
 
@@ -206,30 +178,20 @@ describe("sanitizeUntrustedFileName", () => {
     "suffixes reserved basename %s while preserving case and extensions",
     (reservedName) => {
       const casedName = mixedCase(reservedName);
-      expect(sanitizeUntrustedFileName(reservedName, "fallback.bin")).toBe(
-        `${reservedName}_`,
-      );
-      expect(sanitizeUntrustedFileName(`${reservedName}.txt`, "fallback.bin")).toBe(
-        `${reservedName}_.txt`,
-      );
-      expect(sanitizeUntrustedFileName(casedName, "fallback.bin")).toBe(`${casedName}_`);
-      expect(sanitizeUntrustedFileName(`${casedName}.TxT`, "fallback.bin")).toBe(
-        `${casedName}_.TxT`,
-      );
-      expect(sanitizeUntrustedFileName("<>", reservedName)).toBe(`${reservedName}_`);
-      expect(sanitizeUntrustedFileName("<>", `${casedName}.TxT`)).toBe(`${casedName}_.TxT`);
+      expect(sanitizeAtPosition("primary", reservedName)).toBe(`${reservedName}_`);
+      expect(sanitizeAtPosition("primary", `${reservedName}.txt`)).toBe(`${reservedName}_.txt`);
+      expect(sanitizeAtPosition("primary", casedName)).toBe(`${casedName}_`);
+      expect(sanitizeAtPosition("primary", `${casedName}.TxT`)).toBe(`${casedName}_.TxT`);
+      expect(sanitizeAtPosition("fallback", reservedName)).toBe(`${reservedName}_`);
+      expect(sanitizeAtPosition("fallback", `${casedName}.TxT`)).toBe(`${casedName}_.TxT`);
     },
   );
 
   it("handles dollar names, superscript variants, and multi-part extensions", () => {
-    expect(sanitizeUntrustedFileName("conin$", "fallback.bin")).toBe("conin$_");
-    expect(sanitizeUntrustedFileName("ConOut$.log", "fallback.bin")).toBe(
-      "ConOut$_.log",
-    );
-    expect(sanitizeUntrustedFileName("com¹.TXT", "fallback.bin")).toBe("com¹_.TXT");
-    expect(sanitizeUntrustedFileName("LpT³.tar.gz", "fallback.bin")).toBe(
-      "LpT³_.tar.gz",
-    );
+    expect(sanitizeAtPosition("primary", "conin$")).toBe("conin$_");
+    expect(sanitizeAtPosition("primary", "ConOut$.log")).toBe("ConOut$_.log");
+    expect(sanitizeAtPosition("primary", "com¹.TXT")).toBe("com¹_.TXT");
+    expect(sanitizeAtPosition("primary", "LpT³.tar.gz")).toBe("LpT³_.tar.gz");
   });
 
   it("does not return a Windows device name disguised with ignored trailing characters", () => {

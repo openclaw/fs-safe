@@ -58,8 +58,7 @@ it.each([0, 2, 5])("bounds metadata to %i examined entries without changing sort
   await Promise.all(names.map(name => fs.writeFile(path.join(directory, name), name)));
   const capability = await root(directory);
   const observed = observeChildMetadata(directory);
-  const entries = [];
-  for await (const entry of capability.walk("", { symlinkPolicy: "skip", maxEntries })) entries.push(entry);
+  const entries = await Array.fromAsync(capability.walk("", { symlinkPolicy: "skip", maxEntries }));
   const sorted = names.toSorted();
   expect(entries).toEqual([
     ...sorted.slice(0, maxEntries).map(relativePath => ({ relativePath, kind: "file", size: 1 })),
@@ -97,8 +96,7 @@ it.each([0, 2, 5])("reads only %i entries and one lookahead in filesystem order"
   const observed = observeChildMetadata(directory);
   const readdir = vi.spyOn(fs, "readdir");
   const calls = observeDirectoryStream();
-  const entries = [];
-  for await (const entry of capability.walk("", { symlinkPolicy: "skip", order: "filesystem", maxEntries })) entries.push(entry);
+  const entries = await Array.fromAsync(capability.walk("", { symlinkPolicy: "skip", order: "filesystem", maxEntries }));
   expect(readdir).not.toHaveBeenCalled();
   expect(calls.reads).toBe(maxEntries + 1);
   expect(calls.closed).toBe(1);
@@ -169,8 +167,7 @@ it.for(["sorted", "filesystem"] as const)("preserves filesystem-supported case a
     return;
   }
   const capability = await root(directory);
-  const entries = [];
-  for await (const entry of capability.walk("NESTED", { order, symlinkPolicy: "skip" })) entries.push(entry);
+  const entries = await Array.fromAsync(capability.walk("NESTED", { order, symlinkPolicy: "skip" }));
   expect(entries).toEqual([{ relativePath: "NESTED/value", kind: "file", size: 5 }]);
 });
 
@@ -190,40 +187,27 @@ it("does not inspect a directory's unused suffix after the caller stops iteratio
   expect(observed).toEqual([firstName]);
 });
 
-it("does not inspect a parent suffix after a child consumes the remaining budget", async () => {
+it.each([
+  { name: "child", first: "a", sibling: "z", symlinkPolicy: "skip" },
+  { name: "followed directory symlink", first: "a-alias", sibling: "m-sibling", symlinkPolicy: "follow-within-root" },
+] as const)("stops parent metadata after a $name consumes the budget", async ({ first, sibling, symlinkPolicy }) => {
   const directory = await tempRoot("fs-safe-walk-nested-budget-");
-  await fs.mkdir(path.join(directory, "a"));
-  await fs.writeFile(path.join(directory, "a", "child"), "value");
-  await fs.writeFile(path.join(directory, "z"), "unused");
-  const capability = await root(directory);
-  const observed = observeChildMetadata(directory);
-  const entries = [];
-  for await (const entry of capability.walk("", { symlinkPolicy: "skip", maxEntries: 2 })) entries.push(entry);
-  expect(entries.map(({ relativePath, kind }) => ({ relativePath, kind }))).toEqual([
-    { relativePath: "a", kind: "directory" },
-    { relativePath: "a/child", kind: "file" },
-    { relativePath: "z", kind: "truncated" },
-  ]);
-  expect(observed).not.toContain("z");
-});
-
-it("stops metadata batches at followed directory symlinks before spending descendant budget", async () => {
-  const directory = await tempRoot("fs-safe-walk-link-budget-");
-  const target = path.join(directory, "target");
+  const target = path.join(directory, symlinkPolicy === "skip" ? first : "target");
   await fs.mkdir(target);
   await fs.writeFile(path.join(target, "child"), "value");
-  await fs.symlink(target, path.join(directory, "a-alias"), process.platform === "win32" ? "junction" : "dir");
-  await fs.writeFile(path.join(directory, "m-sibling"), "unused");
+  if (symlinkPolicy === "follow-within-root") {
+    await fs.symlink(target, path.join(directory, first), process.platform === "win32" ? "junction" : "dir");
+  }
+  await fs.writeFile(path.join(directory, sibling), "unused");
   const capability = await root(directory);
   const observed = observeChildMetadata(directory);
-  const entries = [];
-  for await (const entry of capability.walk("", { symlinkPolicy: "follow-within-root", maxEntries: 2 })) entries.push(entry);
+  const entries = await Array.fromAsync(capability.walk("", { symlinkPolicy, maxEntries: 2 }));
   expect(entries.map(({ relativePath, kind }) => ({ relativePath, kind }))).toEqual([
-    { relativePath: "a-alias", kind: "directory" },
-    { relativePath: "a-alias/child", kind: "file" },
-    { relativePath: "m-sibling", kind: "truncated" },
+    { relativePath: first, kind: "directory" },
+    { relativePath: `${first}/child`, kind: "file" },
+    { relativePath: sibling, kind: "truncated" },
   ]);
-  expect(observed).not.toContain("m-sibling");
+  expect(observed).not.toContain(sibling);
 });
 
 it("stops at skipped symlinks before observing the following batch", async () => {
@@ -237,8 +221,7 @@ it("stops at skipped symlinks before observing the following batch", async () =>
   observeChildMetadata(directory, (name) => {
     if (name === "a-alias") queueMicrotask(() => fsSync.writeFileSync(sibling, "updated"));
   });
-  const entries = [];
-  for await (const entry of capability.walk("", { symlinkPolicy: "skip", maxEntries: 2 })) entries.push(entry);
+  const entries = await Array.fromAsync(capability.walk("", { symlinkPolicy: "skip", maxEntries: 2 }));
   expect(entries).toEqual([
     { relativePath: "m-sibling", kind: "file", size: 7 },
     { relativePath: "target", kind: "truncated", size: 0 },
@@ -335,10 +318,9 @@ it("counts failed metadata reads before reporting a skipped subtree", async () =
       throw Object.assign(new Error("metadata unavailable"), { code: "EACCES" });
     }
   });
-  const entries = [];
-  for await (const entry of capability.walk("", {
+  const entries = await Array.fromAsync(capability.walk("", {
     symlinkPolicy: "skip", maxEntries: 3, onDirectoryError: "skip-and-report",
-  })) entries.push(entry);
+  }));
   expect(entries.map(({ relativePath, kind }) => ({ relativePath, kind }))).toEqual([
     { relativePath: "a", kind: "directory" },
     { relativePath: "a/a-good", kind: "file" },
