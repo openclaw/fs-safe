@@ -32,8 +32,8 @@ const ARCHIVE_STAGING_MODE = 0o700;
 
 export type ArchiveDirectoryGuard = AsyncDirectoryGuard<BigIntStats>;
 
-function checkExtractionDeadline(deadline?: ExtractionDeadline): void {
-  deadline?.check();
+function destinationChanged(): ArchiveSecurityError {
+  return new ArchiveSecurityError("destination-symlink-traversal", "archive destination changed during extraction");
 }
 
 export function createArchiveSymlinkTraversalError(originalPath: string): ArchiveSecurityError {
@@ -62,10 +62,7 @@ export function assertDirectoryIdentityGuard(guard: ArchiveDirectoryGuard): void
     assertDirectoryGuard(guard, "native");
   } catch (err) {
     if (err instanceof FsSafeError || isNotFoundPathError(err)) {
-      throw new ArchiveSecurityError(
-        "destination-symlink-traversal",
-        "archive destination changed during extraction",
-      );
+      throw destinationChanged();
     }
     throw err;
   }
@@ -91,10 +88,7 @@ export async function prepareArchiveDestinationGuard(destDir: string): Promise<A
   } catch (err) {
     if (err instanceof ArchiveSecurityError) throw err;
     if (err instanceof FsSafeError) {
-      throw new ArchiveSecurityError(
-        "destination-symlink-traversal",
-        "archive destination changed during extraction",
-      );
+      throw destinationChanged();
     }
     throw err;
   }
@@ -106,10 +100,7 @@ export async function prepareArchiveDestinationGuard(destDir: string): Promise<A
     inspectFileIdentitySync(() => fsSync.lstatSync(destDir, { bigint: true }), stat);
   } catch (err) {
     if (err instanceof FsSafeError) {
-      throw new ArchiveSecurityError(
-        "destination-symlink-traversal",
-        "archive destination changed during extraction",
-      );
+      throw destinationChanged();
     }
     throw err;
   }
@@ -198,13 +189,8 @@ type ArchiveOutputPathParams = {
 
 function ownArchiveOutputPathParams(params: ArchiveOutputPathParams): ArchiveOutputPathParams {
   const deadline = params.deadline;
-  checkExtractionDeadline(deadline);
-  const destinationDir = params.destinationDir;
-  const destinationRealDir = params.destinationRealDir;
-  const relPath = params.relPath;
-  const outPath = params.outPath;
-  const originalPath = params.originalPath;
-  const isDirectory = params.isDirectory;
+  deadline?.check();
+  const { destinationDir, destinationRealDir, relPath, outPath, originalPath, isDirectory } = params;
   assertNoWindowsPathAlias(destinationDir);
   assertNoWindowsPathAlias(destinationRealDir);
   assertNoWindowsPathAlias(relPath, "relative");
@@ -246,7 +232,7 @@ async function prepareOutputPath(
         boundaryLabel: "archive destination",
         rejectSymlinks: true,
       });
-      checkExtractionDeadline(params.deadline);
+      params.deadline?.check();
       await mkdirPathComponentsWithGuards({
         rootReal: params.destinationRealDir,
         targetPath: resolved.canonicalPath,
@@ -254,50 +240,50 @@ async function prepareOutputPath(
         rejectSymlinks: true,
         beforeComponent: async () => {
           await assertOutputGuards();
-          checkExtractionDeadline(params.deadline);
+          params.deadline?.check();
         },
       });
     },
   } : await root(params.destinationRealDir);
-  checkExtractionDeadline(params.deadline);
+  params.deadline?.check();
   const destinationGuard = existingDestinationGuard ?? await createDirectoryIdentityGuard(params.destinationRealDir);
   const assertOutputGuards = async () => {
     // The merge's callback verifies this same original destination guard.
     if (existingDestinationGuard && assertGuards) await assertGuards();
     else {
       assertDirectoryIdentityGuard(destinationGuard);
-      checkExtractionDeadline(params.deadline);
+      params.deadline?.check();
       await assertGuards?.();
     }
   };
-  checkExtractionDeadline(params.deadline);
+  params.deadline?.check();
   const relPath = params.relPath.split(path.sep).join(path.posix.sep);
   await assertNoSymlinkTraversal({
     rootDir: params.destinationDir,
     relPath,
     originalPath: params.originalPath,
   });
-  checkExtractionDeadline(params.deadline);
+  params.deadline?.check();
 
   const relativePath = params.isDirectory ? relPath : path.posix.dirname(relPath);
   if (params.isDirectory || relativePath !== ".") {
     const directoryPath = params.isDirectory ? params.outPath : path.dirname(params.outPath);
     await getFsSafeTestHooks()?.beforeArchiveOutputMutation?.("mkdir", directoryPath);
-    checkExtractionDeadline(params.deadline);
+    params.deadline?.check();
     await ownExtractionDestinationMutation(params.deadline, async () => {
       await assertOutputGuards();
-      checkExtractionDeadline(params.deadline);
+      params.deadline?.check();
       await mkdirArchiveOutput({ targetRoot, relativePath, originalPath: params.originalPath });
-      checkExtractionDeadline(params.deadline);
+      params.deadline?.check();
       assertDirectoryIdentityGuard(destinationGuard);
-      checkExtractionDeadline(params.deadline);
+      params.deadline?.check();
       if (params.isDirectory) {
         await assertResolvedInsideDestination({
           destinationRealDir: params.destinationRealDir,
           targetPath: params.outPath,
           originalPath: params.originalPath,
         });
-        checkExtractionDeadline(params.deadline);
+        params.deadline?.check();
       }
     });
   }
@@ -307,7 +293,7 @@ async function prepareOutputPath(
     targetPath: path.dirname(params.outPath),
     originalPath: params.originalPath,
   });
-  checkExtractionDeadline(params.deadline);
+  params.deadline?.check();
 }
 
 function assertSafeArchiveStagingPrefix(prefix: string): string {
