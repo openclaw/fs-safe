@@ -4,7 +4,7 @@ import path from "node:path";
 import { setImmediate as immediate, setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { root } from "../src/root.js";
-import type { NativeBinding } from "../src/native.js";
+import { mockWatchHints } from "./helpers/watch-hints.js";
 import * as native from "../src/watch-native.js";
 import * as aliases from "../src/watch-hints.js";
 import { __setFsSafeTestHooksForTest as hooks } from "../src/test-hooks.js";
@@ -23,10 +23,7 @@ beforeEach(async () => {
     for (let n = 0; n < 8; n++) await fs.writeFile(path.join(directory, "memory", dir, `f${n}`), "before");
   }
   // Inject only transport hints; every observation and identity check uses real disk.
-  vi.spyOn(native, "watchBinding").mockReturnValue({ watchRegister: () => 1, watchAdd() {}, watchConfigure() {},
-    watchEntries: () => ({ changed: false, directories: 0 }), watchUnregister() {},
-  } as unknown as NativeBinding);
-  hooks({ afterWatchBackendCreated: (_, callback) => { emit = callback; } });
+  mockWatchHints(callback => { emit = callback; });
 });
 afterEach(async () => { hooks(); await owner?.close(); owner = undefined; vi.useRealTimers(); vi.restoreAllMocks(); });
 async function start(options: Partial<Parameters<typeof watch>[1]> = {}) {
