@@ -15,7 +15,7 @@ export function nativeGuidance(
     case "unsupported-target":
       return "Portable mode is expected on this target.";
     case "package-missing":
-      return "Reinstall with optional dependencies included: npm --include=optional, or pnpm without --no-optional / optional=false. Check the lockfile and registry mirror.";
+      return "Reinstall on Node.js 22 or newer with optional dependencies included: npm --include=optional, or pnpm without --no-optional / optional=false. Check the lockfile and registry mirror.";
     case "load-failed":
       return "Check Node architecture, Linux libc compatibility, package dependencies, and OS code-integrity policy. Reinstalling identical bytes may not help.";
     case "capability-missing":

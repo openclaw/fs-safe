@@ -106,8 +106,13 @@ it.each([
     expect(error).toMatchObject({ code: "helper-unavailable" });
     expect(error.message).toContain(selected);
     expect(error.message).toContain(reason);
-    expect(error.message).toContain("Reinstall");
-    expect(error.message).toContain("Node.js 22");
+    if (code === "MODULE_NOT_FOUND") {
+      expect(error.message).toContain("Node.js 22");
+      expect(error.message).toContain("npm --include=optional");
+    } else {
+      expect(error.message).toContain("OS code-integrity policy");
+      expect(error.message).not.toContain("npm --include=optional");
+    }
     expect(error.message).not.toContain("/private/secret");
   }
   expect(mocked.load).toHaveBeenCalledExactlyOnceWith(selected);

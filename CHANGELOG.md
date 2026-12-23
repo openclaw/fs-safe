@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Name the missing or unloadable native package and explain how to reinstall it when macOS private creation requires ACL inspection.
+- Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
 
 ## 0.30.0 - 2026-12-23
 

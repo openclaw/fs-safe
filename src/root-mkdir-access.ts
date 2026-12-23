@@ -4,7 +4,7 @@ import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
 import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
-import { getNativeBinding, nativeRequirementError } from "./native.js";
+import { getNativeBinding } from "./native.js";
 import { hasNodeErrorCode } from "./path.js";
 import { snapshotPinnedMutationPolicy } from "./pinned-mutation-admission.js";
 import { assertRootIdentityCurrentSync, resolvePathInRoot, type RootContext } from "./root-context.js";
@@ -80,7 +80,7 @@ export async function mkdirWithAccessFrom(
   if (options.private) throw new TypeError("accessFrom cannot be combined with private creation");
   const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "renameNoReplace", "rootRemovalStat", "rootRemovalUnlink");
   if (!binding) {
-    throw nativeRequirementError("directory access preservation requires a supported native helper");
+    throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
   const sourcePath = (await resolvePathInRoot(root, accessFrom.path, { rejectSymlinks: true, resolveCanonical: true })).resolved;
