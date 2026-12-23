@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Keep the event loop responsive while asynchronous file locks flush their private staging files.
+
 ## 0.30.0 - 2026-12-23
 
 - Add rooted directory creation with `accessFrom` for migrations whose caller excludes untrusted writers. Preserve the source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.

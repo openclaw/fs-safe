@@ -69,10 +69,12 @@ it.each(["write", "fsync"])("preserves a private stage when %s fails after autho
     }
     return handle;
   });
-  const sync = fsSync.fsyncSync;
-  vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => {
-    if (operation === "fsync" && fsSync.fstatSync(fd).isFile()) { allowed = false; throw failure; }
-    sync(fd);
+  const sync = fsSync.fsync;
+  vi.spyOn(fsSync, "fsync").mockImplementation((fd, done) => {
+    if (operation === "fsync" && fsSync.fstatSync(fd).isFile()) {
+      allowed = false;
+      queueMicrotask(() => done(failure));
+    } else sync(fd, done);
   });
   const result = await writeSidecarAtParent({
     rootPath: directory, relativeParentPath: "", basename: "state.lock", mode: 0o600, mkdir: false,
