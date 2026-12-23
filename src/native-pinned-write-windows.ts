@@ -8,7 +8,7 @@ import { createFileHandle } from "./create.js";
 import { hasPreservedCreationArtifacts } from "./creation-boundary.js";
 import { assertSyncDirectoryGuard, type AnyAsyncDirectoryGuard } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
-import { annotateReadOnlyOpenError } from "./file-open-error.js";
+import { annotateNativeOpenError } from "./file-open-error.js";
 import type { FileIdentityStat } from "./file-identity.js";
 import {
   nativeOpenFlags,
@@ -135,7 +135,7 @@ export async function runPinnedWriteWindows(
           ),
         ).fd;
       } catch (error) {
-        annotateReadOnlyOpenError(error, path.join(parentPath, tempName));
+        annotateNativeOpenError(error, path.join(parentPath, tempName));
         throw error;
       }
     }

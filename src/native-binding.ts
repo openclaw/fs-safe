@@ -67,6 +67,14 @@ export interface NativeFileCopyResult {
   method: "clone" | "copy-file-range" | "copy";
   errorCode?: string;
   errorMessage?: string;
+  errorErrno?: number;
+}
+
+export function nativeCopyFailure(result: NativeFileCopyResult, fallback?: string): NodeJS.ErrnoException {
+  const error: NodeJS.ErrnoException = new Error(result.errorMessage ?? fallback);
+  error.code = result.errorCode;
+  if (result.errorErrno !== undefined) error.errno = result.errorErrno;
+  return error;
 }
 
 export interface NativeOpenBeneathResult {

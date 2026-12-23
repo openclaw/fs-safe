@@ -10,8 +10,8 @@ import { creationAdmissionFromParent, removeRecordedCreationFileSync } from "./c
 import { FsSafeError } from "./errors.js";
 import { assertExclusiveCreateLeaf } from "./exclusive-create.js";
 import { copyFileDescriptorSync } from "./file-handle-transfer.js";
-import { annotateReadOnlyOpenError } from "./file-open-error.js";
-import { captureNativeFdClose, type NativeFileCopyResult } from "./native-binding.js";
+import { annotateNativeOpenError } from "./file-open-error.js";
+import { captureNativeFdClose, nativeCopyFailure, type NativeFileCopyResult } from "./native-binding.js";
 import { getNativeBinding } from "./native.js";
 import { openRootFileSync } from "./root-file.js";
 import { inspectOpenedPathIdentitySync } from "./root-read-admission.js";
@@ -155,7 +155,7 @@ function copyRootFileWithAdmissionSync(
         copied = nativeCopy(opened.fd, parent.fd, path.basename(target.path), clone,
           maxBytes !== undefined && Number.isFinite(maxBytes) ? maxBytes : undefined);
       } catch (error) {
-        annotateReadOnlyOpenError(error, target.path);
+        annotateNativeOpenError(error, target.path, "copy");
         throw error;
       }
       targetOwner = ownFileDescriptorSync(copied.fd, closeNative);
@@ -176,7 +176,7 @@ function copyRootFileWithAdmissionSync(
     };
     verifyTarget();
     if (copied?.errorCode) {
-      throw copyError(Object.assign(new Error(copied.errorMessage), { code: copied.errorCode }));
+      throw copyError(nativeCopyFailure(copied));
     }
     const method = copied ? copied.method : "copy";
     if (method !== "clone" && method !== "copy-file-range" && method !== "copy") {

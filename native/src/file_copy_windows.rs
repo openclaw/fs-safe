@@ -30,6 +30,7 @@ pub struct NativeFileCopyResult {
     pub method: String,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    pub error_errno: Option<u32>,
 }
 
 // Owned handles may cross to the libuv worker; no thread concurrently mutates them.
@@ -81,14 +82,15 @@ impl Task for FileCopyTask {
                 .and_then(runtime_fd_from_handle),
         )?;
         created.released = true;
-        let (error_code, error_message) = created.error.take().map_or((None, None), |error| {
-            (Some(error.status), Some(error.reason))
+        let (error_code, error_message, error_errno) = created.error.take().map_or((None, None, None), |error| {
+            (Some(error.status), Some(error.reason), error.errno)
         });
         Ok(NativeFileCopyResult {
             fd,
             method: created.method.into(),
             error_code,
             error_message,
+            error_errno,
         })
     }
 }
@@ -183,7 +185,7 @@ impl FileCopyTask {
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE,
             ReparsePolicy::Reject,
-        )?;
+        ).map_err(|error| error.with_open_context(&self.name, "createCopyStage", FILE_NON_DIRECTORY_FILE as i32))?;
         let mut created = CreatedCopy {
             target: RetainedHandle(target),
             method: "clone",

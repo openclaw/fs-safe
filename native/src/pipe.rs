@@ -29,7 +29,7 @@ fn last_error(operation: &str) -> crate::NativeError {
         Some(libc::EAGAIN) => "EAGAIN",
         _ => "EIO",
     };
-    native_error(code, format!("{operation}: {error}"))
+    native_error(code, format!("{operation}: {error}")).with_errno(error.raw_os_error().unwrap_or(libc::EIO))
 }
 
 fn create() -> NativeResult<NativePipe> {
