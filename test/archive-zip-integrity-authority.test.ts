@@ -7,6 +7,7 @@ import { extractArchive, loadZipArchiveWithPreflight, readArchiveEntry } from ".
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeLoaderForTest } from "../src/native.js";
 import { fixtureCrc32, zipRecords } from "./helpers/zip-records.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -26,12 +27,7 @@ afterEach(() => {
 
 async function fixture(bytes: Buffer) {
   const root = await tempRoot("fs-safe-zip-integrity-authority-");
-  const archivePath = path.join(root, "fixture.zip");
-  const destDir = path.join(root, "out");
-  await fs.mkdir(destDir);
-  await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-  await fs.writeFile(archivePath, bytes);
-  return { archivePath, destDir, timeoutMs: 10_000 };
+  return { ...await archiveWithSentinel(root, "fixture.zip", bytes), timeoutMs: 10_000 };
 }
 
 // This models in-process decoder access, not an archive-bytes-only attack.
@@ -88,8 +84,7 @@ for (const operation of ["extract", "read"] as const) {
           message: "zip entry integrity check failed: value",
         });
         mutation.assertMutation();
-        expect(await fs.readdir(input.destDir)).toEqual(["sentinel"]);
-        expect(await fs.readFile(path.join(input.destDir, "sentinel"), "utf8")).toBe("unchanged");
+        await expectUnpublished(input.destDir);
       });
     }
   }

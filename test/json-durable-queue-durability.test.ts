@@ -1,25 +1,16 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
-  type JsonDurableQueueEntryPaths,
   ackJsonDurableQueueEntry,
   ensureJsonDurableQueueDirs,
-  loadJsonDurableQueueEntry,
   moveJsonDurableQueueEntryToFailed,
   resolveJsonDurableQueueEntryPaths,
-  writeJsonDurableQueueEntry,
 } from "../src/json-durable-queue.js";
-import { useSuiteFixture } from "./helpers/suite-fixture.js";
+import { createQueue, loadGeneration, writeGeneration } from "./helpers/durable-queue.js";
+import { useSuiteTempDirs } from "./helpers/suite-fixture.js";
 
-let suiteDirectory: string | undefined;
-const runFixture = useSuiteFixture(async () => {
-  suiteDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-queue-durability-"));
-  return suiteDirectory;
-}, async () => {
-  if (suiteDirectory) await fs.rm(suiteDirectory, { recursive: true, force: true });
-});
+const runFixture = useSuiteTempDirs(({ tempRoot }) => tempRoot("fs-safe-queue-durability-"));
 
 function queueTest(name: string, body: (suiteRoot: string) => Promise<void>): void {
   it(name, () => runFixture(async (suiteRoot) => {
@@ -32,21 +23,9 @@ function queueTest(name: string, body: (suiteRoot: string) => Promise<void>): vo
 }
 
 async function fixture(suiteRoot: string) {
-  const root = await fs.mkdtemp(path.join(suiteRoot, "case-"));
-  const queueDir = path.join(root, "queue");
-  const failedDir = path.join(root, "failed");
-  await ensureJsonDurableQueueDirs({ queueDir, failedDir });
-  const paths = resolveJsonDurableQueueEntryPaths(queueDir, "job");
-  await writeGeneration(paths.jsonPath, 1);
-  return { queueDir, failedDir, paths };
-}
-
-function writeGeneration(filePath: string, generation: number) {
-  return writeJsonDurableQueueEntry({ filePath, entry: { generation }, tempPrefix: "queue" });
-}
-
-function loadGeneration(paths: JsonDurableQueueEntryPaths) {
-  return loadJsonDurableQueueEntry<{ generation: number }>({ paths, tempPrefix: "queue" });
+  const job = await createQueue(await fs.mkdtemp(path.join(suiteRoot, "case-")));
+  await writeGeneration(job.paths.jsonPath, 1);
+  return job;
 }
 
 function observeDirectorySyncs(events: string[]): void {

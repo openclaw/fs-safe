@@ -1,26 +1,13 @@
 import fs from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { retainSymlinkInDirectory, type StagedSymlinkExpected } from "../src/advanced.js";
 import { configureFsSafeNative } from "../src/native-config.js";
-import {
-  __loadBundledNativeForTest, __resetNativeLoaderForTest, __setNativeLoaderForTest,
-  type NativeBinding,
-} from "../src/native.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { __setNativeLoaderForTest } from "../src/native.js";
+import { identity, useStagedSymlink } from "./helpers/staged-symlink.js";
 
-const supported = process.platform === "linux" || process.platform === "darwin";
-let binding: NativeBinding | undefined;
-try { binding = __loadBundledNativeForTest(); } catch {
-  if (supported && process.env.FS_SAFE_NATIVE_MODE === "require") throw new Error("native binding required");
-}
-const { tempRoot } = useRealTempDirs();
-afterEach(() => {
-  vi.restoreAllMocks();
-  configureFsSafeNative({ mode: "auto" });
-  __resetNativeLoaderForTest();
-});
+const { supported, binding, tempRoot, stagedDirectory } = useStagedSymlink();
 
 function capture(directory: string, name = "stage") {
   const stat = fs.lstatSync(path.join(directory, name), { bigint: true });
@@ -28,10 +15,7 @@ function capture(directory: string, name = "stage") {
     ctimeNs: stat.ctimeNs, target: fs.readlinkSync(path.join(directory, name)) } satisfies StagedSymlinkExpected;
 }
 async function fixture(assertBeforeMutation = () => {}) {
-  const directory = await tempRoot("fs-safe-symlink-");
-  fs.mkdirSync(path.join(directory, "runtime"));
-  fs.writeFileSync(path.join(directory, "runtime", "sentinel"), "untouched");
-  fs.symlinkSync("runtime", path.join(directory, "stage"));
+  const directory = await stagedDirectory();
   const expected = capture(directory);
   const owner = await retainSymlinkInDirectory({ directory, basename: "stage", expected, assertBeforeMutation });
   return { directory, expected, owner };
@@ -40,10 +24,6 @@ function replace(directory: string, name: string) {
   fs.renameSync(path.join(directory, name), path.join(directory, "original"));
   fs.symlinkSync("runtime", path.join(directory, name));
   return fs.lstatSync(path.join(directory, name), { bigint: true });
-}
-function identity(directory: string, name: string) {
-  const { dev, ino } = fs.lstatSync(path.join(directory, name), { bigint: true });
-  return { dev, ino };
 }
 
 for (const unavailable of ["off", "absent", "missing-capability", "windows"] as const) {

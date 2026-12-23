@@ -2,16 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  type JsonDurableQueueEntryPaths,
   ackJsonDurableQueueEntry,
-  ensureJsonDurableQueueDirs,
   loadJsonDurableQueueEntry,
   loadPendingJsonDurableQueueEntries,
   moveJsonDurableQueueEntryToFailed,
   readJsonDurableQueueEntry,
   resolveJsonDurableQueueEntryPaths,
-  writeJsonDurableQueueEntry,
 } from "../src/json-durable-queue.js";
+import { createQueue, loadGeneration, writeGeneration } from "./helpers/durable-queue.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
@@ -23,20 +21,7 @@ afterEach(() => {
 });
 
 async function queueFixture(id = "job") {
-  const root = await tempRoot("fs-safe-queue-generation-");
-  const queueDir = path.join(root, "queue");
-  const failedDir = path.join(root, "failed");
-  await ensureJsonDurableQueueDirs({ queueDir, failedDir });
-  const paths = resolveJsonDurableQueueEntryPaths(queueDir, id);
-  return { queueDir, failedDir, paths };
-}
-
-function writeGeneration(filePath: string, generation: number) {
-  return writeJsonDurableQueueEntry({ filePath, entry: { generation }, tempPrefix: "queue" });
-}
-
-function loadGeneration(paths: JsonDurableQueueEntryPaths) {
-  return loadJsonDurableQueueEntry<{ generation: number }>({ paths, tempPrefix: "queue" });
+  return createQueue(await tempRoot("fs-safe-queue-generation-"), id);
 }
 
 function loadPending(queueDir: string) {

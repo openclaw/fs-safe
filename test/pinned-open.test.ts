@@ -1,233 +1,124 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { openPinnedFileSync } from "../src/pinned-open.js";
-import { itPosix } from "./helpers/vitest.js";
+import { describe, expect, it, vi } from "vitest";
+import { openPinnedFileSync, type PinnedOpenSyncFs } from "../src/pinned-open.js";
+import { itPosix, useTempDirs } from "./helpers/vitest.js";
 
-type PinnedOpenSyncFs = NonNullable<Parameters<typeof openPinnedFileSync>[0]["ioFs"]>;
-type PinnedOpenSyncLstatSync = PinnedOpenSyncFs["lstatSync"];
-type PinnedOpenSyncRealpathSync = PinnedOpenSyncFs["realpathSync"];
-type PinnedOpenSyncFstatSync = PinnedOpenSyncFs["fstatSync"];
+const { tempRoot } = useTempDirs();
 
-const tempDirs: string[] = [];
-
-async function withTempDir<T>(prefix: string, run: (root: string) => Promise<T>): Promise<T> {
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return await run(dir);
-}
-
-afterEach(async () => {
-  await Promise.all(tempDirs.splice(0).map((dir) => fsp.rm(dir, { force: true, recursive: true })));
-});
-
-function mockStat(params: {
-  isFile?: boolean;
-  isDirectory?: boolean;
-  nlink?: number;
-  size?: number;
-  dev?: number;
-  ino?: number;
-}): fs.Stats {
-  return {
-    isFile: () => params.isFile ?? false,
-    isDirectory: () => params.isDirectory ?? false,
-    isSymbolicLink: () => false,
-    nlink: params.nlink ?? 1,
-    size: params.size ?? 0,
-    dev: params.dev ?? 1,
-    ino: params.ino ?? 1,
-  } as unknown as fs.Stats;
-}
-
-function mockRealpathSync(result: string): PinnedOpenSyncRealpathSync {
-  const resolvePath = ((_: fs.PathLike) => result) as PinnedOpenSyncRealpathSync;
-  resolvePath.native = ((_: fs.PathLike) => result) as typeof resolvePath.native;
-  return resolvePath;
-}
-
-function mockLstatSync(read: (filePath: fs.PathLike) => fs.Stats): PinnedOpenSyncLstatSync {
-  return ((filePath: fs.PathLike, options?: { bigint?: boolean }) =>
-    projectStat(read(filePath), options?.bigint)) as PinnedOpenSyncLstatSync;
-}
-
-function mockFstatSync(stat: fs.Stats): PinnedOpenSyncFstatSync {
-  return ((_: number, options?: { bigint?: boolean }) =>
-    projectStat(stat, options?.bigint)) as PinnedOpenSyncFstatSync;
-}
-
-function projectStat(stat: fs.Stats, bigint = false): fs.Stats | fs.BigIntStats {
-  if (!bigint) return stat;
-  return { ...stat, dev: BigInt(stat.dev), ino: BigInt(stat.ino),
-    nlink: BigInt(stat.nlink), size: BigInt(stat.size) } as fs.BigIntStats;
-}
-
-async function expectOpenFailure(params: {
-  setup: (root: string) => Promise<Parameters<typeof openPinnedFileSync>[0]>;
-  expectedReason: "path" | "validation" | "io";
-}): Promise<void> {
-  await withTempDir("fs-safe-open-", async (root) => {
-    const opened = openPinnedFileSync(await params.setup(root));
-    expect(opened.ok).toBe(false);
-    if (!opened.ok) {
-      expect(opened.reason).toBe(params.expectedReason);
-    }
-  });
-}
-
-function expectOpenReason(
-  opened: ReturnType<typeof openPinnedFileSync>,
-  expectedReason: "path" | "validation" | "io",
-): void {
-  expect(opened.ok).toBe(false);
-  if (opened.ok) {
-    return;
-  }
-  expect(opened.reason).toBe(expectedReason);
+async function directory() {
+  const nested = path.join(await tempRoot("fs-safe-open-"), "nested");
+  await fsp.mkdir(nested);
+  return nested;
 }
 
 describe("openPinnedFileSync", () => {
   it.each([
-    {
-      name: "missing files",
-      expectedReason: "path" as const,
-      setup: async (root: string) => ({ filePath: path.join(root, "missing.txt") }),
-    },
-    {
-      name: "directories by default",
-      expectedReason: "validation" as const,
-      setup: async (root: string) => {
-        const targetDir = path.join(root, "nested");
-        await fsp.mkdir(targetDir, { recursive: true });
-        return { filePath: targetDir };
-      },
-    },
+    { name: "missing files", reason: "path", setup: async () => ({
+      filePath: path.join(await tempRoot("fs-safe-open-"), "missing.txt"),
+    }) },
+    { name: "directories by default", reason: "validation", setup: async () => ({
+      filePath: await directory(),
+    }) },
     {
       name: "symlink paths when rejectPathSymlink is enabled",
-      expectedReason: "validation" as const,
-      setup: async (root: string) => {
-        const targetFile = path.join(root, "target.txt");
-        const linkFile = path.join(root, "link.txt");
-        await fsp.writeFile(targetFile, "hello");
-        await fsp.symlink(targetFile, linkFile);
-        return {
-          filePath: linkFile,
-          rejectPathSymlink: true,
-        };
+      reason: "validation",
+      setup: async () => {
+        const root = await tempRoot("fs-safe-open-");
+        const target = path.join(root, "target.txt");
+        const filePath = path.join(root, "link.txt");
+        await fsp.writeFile(target, "hello");
+        await fsp.symlink(target, filePath);
+        return { filePath, rejectPathSymlink: true };
       },
     },
     {
       name: "files larger than maxBytes",
-      expectedReason: "validation" as const,
-      setup: async (root: string) => {
-        const filePath = path.join(root, "payload.txt");
+      reason: "validation",
+      setup: async () => {
+        const filePath = path.join(await tempRoot("fs-safe-open-"), "payload.txt");
         await fsp.writeFile(filePath, "hello");
-        return {
-          filePath,
-          maxBytes: 4,
-        };
+        return { filePath, maxBytes: 4 };
       },
     },
-  ])("fails for $name", async ({ setup, expectedReason }) => {
-    await expectOpenFailure({ setup, expectedReason });
+  ])("fails for $name", async ({ setup, reason }) => {
+    expect(openPinnedFileSync(await setup())).toMatchObject({ ok: false, reason });
   });
 
   it("accepts directories when allowedType is directory", async () => {
-    await withTempDir("fs-safe-open-", async (root) => {
-      const targetDir = path.join(root, "nested");
-      await fsp.mkdir(targetDir, { recursive: true });
-
-      const opened = openPinnedFileSync({
-        filePath: targetDir,
-        allowedType: "directory",
-        rejectHardlinks: true,
-      });
-      expect(opened.ok).toBe(true);
-      if (!opened.ok) {
-        return;
-      }
-      expect(opened.stat.isDirectory()).toBe(true);
-      fs.closeSync(opened.fd);
+    const opened = openPinnedFileSync({
+      filePath: await directory(), allowedType: "directory", rejectHardlinks: true,
     });
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    try {
+      expect(opened.stat.isDirectory()).toBe(true);
+    } finally {
+      fs.closeSync(opened.fd);
+    }
   });
 
   it("rejects post-open validation mismatches and closes the fd", () => {
-    const closeSync = (fd: number) => {
-      closed.push(fd);
-    };
-    const closed: number[] = [];
+    const realPath = "/real/file.txt";
+    const realpathSync = () => realPath;
+    const closeSync = vi.fn();
     const ioFs: PinnedOpenSyncFs = {
       constants: fs.constants,
-      lstatSync: mockLstatSync((filePath) =>
-        String(filePath) === "/real/file.txt"
-          ? mockStat({ isFile: true, size: 1, dev: 1, ino: 1 })
-          : mockStat({ isFile: false }),
-      ),
-      realpathSync: mockRealpathSync("/real/file.txt"),
+      realpathSync: Object.assign(realpathSync, { native: realpathSync }) as typeof fs.realpathSync,
+      lstatSync: ((candidate: fs.PathLike, options?: { bigint?: boolean }) => {
+        expect(candidate).toBe(realPath);
+        return fileStat(1, options?.bigint);
+      }) as typeof fs.lstatSync,
       openSync: () => 42,
-      fstatSync: mockFstatSync(mockStat({ isFile: true, size: 1, dev: 2, ino: 1 })),
+      fstatSync: ((_: number, options?: { bigint?: boolean }) => fileStat(2, options?.bigint)) as typeof fs.fstatSync,
       closeSync,
     };
-
-    const opened = openPinnedFileSync({
-      filePath: "/input/file.txt",
-      ioFs,
-    });
-    expectOpenReason(opened, "validation");
-    expect(closed).toEqual([42]);
+    expect(openPinnedFileSync({ filePath: "/input/file.txt", ioFs }))
+      .toMatchObject({ ok: false, reason: "validation" });
+    expect(closeSync).toHaveBeenCalledExactlyOnceWith(42);
   });
 
   it("reports non-path filesystem failures as io errors", () => {
-    const ioFs: PinnedOpenSyncFs = {
-      constants: fs.constants,
-      lstatSync: () => {
-        const err = new Error("permission denied") as NodeJS.ErrnoException;
-        err.code = "EACCES";
-        throw err;
-      },
-      realpathSync: mockRealpathSync("/real/file.txt"),
-      openSync: () => 42,
-      fstatSync: mockFstatSync(mockStat({ isFile: true })),
-      closeSync: () => {},
-    };
-
+    const error = Object.assign(new Error("permission denied"), { code: "EACCES" });
     const opened = openPinnedFileSync({
       filePath: "/input/file.txt",
       rejectPathSymlink: true,
-      ioFs,
+      ioFs: { ...fs, lstatSync: () => { throw error; } },
     });
-    expectOpenReason(opened, "io");
+    expect(opened).toMatchObject({ ok: false, reason: "io", error });
   });
 
   itPosix("rejects a raced FIFO without blocking the descriptor open", async () => {
-    await withTempDir("fs-safe-open-fifo-", async (root) => {
-      const filePath = path.join(root, "value");
-      const displacedPath = path.join(root, "value.displaced");
-      await fsp.writeFile(filePath, "regular");
-      let swapped = false;
-      const ioFs: PinnedOpenSyncFs = {
-        constants: fs.constants,
-        lstatSync: fs.lstatSync,
-        realpathSync: fs.realpathSync,
-        openSync: (candidate, flags, mode) => {
-          expect(typeof flags).toBe("number");
-          expect((flags as number) & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
-          fs.renameSync(filePath, displacedPath);
-          expect(spawnSync("mkfifo", [filePath]).status).toBe(0);
-          swapped = true;
-          return fs.openSync(candidate, flags, mode);
-        },
-        fstatSync: fs.fstatSync,
-        closeSync: fs.closeSync,
-      };
+    const root = await tempRoot("fs-safe-open-fifo-");
+    const filePath = path.join(root, "value");
+    const displacedPath = path.join(root, "value.displaced");
+    await fsp.writeFile(filePath, "regular");
+    let swapped = false;
+    const ioFs: PinnedOpenSyncFs = {
+      ...fs,
+      openSync: (candidate, flags, mode) => {
+        expect(typeof flags).toBe("number");
+        expect((flags as number) & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
+        fs.renameSync(filePath, displacedPath);
+        expect(spawnSync("mkfifo", [filePath]).status).toBe(0);
+        swapped = true;
+        return fs.openSync(candidate, flags, mode);
+      },
+    };
 
-      const opened = openPinnedFileSync({ filePath, ioFs });
+    const opened = openPinnedFileSync({ filePath, ioFs });
 
-      expectOpenReason(opened, "validation");
-      expect(swapped).toBe(true);
-    });
+    expect(opened).toMatchObject({ ok: false, reason: "validation" });
+    expect(swapped).toBe(true);
   });
 });
+
+function fileStat(dev: number, bigint = false) {
+  const one = bigint ? 1n : 1;
+  return {
+    isFile: () => true, isDirectory: () => false, isSymbolicLink: () => false,
+    dev: bigint ? BigInt(dev) : dev, ino: one, nlink: one, size: one,
+  } as fs.Stats | fs.BigIntStats;
+}

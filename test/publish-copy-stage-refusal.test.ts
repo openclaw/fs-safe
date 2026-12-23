@@ -6,12 +6,12 @@ import { createAsyncDirectoryGuard } from "../src/directory-guard.js";
 import { FsSafeError } from "../src/errors.js";
 import { publishCopyStage } from "../src/publish-copy-stage.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
+import { errno } from "./helpers/errno.js";
 import { fileSymlinkOrSkip } from "./helpers/file-symlink.js";
 
 const { tempRoot } = useRealTempDirs();
 beforeEach(() => configureFsSafeNative({ mode: "off" }));
 afterEach(() => { vi.restoreAllMocks(); configureFsSafeNative({ mode: "auto" }); });
-const errno = (code: string) => Object.assign(new Error(code), { code });
 function refuse(code = "EACCES") {
   return vi.spyOn(fs, "linkSync").mockImplementation(() => { throw errno(code); });
 }

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { getNativeBinding, __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { NATIVE_NOREPLACE_UNSUPPORTED } from "../src/native-noreplace.js";
@@ -51,11 +51,59 @@ it("fails before creation when access preservation is unavailable", async () => 
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
+it.each(["absolute", "parent"] as const)("rejects %s access paths before creating parents", async kind => {
+  const directory = await tempRoot("fs-safe-directory-access-path-");
+  const scoped = await root(directory);
+  fs.mkdirSync(path.join(directory, "source"));
+  const invalid = kind === "absolute" ? (process.platform === "win32" ? "/source" : directory) : "source/..";
+  const target = `${invalid}/nested/target`;
+  const refusal = { code: "invalid-path" };
+  await expect(scoped.mkdir(target)).rejects.toMatchObject(refusal);
+  await expect(scoped.mkdir(target, { accessFrom: accessFrom(".") })).rejects.toMatchObject(refusal);
+  await expect(scoped.mkdir("nested/target", { accessFrom: accessFrom(invalid) })).rejects.toMatchObject(refusal);
+  await expect(scoped.ensureRoot({ accessFrom: accessFrom(invalid) })).rejects.toMatchObject(refusal);
+  expect(fs.readdirSync(directory)).toEqual(["source"]);
+});
+
+it.runIf(hasAccessHelper)("keeps a literal tilde in both the parent and stage paths", async () => {
+  const directory = await tempRoot("fs-safe-directory-access-literal-");
+  const scoped = await root(directory);
+  const parent = path.join(directory, "~");
+  const stop = new Error("stop before copying access");
+  let staged = false;
+  await expect(scoped.mkdir("./~/target", {
+    accessFrom: accessFrom("."),
+    assertBeforeMutation() {
+      if (staged || !fs.existsSync(parent) || !fs.readdirSync(parent).length) return;
+      staged = true;
+      throw stop;
+    },
+  })).rejects.toBe(stop);
+  expect(fs.readdirSync(parent)).toEqual([]);
+});
+
 it("requires explicit caller-held exclusion before creating a directory", async () => {
   const directory = await tempRoot("fs-safe-directory-access-contract-");
   const scoped = await root(directory);
   await expect(Reflect.apply(scoped.mkdir, scoped, ["target", { accessFrom: { path: "." } }])).rejects.toThrow(TypeError);
   expect(fs.readdirSync(directory)).toEqual([]);
+});
+
+it.runIf(hasAccessHelper)("releases the pinned access source when destination admission fails", async () => {
+  const directory = await tempRoot("fs-safe-directory-access-close-");
+  fs.writeFileSync(path.join(directory, "target"), "kept");
+  const scoped = await root(directory);
+  const stat = fs.fstatSync;
+  let source: number | undefined;
+  using spy = vi.spyOn(fs, "fstatSync").mockImplementation(((...args: Parameters<typeof stat>) => {
+    if (args[0] === source) throw Object.assign(new Error("second stat failed"), { code: "EIO" });
+    source ??= args[0];
+    return stat(...args);
+  }) as typeof stat);
+  const failure = await scoped.mkdir("target", { accessFrom: accessFrom(".") }).catch(error => error);
+  expect(source).toBeDefined();
+  expect(() => stat(source!)).toThrow(expect.objectContaining({ code: "EBADF" }));
+  expect(failure).toMatchObject({ code: "not-file" });
 });
 
 it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && nativeAvailable)("rejects ambiguous unprivileged Darwin ownership", async () => {

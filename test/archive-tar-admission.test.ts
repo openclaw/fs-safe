@@ -13,6 +13,7 @@ import { compressedGnu } from "./helpers/archive-gnu-compressed.js";
 import { ignoredArchives, ignoredTypes, ignoredIntegrationCases } from "./helpers/archive-ignored.js";
 import { compressedIgnored } from "./helpers/archive-ignored-compressed.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -33,20 +34,10 @@ for (const { mode, format, full } of tarAdmissionRoutes) {
     });
     async function createFixture(name: string, raw: () => Buffer, compressed: Record<string, Partial<Record<"tar-zstd" | "tar-bzip2", string>>>) {
       const root = await tempRoot("fs-safe-admission-");
-      const archivePath = path.join(root, "fixture.tar");
-      const destDir = path.join(root, "out");
       const bytes = format === "tar" ? raw() : format === "gzip" ? gzipSync(raw())
         : Buffer.from(compressed[name]![format]!, "base64");
-      await fs.writeFile(archivePath, bytes);
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      return { archivePath, destDir, kind: format === "gzip" ? "tar" as const : format, timeoutMs: 10_000 };
+      return { ...await archiveWithSentinel(root, "fixture.tar", bytes), kind: format === "gzip" ? "tar" as const : format, timeoutMs: 10_000 };
     }
-    async function sentinelUnchanged(destDir: string) {
-      expect(await fs.readdir(destDir)).toEqual(["sentinel"]);
-      expect(await fs.readFile(path.join(destDir, "sentinel"), "utf8")).toBe("unchanged");
-    }
-
     // All header variants run on off/tar and require/zstd. Each other route keeps
     // checksum, strict fixed fields (including metadata replacement), normalization,
     // GNU file/directory/D semantics, forbidden/required/valid linknames, and budget
@@ -58,7 +49,7 @@ for (const { mode, format, full } of tarAdmissionRoutes) {
         return createFixture(name, raw, compressedAdmission);
       }
       async function unchanged(destDir: string) {
-        await sentinelUnchanged(destDir);
+        await expectUnpublished(destDir);
         if (mode !== "off") {
           expect(inspectNative).toHaveBeenCalledTimes(1);
           expect(extractNative).not.toHaveBeenCalled();
@@ -138,7 +129,7 @@ for (const { mode, format, full } of tarAdmissionRoutes) {
         return createFixture(name, () => bytes, compressedGnu);
       }
       async function unchanged(destDir: string) {
-        await sentinelUnchanged(destDir);
+        await expectUnpublished(destDir);
         if (mode !== "off") expect(extractNative).not.toHaveBeenCalled();
       }
 
@@ -231,7 +222,7 @@ for (const { mode, format, full } of tarAdmissionRoutes) {
         return createFixture(name, () => ignoredArchives[name]!, compressedIgnored);
       }
       async function unchanged(destDir: string) {
-        await sentinelUnchanged(destDir);
+        await expectUnpublished(destDir);
         if (mode !== "off") {
           expect(inspectNative).toHaveBeenCalled();
           expect(extractNative).not.toHaveBeenCalled();

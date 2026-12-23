@@ -120,7 +120,7 @@ for newline handling and creation modes.
 [Creation](creation.md) for permission checks and native requirements.
 `mkdir(rel, { accessFrom: { path: sourceRel, exclusiveAccess: true } })` creates an empty directory with the
 source directory's owner, group, permission bits, and supported ACLs. Both paths
-belong to the same Root, their routes must contain no symlinks, and directory
+must be relative to the same Root, without `..` segments or symlinks, and directory
 metadata snapshots require readable directories. Missing
 parents use ordinary `mkdir` semantics. The new directory is created with owner-only
 access, given the source access policy, and published without replacement; an existing destination succeeds only when

@@ -8,6 +8,7 @@ import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/nat
 import { tarReadArchives, tarReadMembers, zipReadArchives, zipReadMembers } from "./helpers/archive-read-canonical.js";
 import { compressedReadArchives } from "./helpers/archive-read-canonical-compressed.js";
 import { paxNative } from "./helpers/archive-pax-native.js";
+import { archiveWithSentinel, expectUnpublished } from "./helpers/archive-input.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useTempDirs();
@@ -53,20 +54,11 @@ for (const { mode, format } of routes) {
     });
     async function setup(name: keyof typeof tarReadArchives = "members") {
       const root = await tempRoot("fs-safe-canonical-read-");
-      const archivePath = path.join(root, "fixture.bin");
-      const destDir = path.join(root, "out");
       const bytes = format === "zip" ? zipReadArchives[name]
         : format === "tar" ? tarReadArchives[name]
         : format === "gzip" ? gzipSync(tarReadArchives[name])
         : Buffer.from(compressedReadArchives[name][format], "base64");
-      await fs.writeFile(archivePath, bytes);
-      await fs.mkdir(destDir);
-      await fs.writeFile(path.join(destDir, "sentinel"), "unchanged");
-      return { archivePath, destDir, kind };
-    }
-    async function unchanged(destDir: string) {
-      expect(await fs.readdir(destDir)).toEqual(["sentinel"]);
-      expect(await fs.readFile(path.join(destDir, "sentinel"), "utf8")).toBe("unchanged");
+      return { ...await archiveWithSentinel(root, "fixture.bin", bytes), kind };
     }
     function nativeRead(called: boolean) {
       if (mode !== "require") return;
@@ -96,7 +88,7 @@ for (const { mode, format } of routes) {
       const options = await setup();
       await expect(readArchiveEntry(options.archivePath, requested, { kind, maxBytes: Buffer.byteLength(body) }))
         .resolves.toEqual(Buffer.from(body));
-      await unchanged(options.destDir);
+      await expectUnpublished(options.destDir);
       nativeRead(true);
       if (mode === "require") {
         const inspected = await inspectNative.mock.results[0]!.value;
@@ -121,7 +113,7 @@ for (const { mode, format } of routes) {
           : `archive entry is not a file: ${requested}`;
         await expect(readArchiveEntry(options.archivePath, requested, { kind, maxBytes: 16 }))
           .rejects.toMatchObject({ name: "Error", message });
-        await unchanged(options.destDir);
+        await expectUnpublished(options.destDir);
         nativeRead(false);
       },
     );
@@ -131,7 +123,7 @@ for (const { mode, format } of routes) {
       const error = { name: "ArchiveSecurityError", code: "entry-path" };
       await expect(readArchiveEntry(options.archivePath, "keep", { kind, maxBytes: 4 })).rejects.toMatchObject(error);
       await expect(extractArchive(options)).rejects.toMatchObject(error);
-      await unchanged(options.destDir);
+      await expectUnpublished(options.destDir);
       if (mode === "require") { expect(readNative).not.toHaveBeenCalled(); expect(extractNative).not.toHaveBeenCalled(); }
     });
 
@@ -139,7 +131,7 @@ for (const { mode, format } of routes) {
       const options = await setup("nonfiles");
       await expect(readArchiveEntry(options.archivePath, "././keep", { kind, maxBytes: 4 }))
         .resolves.toEqual(Buffer.from("keep"));
-      await unchanged(options.destDir);
+      await expectUnpublished(options.destDir);
       nativeRead(true);
     });
 
@@ -154,7 +146,7 @@ for (const { mode, format } of routes) {
           .rejects.toMatchObject(mode === "off"
             ? { name: "ArchiveFormatError", code: "archive-header-invalid" }
             : { name: "Error", code: "GenericFailure", message: "read archive entry: Invalid checksum" });
-        await unchanged(options.destDir);
+        await expectUnpublished(options.destDir);
         nativeRead(true);
       });
     }
@@ -163,7 +155,7 @@ for (const { mode, format } of routes) {
       const options = await setup("unsafe");
       await expect(readArchiveEntry(options.archivePath, "./keep", { kind, maxBytes: 4 }))
         .rejects.toMatchObject({ name: "ArchiveSecurityError", code: "entry-path" });
-      await unchanged(options.destDir);
+      await expectUnpublished(options.destDir);
       if (mode === "require") expect(readNative).not.toHaveBeenCalled();
     });
 
@@ -171,7 +163,7 @@ for (const { mode, format } of routes) {
       const options = await setup();
       await expect(readArchiveEntry(options.archivePath, "./pkg//repeated", { kind, maxBytes: 7 }))
         .rejects.toMatchObject({ name: "ArchiveLimitError", code: "archive-entry-extracted-size-exceeds-limit" });
-      await unchanged(options.destDir);
+      await expectUnpublished(options.destDir);
     });
   });
 }

@@ -3,27 +3,16 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { itPosix, useTempDirs } from "./helpers/vitest.js";
-import {
-  configureFsSafeNative,
-  __resetFsSafeNativeConfigForTest,
-} from "../src/native-config.js";
-import {
-  __loadBundledNativeForTest,
-  __resetNativeLoaderForTest,
-  __setNativeLoaderForTest,
-  type NativeBinding,
-} from "../src/native.js";
+import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
+import { loadTestNative } from "./helpers/native-probe.js";
+import { errno } from "./helpers/errno.js";
 import { rememberCreatedTarget, type PublishFailureState } from "../src/publish-file-failure.js";
-import { publishFileExclusive } from "../src/publish-file.js";
+import { publishFileExclusive, type PublishFileExclusiveStrategy } from "../src/publish-file.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 
 const { tempRoot } = useTempDirs();
-let native: NativeBinding | undefined;
-try {
-  native = __loadBundledNativeForTest();
-} catch {
-  // JS-only checks do not stage the binding; native-built coverage does.
-}
+const native = loadTestNative("optional");
 
 afterEach(() => {
   __resetFsSafeNativeConfigForTest();
@@ -37,7 +26,26 @@ async function fixture(prefix: string, bytes: string) {
   const source = path.join(root, "source");
   const target = path.join(root, "target");
   await fs.writeFile(source, bytes);
-  return { root, source, target };
+  function publish(strategy: PublishFileExclusiveStrategy) {
+    return publishFileExclusive({ sourcePath: source, targetPath: target, strategy });
+  }
+  return { root, source, target, publish };
+}
+
+function forceNativeClone(source: string, target: string) {
+  let targetFd: number | undefined;
+  __setNativeLoaderForTest(() => ({
+    ...native!,
+    linkBeneath() { throw errno("EXDEV", "force clone"); },
+    cloneFileExclusive() {
+      fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
+      targetFd = fsSync.openSync(target, "r+");
+      return targetFd;
+    },
+    closeOwnedFd: fsSync.closeSync,
+  }));
+  configureFsSafeNative({ mode: "require" });
+  return () => targetFd;
 }
 
 describe("exclusive publication failure fencing", () => {
@@ -88,12 +96,10 @@ describe("exclusive publication failure fencing", () => {
     const link = path.join(root, "link");
     await fs.symlink(source, link);
 
-    await expect(
-      publishFileExclusive({ sourcePath: root, targetPath: target, strategy: "link-required" }),
-    ).rejects.toMatchObject({ code: "not-file" });
-    await expect(
-      publishFileExclusive({ sourcePath: link, targetPath: target, strategy: "link-required" }),
-    ).rejects.toMatchObject({ code: "not-file" });
+    for (const sourcePath of [root, link]) {
+      await expect(publishFileExclusive({ sourcePath, targetPath: target, strategy: "link-required" }))
+        .rejects.toMatchObject({ code: "not-file" });
+    }
     await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -102,22 +108,11 @@ describe("exclusive publication failure fencing", () => {
     const other = path.join(root, "other");
     await fs.writeFile(other, "other");
 
-    await expect(
-      publishFileExclusive({
-        sourcePath: source,
-        targetPath: target,
-        strategy: "link-required",
-        parentReceipt: { path: path.join(root, "wrong") } as never,
-      }),
-    ).rejects.toMatchObject({ code: "path-mismatch" });
-    await expect(
-      publishFileExclusive({
-        sourcePath: source,
-        targetPath: target,
-        strategy: "link-required",
-        expectedSourceIdentity: await fs.stat(other),
-      }),
-    ).rejects.toMatchObject({ code: "path-mismatch" });
+    const input = { sourcePath: source, targetPath: target, strategy: "link-required" } as const;
+    await expect(publishFileExclusive({ ...input, parentReceipt: { path: path.join(root, "wrong") } as never }))
+      .rejects.toMatchObject({ code: "path-mismatch" });
+    await expect(publishFileExclusive({ ...input, expectedSourceIdentity: await fs.stat(other) }))
+      .rejects.toMatchObject({ code: "path-mismatch" });
     await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
@@ -143,12 +138,10 @@ describe("exclusive publication failure fencing", () => {
     { strategy: "link-or-copy", method: "exclusive-copy", phase: "copy-verify", bytes: "copy source", prefix: "fs-safe-publish-copy-swap-" },
   ] as const)("preserves a replacement discovered after $method creation", async ({ strategy, method, phase, bytes, prefix }) => {
     configureFsSafeNative({ mode: "off" });
-    const { root, source, target } = await fixture(prefix, bytes);
+    const { root, target, publish } = await fixture(prefix, bytes);
     const created = path.join(root, "created");
     if (method === "exclusive-copy") {
-      vi.spyOn(fs, "link").mockRejectedValueOnce(
-        Object.assign(new Error("cross-device"), { code: "EXDEV" }),
-      );
+      vi.spyOn(fs, "link").mockRejectedValueOnce(errno("EXDEV", "cross-device"));
     }
     __setFsSafeTestHooksForTest({
       async afterPublishTargetCreated(actual) {
@@ -158,9 +151,7 @@ describe("exclusive publication failure fencing", () => {
       },
     });
 
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy }),
-    ).rejects.toMatchObject({
+    await expect(publish(strategy)).rejects.toMatchObject({
       code: "path-mismatch",
       details: { phase, cleanup: "preserved", targetCreated: true },
     });
@@ -174,14 +165,12 @@ describe("exclusive publication failure fencing", () => {
     ["an unreadable error code", () => ({ get code() { throw new Error("unreadable"); } })],
   ] as const)("preserves the publication failure when cleanup rejects with %s", async (_label, rejection) => {
     configureFsSafeNative({ mode: "off" });
-    const { source, target } = await fixture("fs-safe-publish-cleanup-error-", "content");
+    const { target, publish } = await fixture("fs-safe-publish-cleanup-error-", "content");
     const cause = new Error("post-create check failed");
     __setFsSafeTestHooksForTest({ afterPublishTargetCreated() { throw cause; } });
     const remove = vi.spyOn(fs, "rm").mockRejectedValueOnce(rejection());
 
-    const failure = await publishFileExclusive({
-      sourcePath: source, targetPath: target, strategy: "link-required",
-    }).catch((error: unknown) => error);
+    const failure = await publish("link-required").catch((error: unknown) => error);
     expect(failure).toMatchObject({
       code: "helper-failed",
       details: { phase: "hardlink-verify", targetCreated: true, cleanup: "unknown" },
@@ -193,7 +182,7 @@ describe("exclusive publication failure fencing", () => {
 
   it("rolls back a hardlink if the pinned source path changes after creation", async () => {
     configureFsSafeNative({ mode: "off" });
-    const { root, source, target } = await fixture("fs-safe-publish-source-swap-", "source");
+    const { root, source, target, publish } = await fixture("fs-safe-publish-source-swap-", "source");
     const oldSource = path.join(root, "old-source");
     __setFsSafeTestHooksForTest({
       async afterPublishTargetCreated() {
@@ -202,9 +191,7 @@ describe("exclusive publication failure fencing", () => {
       },
     });
 
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-required" }),
-    ).rejects.toMatchObject({
+    await expect(publish("link-required")).rejects.toMatchObject({
       code: "path-mismatch",
       details: { phase: "hardlink-verify", cleanup: "removed", targetCreated: true },
     });
@@ -215,11 +202,9 @@ describe("exclusive publication failure fencing", () => {
 
   it("rolls back an exclusive-copy target when the post-create hook fails", async () => {
     configureFsSafeNative({ mode: "off" });
-    const { source, target } = await fixture("fs-safe-publish-copy-hook-failure-", "copy source");
+    const { target, publish } = await fixture("fs-safe-publish-copy-hook-failure-", "copy source");
 
-    vi.spyOn(fs, "link").mockRejectedValueOnce(
-      Object.assign(new Error("cross-device"), { code: "EXDEV" }),
-    );
+    vi.spyOn(fs, "link").mockRejectedValueOnce(errno("EXDEV", "cross-device"));
     __setFsSafeTestHooksForTest({
       afterPublishTargetCreated(method) {
         expect(method).toBe("exclusive-copy");
@@ -227,9 +212,7 @@ describe("exclusive publication failure fencing", () => {
       },
     });
 
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).rejects.toMatchObject({
+    await expect(publish("link-or-copy")).rejects.toMatchObject({
       code: "helper-failed",
       details: { phase: "copy-verify", cleanup: "removed", targetCreated: true },
     });
@@ -237,7 +220,7 @@ describe("exclusive publication failure fencing", () => {
   });
 
   it.runIf(Boolean(native))("preserves the only remaining name after a post-rename verification failure", async () => {
-    const { source, target } = await fixture("fs-safe-publish-rename-failure-", "content");
+    const { source, target, publish } = await fixture("fs-safe-publish-rename-failure-", "content");
 
     __setFsSafeTestHooksForTest({
       afterPublishTargetCreated(method) {
@@ -246,9 +229,7 @@ describe("exclusive publication failure fencing", () => {
       },
     });
 
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "rename-noreplace" }),
-    ).rejects.toMatchObject({
+    await expect(publish("rename-noreplace")).rejects.toMatchObject({
       code: "helper-failed",
       details: { phase: "rename-verify", cleanup: "preserved", targetCreated: true },
     });
@@ -257,7 +238,7 @@ describe("exclusive publication failure fencing", () => {
   });
 
   it.runIf(Boolean(native))("preserves a replacement target detected after native rename", async () => {
-    const { root, source, target } = await fixture("fs-safe-publish-rename-swap-", "content");
+    const { root, target, publish } = await fixture("fs-safe-publish-rename-swap-", "content");
     const renamed = path.join(root, "renamed");
     __setFsSafeTestHooksForTest({
       async afterPublishTargetCreated() {
@@ -265,9 +246,7 @@ describe("exclusive publication failure fencing", () => {
         await fs.writeFile(target, "replacement");
       },
     });
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "rename-noreplace" }),
-    ).rejects.toMatchObject({
+    await expect(publish("rename-noreplace")).rejects.toMatchObject({
       code: "path-mismatch",
       details: { phase: "rename-verify", cleanup: "preserved" },
     });
@@ -276,16 +255,14 @@ describe("exclusive publication failure fencing", () => {
   });
 
   it.runIf(Boolean(native))("fails if the source name unexpectedly survives native rename", async () => {
-    const { source, target } = await fixture("fs-safe-publish-rename-source-survives-", "content");
+    const { source, target, publish } = await fixture("fs-safe-publish-rename-source-survives-", "content");
 
     __setFsSafeTestHooksForTest({
       async afterPublishTargetCreated() {
         await fs.writeFile(source, "replacement");
       },
     });
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "rename-noreplace" }),
-    ).rejects.toMatchObject({
+    await expect(publish("rename-noreplace")).rejects.toMatchObject({
       code: "path-mismatch",
       details: { phase: "rename-verify", cleanup: "preserved" },
     });
@@ -294,153 +271,99 @@ describe("exclusive publication failure fencing", () => {
   });
 
   it.runIf(Boolean(native))("falls through both classified native-copy failures to the fenced JS copy", async () => {
-    const { source, target } = await fixture("fs-safe-publish-native-fallbacks-", "content");
+    const { target, publish } = await fixture("fs-safe-publish-native-fallbacks-", "content");
 
     __setNativeLoaderForTest(() => ({
       ...native!,
       linkBeneath() {
-        throw Object.assign(new Error("force copy"), { code: "EXDEV" });
+        throw errno("EXDEV", "force copy");
       },
       cloneFileExclusive() {
-        throw Object.assign(new Error("clone unsupported"), { code: "ENOTSUP" });
+        throw errno("ENOTSUP", "clone unsupported");
       },
       async copyFileRangeExclusive() {
         return { fd: -1, bytes: 0, errorCode: "EOPNOTSUPP", errorMessage: "range unsupported" };
       },
     }));
     configureFsSafeNative({ mode: "require" });
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).resolves.toMatchObject({ method: "exclusive-copy" });
+    await expect(publish("link-or-copy")).resolves.toMatchObject({ method: "exclusive-copy" });
     await expect(fs.readFile(target, "utf8")).resolves.toBe("content");
   });
 
   it.runIf(Boolean(native))("propagates an unclassified native clone failure without leaving a target", async () => {
-    const { source, target } = await fixture("fs-safe-publish-native-failure-", "content");
+    const { target, publish } = await fixture("fs-safe-publish-native-failure-", "content");
 
     __setNativeLoaderForTest(() => ({
       ...native!,
       linkBeneath() {
-        throw Object.assign(new Error("force copy"), { code: "EXDEV" });
+        throw errno("EXDEV", "force copy");
       },
       cloneFileExclusive() {
-        throw Object.assign(new Error("clone I/O failure"), { code: "EIO" });
+        throw errno("EIO", "clone I/O failure");
       },
     }));
     configureFsSafeNative({ mode: "require" });
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).rejects.toMatchObject({ code: "EIO" });
+    await expect(publish("link-or-copy")).rejects.toMatchObject({ code: "EIO" });
     await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("rolls back when JavaScript copy mode normalization fails", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const { source, target } = await fixture("fs-safe-publish-copy-mode-failure-", "content");
-
-    vi.spyOn(fs, "link").mockRejectedValueOnce(
-      Object.assign(new Error("force copy"), { code: "EXDEV" }),
-    );
-    const realOpen = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await realOpen(...args);
-      if (String(args[0]) === target && args[1] === "wx+") {
-        vi.spyOn(handle, "chmod").mockRejectedValueOnce(
-          Object.assign(new Error("mode denied"), { code: "EACCES" }),
-        );
-      }
-      return handle;
+  for (const [title, operation] of [
+    ["rolls back when JavaScript copy mode normalization fails", "chmod"],
+    ["rolls back when an exclusive copy cannot make write progress", "write"],
+  ] as const) {
+    it(title, async () => {
+      configureFsSafeNative({ mode: "off" });
+      const { target, publish } = await fixture("fs-safe-publish-copy-failure-", "content");
+      vi.spyOn(fs, "link").mockRejectedValueOnce(errno("EXDEV", "force copy"));
+      const realOpen = fs.open.bind(fs);
+      vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+        const handle = await realOpen(...args);
+        if (String(args[0]) === target && args[1] === "wx+") {
+          if (operation === "chmod") vi.spyOn(handle, "chmod").mockRejectedValueOnce(errno("EACCES", "mode denied"));
+          else vi.spyOn(handle, "write").mockResolvedValueOnce({ bytesWritten: 0, buffer: Buffer.alloc(0) });
+        }
+        return handle;
+      });
+      await expect(publish("link-or-copy")).rejects.toMatchObject({
+        code: "helper-failed", details: { phase: "copy-verify", cleanup: "removed" },
+      });
+      await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
     });
-
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).rejects.toMatchObject({
-      code: "helper-failed",
-      details: { phase: "copy-verify", cleanup: "removed" },
-    });
-    await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
-  });
+  }
 
   it.runIf(Boolean(native))("rolls back when native copy mode normalization fails", async () => {
-    const { source, target } = await fixture("fs-safe-publish-native-mode-failure-", "content");
+    const { source, target, publish } = await fixture("fs-safe-publish-native-mode-failure-", "content");
 
-    let targetFd: number | undefined;
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      linkBeneath() {
-        throw Object.assign(new Error("force clone"), { code: "EXDEV" });
-      },
-      cloneFileExclusive() {
-        fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
-        targetFd = fsSync.openSync(target, "r+");
-        return targetFd;
-      },
-      closeOwnedFd: fsSync.closeSync,
-    }));
-    configureFsSafeNative({ mode: "require" });
+    const targetFd = forceNativeClone(source, target);
     const realFchmod = fsSync.fchmodSync.bind(fsSync);
     vi.spyOn(fsSync, "fchmodSync").mockImplementation((fd, mode) => {
-      if (fd === targetFd) {
-        throw Object.assign(new Error("mode denied"), { code: "EACCES" });
+      if (fd === targetFd()) {
+        throw errno("EACCES", "mode denied");
       }
       return realFchmod(fd, mode);
     });
 
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).rejects.toMatchObject({
+    await expect(publish("link-or-copy")).rejects.toMatchObject({
       code: "helper-failed",
       details: { phase: "copy-verify", cleanup: "removed" },
     });
     await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(() => fsSync.fstatSync(targetFd!)).toThrow(
+    expect(() => fsSync.fstatSync(targetFd()!)).toThrow(
       expect.objectContaining({ code: "EBADF" }),
     );
   });
 
-  it("rolls back when an exclusive copy cannot make write progress", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const { source, target } = await fixture("fs-safe-publish-copy-no-progress-", "content");
-
-    vi.spyOn(fs, "link").mockRejectedValueOnce(Object.assign(new Error("force copy"), { code: "EXDEV" }));
-    const realOpen = fs.open.bind(fs);
-    vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-      const handle = await realOpen(...args);
-      if (String(args[0]) === target && args[1] === "wx+") {
-        vi.spyOn(handle, "write").mockResolvedValueOnce({ bytesWritten: 0, buffer: Buffer.alloc(0) });
-      }
-      return handle;
-    });
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).rejects.toMatchObject({ code: "helper-failed", details: { cleanup: "removed" } });
-    await expect(fs.access(target)).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   it.runIf(Boolean(native))("closes a native clone descriptor when target identity verification fails", async () => {
-    const { root, source, target } = await fixture("fs-safe-publish-native-target-swap-", "content");
+    const { root, source, target, publish } = await fixture("fs-safe-publish-native-target-swap-", "content");
     const created = path.join(root, "created");
-    __setNativeLoaderForTest(() => ({
-      ...native!,
-      linkBeneath() {
-        throw Object.assign(new Error("force clone"), { code: "EXDEV" });
-      },
-      cloneFileExclusive() {
-        fsSync.copyFileSync(source, target, fsSync.constants.COPYFILE_EXCL);
-        return fsSync.openSync(target, "r+");
-      },
-      closeOwnedFd: fsSync.closeSync,
-    }));
-    configureFsSafeNative({ mode: "require" });
+    forceNativeClone(source, target);
     __setFsSafeTestHooksForTest({
       async afterPublishTargetCreated() {
         await fs.rename(target, created);
         await fs.writeFile(target, "replacement");
       },
     });
-    await expect(
-      publishFileExclusive({ sourcePath: source, targetPath: target, strategy: "link-or-copy" }),
-    ).rejects.toMatchObject({ code: "path-mismatch", details: { cleanup: "preserved" } });
+    await expect(publish("link-or-copy")).rejects.toMatchObject({ code: "path-mismatch", details: { cleanup: "preserved" } });
     await expect(fs.readFile(target, "utf8")).resolves.toBe("replacement");
   });
 });

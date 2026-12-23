@@ -14,7 +14,7 @@ import {
   propertyParameters,
   WINDOWS_ARCHIVE_PORTABILITY_NAMES,
 } from "./helpers/property.js";
-import { loadTestNative } from "./helpers/native-probe.js";
+import { archiveBackends } from "./helpers/archive-backends.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 import {
   ARCHIVE_LIMIT_ERROR_CODE,
@@ -23,14 +23,7 @@ import {
   type ArchiveExtractLimits,
   type ArchiveKind,
 } from "../src/archive.js";
-import {
-  __resetFsSafeNativeConfigForTest,
-  configureFsSafeNative,
-} from "../src/native-config.js";
-import {
-  __resetNativeLoaderForTest,
-  __setNativeLoaderForTest,
-} from "../src/native.js";
+import { configureFsSafeNative } from "../src/native-config.js";
 import { isPathInside } from "../src/path.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -41,7 +34,7 @@ const DOCUMENTED_REJECTION_CODES = new Set([
   ...Object.values(ARCHIVE_LIMIT_ERROR_CODE),
 ]);
 
-const native = loadTestNative("optional");
+const { native, useBackend, resetBackend } = archiveBackends("optional");
 
 type Backend = "javascript" | "native";
 type ArchiveOutcome = { accepted: true } | { accepted: false; code: string };
@@ -49,15 +42,6 @@ type ArchiveWorkspace = { archivePath: string; destination: string };
 const backends = native ? (["javascript", "native"] as const) : (["javascript"] as const);
 // Each sample extracts twice; allow coverage overhead without relaxing the per-extraction limit.
 const nativeEquivalenceTimeoutMs = 60_000;
-
-function useBackend(backend: Backend): void {
-  if (backend === "native") {
-    __setNativeLoaderForTest(() => native!);
-    configureFsSafeNative({ mode: "require" });
-  } else {
-    configureFsSafeNative({ mode: "off" });
-  }
-}
 
 async function collectFiles(root: string): Promise<string[]> {
   const found: string[] = [];
@@ -122,10 +106,7 @@ async function extractOutcome(params: {
   }
 }
 
-afterEach(() => {
-  __resetFsSafeNativeConfigForTest();
-  __resetNativeLoaderForTest();
-});
+afterEach(resetBackend);
 
 const tarEncoding = fc.constantFrom<TarSizeEncoding>(
   "octal",

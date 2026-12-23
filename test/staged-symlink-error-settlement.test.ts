@@ -1,37 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { retainSymlinkInDirectory, type StagedSymlinkExpected } from "../src/advanced.js";
 import { FsSafeError, type FsSafeErrorCode } from "../src/errors.js";
-import { configureFsSafeNative } from "../src/native-config.js";
-import {
-  __loadBundledNativeForTest, __resetNativeLoaderForTest, type NativeBinding,
-} from "../src/native.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { identity, useStagedSymlink } from "./helpers/staged-symlink.js";
 import { rejection, assertWrapped, hostileErrors } from "./helpers/staged-errors.js";
 
-const supported = process.platform === "linux" || process.platform === "darwin";
-let binding: NativeBinding | undefined;
-try { binding = __loadBundledNativeForTest(); } catch {
-  if (supported && process.env.FS_SAFE_NATIVE_MODE === "require") throw new Error("native binding required");
-}
-const { tempRoot } = useRealTempDirs();
-afterEach(() => {
-  vi.restoreAllMocks();
-  configureFsSafeNative({ mode: "auto" });
-  __resetNativeLoaderForTest();
-});
-
-function identity(directory: string, name: string) {
-  const { dev, ino } = fs.lstatSync(path.join(directory, name), { bigint: true });
-  return { dev, ino };
-}
+const { supported, binding, stagedDirectory } = useStagedSymlink();
 
 async function fixture(assertBeforeMutation: () => void) {
-  const directory = await tempRoot("fs-safe-symlink-errors-");
-  fs.mkdirSync(path.join(directory, "runtime"));
-  fs.writeFileSync(path.join(directory, "runtime", "sentinel"), "untouched");
-  fs.symlinkSync("runtime", path.join(directory, "stage"));
+  const directory = await stagedDirectory();
   const stat = fs.lstatSync(path.join(directory, "stage"), { bigint: true });
   const expected = {
     dev: stat.dev, ino: stat.ino, uid: Number(stat.uid), gid: Number(stat.gid),
