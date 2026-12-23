@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Avoid blocking the event loop on the source directory flush during `publishFileExclusive` with `rename-noreplace`.
+
 ## 0.31.0 - 2026-12-23
 
 - Add opt-in caller-observed directory access preservation for unprivileged migrations on ownership-enabled local APFS. Keep exact ownership preservation as the default.

@@ -241,9 +241,9 @@ unlink support fails closed. Unverified or substituted destinations are preserve
 **Link/unlink is not crash-atomic.** A crash between those syscalls can leave both
 names on the same complete inode. Callers must recognize that interrupted pair
 as incomplete evidence or recover it under their own identity/ownership rules
-before accepting a sealed artifact. The source parent is synchronized after
-unlink, and the target parent is synchronized through the existing pinned
-directory/`parentReceipt` path before success. These directory barriers do not
+before accepting a sealed artifact. After rename or fallback unlink, publication awaits the source directory
+flush on its open handle, then synchronizes the target through the pinned
+directory or `parentReceipt` before returning. These directory barriers do not
 flush file contents: callers must finish and synchronize staged contents first.
 Identity checks and syscalls remain separate, not source-name compare-and-swap;
 detected substitutions refuse completion and preserve evidence.
