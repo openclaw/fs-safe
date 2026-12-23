@@ -14,15 +14,33 @@ import { managerState, rejection } from "./helpers/sidecar-lock-admission.js";
 
 const { tempRoot } = useRealTempDirs();
 
-async function defaultHolder() {
+const immediate = { timeoutMs: 0, retry: { retries: 0 } };
+
+async function fixture() {
   configureFsSafeNative({ mode: "off" });
-  const directory = await tempRoot("fs-safe-async-holder-");
+  const directory = await tempRoot("fs-safe-async-retry-");
   const target = path.join(directory, "state.json");
   const manager = createSidecarLockManager(directory);
-  const holder = await manager.acquire({
-    targetPath: target, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
+  return { directory, target, manager, key: directory, candidatePath: path.join(directory, "candidate.lock") };
+}
+
+async function defaultHolder() {
+  const context = await fixture();
+  const holder = await context.manager.acquire({
+    targetPath: context.target, staleMs: 30_000, payload: async () => ({ owner: "holder" }),
   });
-  return { directory, target, manager, holder, key: directory };
+  return { ...context, holder };
+}
+
+function pausedPayload() {
+  const entered = deferred();
+  const resume = deferred();
+  const payload = vi.fn(async () => {
+    entered.resolve();
+    await resume.promise;
+    return { owner: "candidate" };
+  });
+  return { entered, resume, payload };
 }
 
 function orderedPayload(order: string[]) {
@@ -45,17 +63,10 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   ] as const)(
     "preserves $retries-retry payload accounting for a completed foreign holder",
     async ({ retries, releaseAfter, calls, waits: expectedWaits, succeeds }) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot(`fs-safe-async-manager-budget-${retries}-`);
-      const target = path.join(directory, "state.json");
+      const { directory, target, manager, key, candidatePath } = await fixture();
       const holderPath = path.join(directory, "holder.lock");
-      const candidatePath = path.join(directory, "candidate.lock");
-      const key = `same-manager-budget:${retries}:${directory}`;
-      const manager = createSidecarLockManager(key);
       const holder = await manager.acquire({
-        targetPath: target,
-        staleMs: 30_000,
-        lockPath: holderPath,
+        targetPath: target, staleMs: 30_000, lockPath: holderPath,
         reentrantOwner: "holder",
         payload: async () => ({ owner: "holder" }),
       });
@@ -75,9 +86,7 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
       let candidate: SidecarLockHandle | undefined;
       try {
         const acquiring = manager.acquire({
-          targetPath: target,
-          staleMs: 30_000,
-          lockPath: candidatePath,
+          targetPath: target, staleMs: 30_000, lockPath: candidatePath,
           reentrantOwner: "candidate",
           payload,
           timeoutMs: Number.POSITIVE_INFINITY,
@@ -245,17 +254,10 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   it.each(["awaited-payload", "serialization"] as const)(
     "reuses one serialized attempt when the holder releases during %s",
     async (stage) => {
-      configureFsSafeNative({ mode: "off" });
-      const directory = await tempRoot(`fs-safe-async-release-${stage}-`);
-      const target = path.join(directory, "state.json");
+      const { directory, target, manager, candidatePath } = await fixture();
       const holderPath = path.join(directory, "holder.lock");
-      const candidatePath = path.join(directory, "candidate.lock");
-      const key = `release-during:${stage}:${directory}`;
-      const manager = createSidecarLockManager(key);
       const holder = await manager.acquire({
-        targetPath: target,
-        staleMs: 30_000,
-        lockPath: holderPath,
+        targetPath: target, staleMs: 30_000, lockPath: holderPath,
         payload: async () => ({ owner: "holder" }),
       });
       const sleep = vi.spyOn(globalThis, "setTimeout");
@@ -271,21 +273,15 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
       let candidate: SidecarLockHandle | undefined;
       try {
         candidate = await manager.acquire({
-          targetPath: target,
-          staleMs: 30_000,
-          lockPath: candidatePath,
-          payload,
-          timeoutMs: 0,
-          retry: { retries: 0 },
+          targetPath: target, staleMs: 30_000, lockPath: candidatePath,
+          payload, ...immediate,
         });
         await holderRelease;
         expect(payload).toHaveBeenCalledOnce();
         expect(toJSON).toHaveBeenCalledOnce();
         expect(sleep).not.toHaveBeenCalled();
         expect(await candidate.verifyStillHeld()).toBe(true);
-        expect(JSON.parse(await fs.readFile(candidatePath, "utf8"))).toEqual({
-          owner: "candidate",
-        });
+        expect(JSON.parse(await fs.readFile(candidatePath, "utf8"))).toEqual({ owner: "candidate" });
       } finally {
         await holderRelease?.catch(() => undefined);
         await candidate?.release().catch(() => undefined);
@@ -296,23 +292,12 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   );
 
   it("joins a release interleaved with an awaited payload without spending a retry", async () => {
-    const { directory, target, manager, holder, key } = await defaultHolder();
-    const candidatePath = path.join(directory, "candidate.lock");
-    const entered = deferred();
-    const resume = deferred();
-    const payload = vi.fn(async () => {
-      entered.resolve();
-      await resume.promise;
-      return { owner: "candidate" };
-    });
+    const { target, manager, holder, key, candidatePath } = await defaultHolder();
+    const { entered, resume, payload } = pausedPayload();
     const sleep = vi.spyOn(globalThis, "setTimeout");
     const acquiring = manager.acquire({
-      targetPath: target,
-      staleMs: 30_000,
-      lockPath: candidatePath,
-      payload,
-      timeoutMs: 0,
-      retry: { retries: 0 },
+      targetPath: target, staleMs: 30_000, lockPath: candidatePath,
+      payload, ...immediate,
     });
     await entered.promise;
     expect(managerState(key).admissions.size).toBe(1);
@@ -336,19 +321,9 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   });
 
   it("fails closed when awaited payload loses its admission token", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-token-loss-");
-    const target = path.join(directory, "state.json");
-    const key = `token-loss:${directory}`;
-    const manager = createSidecarLockManager(key);
+    const { target, manager, key } = await fixture();
     const state = managerState(key);
-    const entered = deferred();
-    const resume = deferred();
-    const payload = vi.fn(async () => {
-      entered.resolve();
-      await resume.promise;
-      return { owner: "candidate" };
-    });
+    const { entered, resume, payload } = pausedPayload();
     const acquiring = manager.acquire({ targetPath: target, staleMs: 30_000, payload });
     await entered.promise;
     expect(state.admissions.size).toBe(1);
@@ -362,23 +337,16 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
   });
 
   it("rechecks held ownership after delayed getters and the late timer hook", async () => {
-    configureFsSafeNative({ mode: "off" });
-    const directory = await tempRoot("fs-safe-async-delayed-holder-");
-    const target = path.join(directory, "state.json");
+    const { directory, target, manager, key } = await fixture();
     const normalizedTarget = path.join(fsSync.realpathSync.native(directory), path.basename(target));
     const getterPath = path.join(directory, "getter.lock");
     const latePath = path.join(directory, "late.lock");
-    const key = `delayed-holder:${directory}`;
-    const manager = createSidecarLockManager(key);
     const state = managerState(key);
     const foreignFromGetter = { owner: "getter" };
     await expect(manager.acquire({
-      targetPath: target,
-      staleMs: 30_000,
-      lockPath: getterPath,
+      targetPath: target, staleMs: 30_000, lockPath: getterPath,
       payload: async () => ({ owner: "candidate" }),
-      timeoutMs: 0,
-      retry: { retries: 0 },
+      ...immediate,
       get metadata() {
         state.held.set(normalizedTarget, foreignFromGetter);
         return {};
@@ -398,12 +366,9 @@ describe("asynchronous same-manager sidecar retry compatibility", () => {
     vi.spyOn(globalThis, "setInterval").mockReturnValueOnce(timer);
     vi.spyOn(globalThis, "clearInterval").mockImplementation(() => undefined);
     await expect(manager.acquire({
-      targetPath: target,
-      staleMs: 30_000,
-      lockPath: latePath,
+      targetPath: target, staleMs: 30_000, lockPath: latePath,
       payload: async () => ({ owner: "candidate" }),
-      timeoutMs: 0,
-      retry: { retries: 0 },
+      ...immediate,
       compromiseCheckIntervalMs: 1,
       onCompromised: () => undefined,
     })).rejects.toMatchObject({ code: "file_lock_timeout" });
