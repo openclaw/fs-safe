@@ -1,5 +1,4 @@
 import fsSync from "node:fs";
-import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -9,6 +8,7 @@ import {
   type ReplaceFileAtomicFileSystem,
   type ReplaceFileAtomicSyncFileSystem,
 } from "../src/atomic.js";
+import { captureAsync, captureSync, thrownValue, type Captured } from "./helpers/atomic-settlement.js";
 import { useTempDirs } from "./helpers/vitest.js";
 import { bindHandle } from "./helpers/file-handle-proxy.js";
 
@@ -18,21 +18,18 @@ const DESTINATION_WRITE_FLAGS =
 const FALSY_FAILURES = [undefined, null, false, 0, -0, 0n, "", Number.NaN] as const;
 const CLOSE_FAILURES = [new Error("destination close failed"), ...FALSY_FAILURES] as const;
 
-type Failure = { enabled: true; value: unknown } | { enabled: false };
-type Settlement = { failed: true; value: unknown } | { failed: false };
+type AdapterOptions = {
+  dest: string;
+  closeFailure: unknown;
+  operationFailure?: { value: unknown };
+};
 
-const noFailure: Failure = { enabled: false };
-
-function isDestinationWriter(candidate: fsSync.PathLike, flags: string | number, dest: string): boolean {
+function isDestinationWriter(candidate: fsSync.PathLike, flags: string | number | undefined, dest: string): boolean {
   return String(candidate) === dest && typeof flags === "number" &&
     (flags & DESTINATION_WRITE_FLAGS) === DESTINATION_WRITE_FLAGS;
 }
 
-function asyncAdapter(params: {
-  dest: string;
-  closeFailure: unknown;
-  operationFailure: Failure;
-}): { fileSystem: ReplaceFileAtomicFileSystem; closeAttempts: () => number } {
+function asyncAdapter({ dest, closeFailure, operationFailure }: AdapterOptions): { fileSystem: ReplaceFileAtomicFileSystem; closeAttempts: () => number } {
   let attempts = 0;
   const promises = {
     ...fs,
@@ -41,17 +38,15 @@ function asyncAdapter(params: {
     },
     async open(...args: Parameters<typeof fs.open>) {
       const handle = await fs.open(...args);
-      if (!isDestinationWriter(args[0], args[1], params.dest)) return handle;
+      if (!isDestinationWriter(args[0], args[1], dest)) return handle;
       return bindHandle(handle, {
-        ...(params.operationFailure.enabled ? {
-          writeFile: (async () => {
-            throw params.operationFailure.value;
-          }) as FileHandle["writeFile"],
+        ...(operationFailure ? {
+          async writeFile() { throw operationFailure.value; },
         } : {}),
         async close() {
           attempts += 1;
           await handle.close();
-          throw params.closeFailure;
+          throw closeFailure;
         },
       });
     },
@@ -59,11 +54,7 @@ function asyncAdapter(params: {
   return { fileSystem: { promises }, closeAttempts: () => attempts };
 }
 
-function syncAdapter(params: {
-  dest: string;
-  closeFailure: unknown;
-  operationFailure: Failure;
-}): { fileSystem: ReplaceFileAtomicSyncFileSystem; closeAttempts: () => number } {
+function syncAdapter({ dest, closeFailure, operationFailure }: AdapterOptions): { fileSystem: ReplaceFileAtomicSyncFileSystem; closeAttempts: () => number } {
   let destinationFd: number | undefined;
   let attempts = 0;
   const fileSystem: ReplaceFileAtomicSyncFileSystem = {
@@ -73,46 +64,23 @@ function syncAdapter(params: {
     },
     openSync(candidate, flags, mode) {
       const fd = fsSync.openSync(candidate, flags, mode);
-      if (isDestinationWriter(candidate, flags, params.dest)) destinationFd = fd;
+      if (isDestinationWriter(candidate, flags, dest)) destinationFd = fd;
       return fd;
     },
-    writeSync(fd, buffer, offset, length, position) {
-      if (fd === destinationFd && params.operationFailure.enabled) {
-        throw params.operationFailure.value;
+    writeSync(fd: number, ...args: unknown[]) {
+      if (fd === destinationFd && operationFailure) {
+        throw operationFailure.value;
       }
-      return fsSync.writeSync(fd, buffer, offset, length, position);
+      return Reflect.apply(fsSync.writeSync, fsSync, [fd, ...args]);
     },
     closeSync(fd) {
       if (fd !== destinationFd) return fsSync.closeSync(fd);
       attempts += 1;
       fsSync.closeSync(fd);
-      throw params.closeFailure;
+      throw closeFailure;
     },
   };
   return { fileSystem, closeAttempts: () => attempts };
-}
-
-async function captureAsync(run: () => Promise<unknown>): Promise<Settlement> {
-  try {
-    await run();
-    return { failed: false };
-  } catch (value) {
-    return { failed: true, value };
-  }
-}
-
-function captureSync(run: () => unknown): Settlement {
-  try {
-    run();
-    return { failed: false };
-  } catch (value) {
-    return { failed: true, value };
-  }
-}
-
-function expectFailure(settlement: Settlement, expected: unknown): void {
-  expect(settlement.failed).toBe(true);
-  if (settlement.failed) expect(Object.is(settlement.value, expected)).toBe(true);
 }
 
 describe.each(["async", "sync"] as const)("unsynchronized %s copy-fallback destination close settlement", (mode) => {
@@ -131,7 +99,7 @@ describe.each(["async", "sync"] as const)("unsynchronized %s copy-fallback desti
         const params = {
           dest,
           closeFailure: earlierFailure ? new Error("close failed") : failure,
-          operationFailure: earlierFailure ? { enabled: true, value: failure } as const : noFailure,
+          operationFailure: earlierFailure ? { value: failure } : undefined,
         };
         let tempPath: string | undefined;
         const options = {
@@ -143,7 +111,7 @@ describe.each(["async", "sync"] as const)("unsynchronized %s copy-fallback desti
           syncTempFile: false,
           syncParentDir: false,
         };
-        let settlement: Settlement;
+        let settlement: Captured;
         let closeAttempts: () => number;
         if (mode === "async") {
           const adapter = asyncAdapter(params);
@@ -164,7 +132,7 @@ describe.each(["async", "sync"] as const)("unsynchronized %s copy-fallback desti
         }
         executions += 1;
 
-        expectFailure(settlement, failure);
+        expect(thrownValue(settlement)).toBe(failure);
         expect(closeAttempts()).toBe(1);
         await expect(fs.readFile(dest, "utf8")).resolves.toBe(earlierFailure ? "" : "replacement");
         expect(tempPath).toBeDefined();
