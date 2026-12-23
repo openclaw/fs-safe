@@ -1,29 +1,21 @@
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
+import { describe, expect, it, vi } from "vitest";
+import { useCleanupFixture } from "./helpers/temp-workspace.js";
+import { configureFsSafeNative } from "../src/native-config.js";
 import {
-  __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
   type NativeBinding,
 } from "../src/native.js";
 import { tempWorkspace, tempWorkspaceSync } from "../src/temp.js";
 import * as cleanup from "../src/temp-cleanup.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
 import { mockCleanupBinding } from "./helpers/cleanup-binding.js";
 
-const { tempRoot } = useRealTempDirs();
+const { tempRoot } = useCleanupFixture();
 const supportsSearchOnlyDirectory =
   (process.platform === "linux" || process.platform === "darwin") &&
   (process.arch === "x64" || process.arch === "arm64");
-
-afterEach(() => {
-  vi.restoreAllMocks();
-  cleanup.__cleanupRegisteredTempPathsForTest();
-  __resetNativeLoaderForTest();
-  __resetFsSafeNativeConfigForTest();
-});
 
 describe.runIf(supportsSearchOnlyDirectory)("temp workspace cleanup descriptor access", () => {
   function availableCleanupBinding() {
