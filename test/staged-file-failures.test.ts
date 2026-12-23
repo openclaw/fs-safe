@@ -5,24 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stageFileInDirectory } from "../src/advanced.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import {
-  __loadBundledNativeForTest,
   __resetNativeLoaderForTest,
   __setNativeLoaderForTest,
-  type NativeBinding,
 } from "../src/native.js";
 import { runPinnedWriteHelper } from "../src/pinned-write.js";
 import { createNativeStage, type NativeStagingBinding } from "../src/native-staged-file.js";
 import { openStagedDirectory } from "../src/staged-directory.js";
+import { loadTestNative } from "./helpers/native-probe.js";
 import { useTempDirs } from "./helpers/vitest.js";
 
-let native: NativeBinding | undefined;
-try {
-  if (process.platform !== "win32") {
-    native = __loadBundledNativeForTest();
-  }
-} catch {
-  // Built binding is mandatory in the native CI lanes, absent in fallback CI.
-}
+const native = process.platform === "win32" ? undefined : loadTestNative("optional");
 const { tempRoot } = useTempDirs();
 afterEach(() => {
   vi.restoreAllMocks();
