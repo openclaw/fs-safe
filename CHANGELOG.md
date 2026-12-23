@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
+
 ## 0.30.0 - 2026-12-23
 
 - Add rooted directory creation with `accessFrom` for migrations whose caller excludes untrusted writers. Preserve the source directory's owner, group, mode, and supported ACLs without replacing or changing an existing destination.

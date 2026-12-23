@@ -336,7 +336,8 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
     }
     // Tighten before writing; restore explicit special bits only after content is complete.
     await handle.chmod(mode);
-    await handle.appendFile(decoded ?? content, encoding);
+    // Bun’s FileHandle accepts the canonical spelling for the UTF-16LE alias.
+    await handle.appendFile(decoded ?? content, encoding === "utf-16le" ? "utf16le" : encoding);
     if (mode & 0o7000) await handle.chmod(mode);
   } finally {
     await handle.close();
