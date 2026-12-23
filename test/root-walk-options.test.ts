@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { observeClose, onDirectoryOpen, walkOrders } from "./root-directory-stream-fixture.js";
 import { root } from "../src/root.js";
 import type { RootWalkEntry, RootWalkOptions } from "../src/root-walk.js";
 import { useRealTempDirs, useTempDirs } from "./helpers/vitest.js";
@@ -9,12 +10,6 @@ import { useRealTempDirs, useTempDirs } from "./helpers/vitest.js";
 const { tempRoot } = useTempDirs();
 const { tempRoot: realTempRoot } = useRealTempDirs();
 afterEach(() => vi.restoreAllMocks());
-
-const orders = [
-  { name: "sorted snapshot", options: { order: "sorted" } },
-  { name: "sorted batches", options: { order: "sorted", maxEntries: 16 } },
-  { name: "filesystem", options: { order: "filesystem" } },
-] as const;
 
 async function pruningTree(directory: string, files: readonly (readonly [string, string])[], marked?: string) {
   for (const [name, filename] of files) {
@@ -146,7 +141,7 @@ describe("filtering and traversal options", () => {
     expect(entries).toContain("b/value");
   });
 
-  it.each(orders)("awaits marker pruning in $name order", async ({ options: mode }) => {
+  it.each(walkOrders)("awaits marker pruning in $name order", async ({ options: mode }) => {
     const directory = await realTempRoot("fs-safe-root-async-prune-");
     const capability = await pruningTree(directory, [
       ["keep", "value"], ["prune", "value"], ["skip", "value"],
@@ -169,7 +164,7 @@ describe("filtering and traversal options", () => {
     ]);
   });
 
-  it.each(orders.flatMap((mode) => ["root", "directory"].map((replaced) => ({ ...mode, replaced }))))(
+  it.each(walkOrders.flatMap((mode) => ["root", "directory"].map((replaced) => ({ ...mode, replaced }))))(
     "rejects $replaced replacement during a $name filter before yielding stale entries",
     async ({ options, replaced }) => {
       const container = await realTempRoot("fs-safe-root-async-filter-swap-");
@@ -197,7 +192,7 @@ describe("filtering and traversal options", () => {
     },
   );
 
-  it.each(orders)("reports a directory replaced during a $name filter and continues with siblings", async ({ options }) => {
+  it.each(walkOrders)("reports a directory replaced during a $name filter and continues with siblings", async ({ options }) => {
     const container = await realTempRoot("fs-safe-root-async-filter-report-");
     const directory = path.join(container, "root");
     const broken = path.join(directory, "broken");
@@ -205,8 +200,7 @@ describe("filtering and traversal options", () => {
     await fs.writeFile(path.join(broken, "value"), "stale");
     await fs.writeFile(path.join(directory, "healthy"), "healthy");
     const capability = await root(directory);
-    const entries: RootWalkEntry[] = [];
-    for await (const entry of capability.walk("", {
+    const entries = await Array.fromAsync(capability.walk("", {
       ...options, symlinkPolicy: "skip", onDirectoryError: "skip-and-report",
       async entryFilter(entry) {
         if (entry.relativePath === "broken/value") {
@@ -215,7 +209,7 @@ describe("filtering and traversal options", () => {
         }
         return "include";
       },
-    })) entries.push(entry);
+    }));
     expect(entries).toHaveLength(3);
     expect(entries).toContainEqual({ relativePath: "broken", kind: "directory", size: expect.any(Number) });
     expect(entries).toContainEqual({ relativePath: "healthy", kind: "file", size: 7 });
@@ -297,15 +291,12 @@ describe("cancellation", () => {
     const entered = Promise.withResolvers<void>();
     const decision = Promise.withResolvers<"include">();
     let closeAttempts = 0;
-    const opendir = fs.opendir.bind(fs);
-    vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-      const handle = await opendir(...args);
+    onDirectoryOpen(handle => {
       const close = handle.close.bind(handle);
       vi.spyOn(handle, "close").mockImplementation(async () => {
         closeAttempts += 1;
         await close();
       });
-      return handle;
     });
     const iterator = capability.walk("", {
       order: "filesystem", symlinkPolicy: "skip", signal: controller.signal,
@@ -332,20 +323,14 @@ describe("cancellation", () => {
     }
   });
 
-  it.each(orders)("rejects cancellation from a synchronous $name filter before yielding", async ({ options }) => {
+  it.each(walkOrders)("rejects cancellation from a synchronous $name filter before yielding", async ({ options }) => {
     const directory = await realTempRoot("fs-safe-walk-filter-abort-");
     await fs.mkdir(path.join(directory, "child"));
     await fs.writeFile(path.join(directory, "child", "value"), "value");
     const capability = await root(directory);
     const controller = new AbortController();
     const closed = vi.fn();
-    const opendir = fs.opendir.bind(fs);
-    vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-      const handle = await opendir(...args);
-      const close = handle.close.bind(handle);
-      vi.spyOn(handle, "close").mockImplementation(async () => { await close(); closed(); });
-      return handle;
-    });
+    onDirectoryOpen(handle => observeClose(handle, closed));
     const filter = vi.fn(() => { controller.abort(); return "include" as const; });
     const iterator = capability.walk("", {
       ...options, symlinkPolicy: "skip", signal: controller.signal,

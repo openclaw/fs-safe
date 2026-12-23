@@ -2,6 +2,7 @@ import fsSync, { type Dirent } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { observeClose, onDirectoryOpen } from "./root-directory-stream-fixture.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { FsSafeError } from "../src/errors.js";
 import { root } from "../src/root.js";
@@ -69,12 +70,8 @@ it.each(["failure", "abort"] as const)("closes the retained directory handle aft
   const controller = new AbortController();
   const reason = Object.assign(new Error("bulk name read stopped"), { code: "EACCES" });
   let closed = 0;
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => { await close(); closed += 1; });
-    return handle;
+  onDirectoryOpen(handle => {
+    observeClose(handle, () => { closed += 1; });
   });
   const readdir = fs.readdir.bind(fs);
   vi.spyOn(fs, "readdir").mockImplementationOnce(async (...args) => {
@@ -116,14 +113,10 @@ it.each([1, 3])("bounds sorted name collection before child metadata or deletion
   });
   let reads = 0;
   let closed = 0;
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
+  onDirectoryOpen(handle => {
     const read = handle.read.bind(handle);
     vi.spyOn(handle, "read").mockImplementation(async () => { reads += 1; return await read(); });
-    const close = handle.close.bind(handle);
-    vi.spyOn(handle, "close").mockImplementation(async () => { await close(); closed += 1; });
-    return handle;
+    observeClose(handle, () => { closed += 1; });
   });
   const unlink = vi.spyOn(fs, "unlink");
   const rmdir = vi.spyOn(fs, "rmdir");
@@ -171,9 +164,7 @@ it("settles an admitted name read and directory close before rejecting collectio
     if (path.dirname(String(args[0])) === tree) observed.add(String(args[0]));
     return lstat(...args);
   });
-  const opendir = fs.opendir.bind(fs);
-  vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
-    const handle = await opendir(...args);
+  onDirectoryOpen(handle => {
     const read = handle.read.bind(handle);
     vi.spyOn(handle, "read").mockImplementation(async () => {
       const entry = await read();
@@ -193,7 +184,6 @@ it("settles an admitted name read and directory close before rejecting collectio
       await releaseClose.promise;
       closed += 1;
     });
-    return handle;
   });
   const unlink = vi.spyOn(fs, "unlink");
   const rmdir = vi.spyOn(fs, "rmdir");

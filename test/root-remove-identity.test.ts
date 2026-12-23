@@ -36,29 +36,24 @@ function mockLstat(...results: readonly (Observation | Error | object)[]) {
 afterEach(() => vi.restoreAllMocks());
 
 describe("nonrecursive removal identity assertions", () => {
-  it.each(["linux", "win32"] as const)("uses one numeric observation for safe known IDs on %s", platform => {
-    const assertion = createRemovalDirectoryAssertion("boundary", { dev: 11n, ino: 22n }, undefined, platform);
-    const calls = mockLstat(directoryObservation(11, 22));
-
+  function expectNumericIdentity(platform: "linux" | "win32", dev: bigint, ino: bigint) {
+    const assertion = createRemovalDirectoryAssertion("boundary", { dev, ino }, undefined, platform);
+    const calls = mockLstat(directoryObservation(Number(dev), Number(ino)));
     expect(() => assertRemovalDirectoryCurrent(assertion)).not.toThrow();
     expect(calls).toEqual([["boundary"]]);
+  }
+
+  it.each(["linux", "win32"] as const)("uses one numeric observation for safe known IDs on %s", platform => {
+    expectNumericIdentity(platform, 11n, 22n);
   });
 
   it("treats zero as a known safe identity outside Windows", () => {
-    const assertion = createRemovalDirectoryAssertion("boundary", { dev: 0n, ino: 0n }, undefined, "linux");
-    const calls = mockLstat(directoryObservation(0, 0));
-
-    expect(() => assertRemovalDirectoryCurrent(assertion)).not.toThrow();
-    expect(calls).toEqual([["boundary"]]);
+    expectNumericIdentity("linux", 0n, 0n);
   });
 
   it.each(["dev", "ino"] as const)("keeps the inclusive safe numeric %s boundary", field => {
     const exact = { dev: 11n, ino: 22n, [field]: BigInt(Number.MAX_SAFE_INTEGER) };
-    const assertion = createRemovalDirectoryAssertion("boundary", exact, undefined, "win32");
-    const calls = mockLstat(directoryObservation(Number(exact.dev), Number(exact.ino)));
-
-    expect(() => assertRemovalDirectoryCurrent(assertion)).not.toThrow();
-    expect(calls).toEqual([["boundary"]]);
+    expectNumericIdentity("win32", exact.dev, exact.ino);
   });
 
   it.each([
