@@ -1,10 +1,12 @@
 # Security model
 
+Use `root()` in trusted code to handle untrusted paths. Choose the directory
+and control who can modify it. Other code in the process retains its normal
+filesystem privileges. Isolate hostile code at the OS level.
 
-The off-by-default [`allowDrvfsRenameRecovery` exception](atomic.md#drvfs-hidden-rename-recovery) releases continuous inode retention only after post-rename ENOENT on a descriptor-verified DrvFS mount. Exact metadata and available content must match afterward. Recycled identities and identical replacement content remain a residual risk; bounded retries do not bound scheduling pauses.
-`fs-safe` is a library-level guardrail: a capability-style root handle for Node.js code that handles untrusted relative paths. It assumes the calling process already has whatever filesystem permissions it needs and aims to stop trivial path tricks from broadening that authority. It is not a sandbox and does not replace operating-system isolation.
-
-The same shape exists in other languages: Go's [`os.Root` / `OpenInRoot`](https://go.dev/blog/osroot) and Rust's [`cap-std`](https://github.com/bytecodealliance/cap-std) both expose a root handle whose operations refuse to escape it. `fs-safe` is the Node-side equivalent: a single `root()` capability that carries the boundary across every read, write, move, and remove, instead of leaving each call site to redo `path.resolve(...).startsWith(...)` and hope.
+The [containment table](#containment-guarantees-by-platform) describes which
+lookups the kernel enforces and where fs-safe can only detect a change. A
+failed post-check cannot undo a mutation.
 
 ## Affected versions / exposure
 
@@ -19,10 +21,10 @@ path components.
 case since `5ddca80`. Exposure is limited to consumers that call
 `resolveRootPath()` or `resolveRootPathSync()` directly.
 
-Releases through 0.26.5 also mishandle symlink targets containing another
+Before 0.26.7, the resolvers also mishandled symlink targets containing another
 symlink followed by `..`. Synchronous resolvers can admit an existing outside
 target as an unrelated in-root path; both synchronous and asynchronous resolvers
-can misresolve a missing target. The pending fix uses kernel canonicalization
+can misresolve a missing target. Version 0.26.7 uses kernel canonicalization
 for symlink hops and existing ancestors before interpreting a missing suffix.
 Parent steps after unresolved components fail closed.
 Acyclic chains of dangling symlinks still resolve to a missing-path result.
@@ -293,23 +295,20 @@ reads use default archive admission limits and keep `maxBytes` scoped to the
 requested output. Metadata retains its per-record bound. See [archive framing](archive.md#raw-tar-framing) for supported
 metadata and compression formats.
 
-## What "library-level" means
-
-A library cannot revoke its own caller's authority. If your code chooses to bypass `fs-safe` and call `fs.writeFile` directly with the same path, you bypass the defenses too. The contract `fs-safe` enforces is: *every filesystem operation that touches caller-controlled input goes through the boundary*. That contract is yours to keep.
-
-The library does not modify or constrain the global Node.js `fs` namespace, and it does not patch the runtime. Other code in the same process retains its normal filesystem authority.
-
 ## Containment guarantees by platform
 
 `openBeneath()` and JavaScript open results report one of two factual containment classes:
 
 | Mechanism | Reported containment | Boundary |
 |---|---|---|
-| Linux native with `openat2` | `kernel-atomic` | `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)` resolves and opens under the root in one kernel operation. |
+| Linux native with `openat2` | `kernel-atomic` | `openat2` with `RESOLVE_BENEATH` and `RESOLVE_NO_MAGICLINKS` resolves and opens under the root in one kernel operation. |
 | Linux native without `openat2` | `best-effort` | A no-follow `openat` component walk retains each parent, follows admitted in-root relative symlinks, and rechecks exact directory/link identities and link targets before and after the final open. |
+| [Android arm64](native.md#android-arm64-api-26-and-newer) | `best-effort` | Android uses the guarded component walk and never probes `openat2`. |
 | macOS native | `best-effort` | macOS 15.4 and newer use `O_RESOLVE_BENEATH` first; older kernels use the guarded `openat(O_NOFOLLOW)` component walk. Both verify the opened descriptor with `F_GETPATH`. |
 | Windows native | `best-effort` | Handle-relative `NtCreateFile` rejects reparse points, but this package does not claim a Linux-style atomic beneath guarantee. |
 | JavaScript fallback | `best-effort` | Canonical checks, no-follow opens where Node exposes them, and post-open identity checks form a check-then-use sequence. |
+
+[FreeBSD](native.md#freebsd-14-4-and-newer) has no native beneath open. It uses guarded fallbacks where supported in `auto`.
 
 The macOS `F_GETPATH` verification is an escape detector, not a race-atomic guarantee. A hostile same-UID process can rename a directory after `O_RESOLVE_BENEATH` or the manual walk and race the post-open sample or a later descriptor-relative mutation. The native result therefore remains `best-effort` on macOS even when the kernel flag is available. No policy decision is attached to these labels; callers can inspect the fact and decide what their own threat model requires.
 
@@ -391,8 +390,15 @@ public result types and containment labels are unchanged.
 | Hardlink rejection is best-effort | Link-count checks depend on platform metadata. Treat `hardlinks: "reject"` as a tripwire, not an authorization primitive. |
 | Mode bits are not a full policy engine | `replaceFileAtomic` and secret-file helpers set requested modes, but you should still set umask and inspect modes when policy requires it. |
 | Archive extraction is path safety, not content safety | Unsafe entry paths and links are rejected; malicious payload contents remain your application layer's problem. |
-| Native package unavailable | `helper-unavailable` falls back in `auto` mode and fails closed in `require` mode for native-backed operations. Guarded JavaScript atomicity and identity checks remain. |
+| Native package unavailable | In `auto`, only operations with a supported fallback can use it. Native-only operations still fail with `helper-unavailable`. See [native modes](native-helper.md#modes). |
 | FUSE mounts with rename-unstable inode numbers | Some FUSE mounts (rclone is a confirmed example) do not preserve source inode identity at the rename destination. The explicit `renameIdentity: "verify-content-with-lock"` compatibility mode verifies content under a cooperative lock for that boundary only; subsequent path identity checks and the default remain strict. See [Writing](writing.md) for the weaker opt-in contract. |
+
+The [DrvFS recovery exception](atomic.md#drvfs-hidden-rename-recovery) is off
+by default. With `allowDrvfsRenameRecovery`, a post-rename `ENOENT` on a
+descriptor-verified DrvFS mount can release continuous inode retention.
+Exact metadata and available content must match afterward. Recycled identities
+and identical replacement content remain a risk. Bounded retries cannot limit
+scheduling pauses.
 
 ## Recommended deployment shape
 

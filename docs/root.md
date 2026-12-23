@@ -1,8 +1,7 @@
 # root()
 
-
-Root defaults and buffered write/create options accept `allowDrvfsRenameRecovery`. See the [verified DrvFS exception and residual reuse risk](atomic.md#drvfs-hidden-rename-recovery); the default remains strict.
-`root()` is the primary entry point. It takes a trusted directory and returns a capability-style `Root` handle whose methods accept relative paths and refuse to escape the directory.
+`root()` binds filesystem operations to an existing directory you trust.
+The handle checks the directory identity and applies the [security model](security-model.md) for each operation.
 
 ```ts
 import { root } from "@openclaw/fs-safe";
@@ -17,9 +16,10 @@ const fs = await root("/srv/workspace", {
 ## Signature
 
 ```ts
-function root(rootDir: string, defaults?: RootDefaults): Promise<Root>;
+declare function root(rootDir: string, defaults?: RootDefaults): Promise<Root>;
 
 type RootDefaults = {
+  allowDrvfsRenameRecovery?: boolean; // default false
   assertBeforeMutation?: () => void; // synchronous caller authority check at mutation dispatch
   durable?: boolean;               // fsync write/create/writeJson/createJson/append/copyIn; default true
   hardlinks?: "reject" | "allow";  // refuse files with nlink > 1 on read; defaults to "reject"
@@ -48,7 +48,7 @@ Every `maxBytes` value must be a non-negative safe integer or positive `Infinity
 
 ## The `Root` interface
 
-Every method on the returned handle accepts paths relative to the root and rejects anything that would escape it.
+Use relative paths within the root. See the [DrvFS recovery exception](atomic.md#drvfs-hidden-rename-recovery) before enabling `allowDrvfsRenameRecovery`.
 
 Explicit path, data, and copy-source arguments select the operation. Properties
 with those names in an options object do not replace them; a supplied source
@@ -57,11 +57,11 @@ Root retains ownership of source admission and read policy.
 ### Reads
 
 ```ts
-fs.read(rel, options?)         // { buffer, containment, realPath, stat }
+fs.read(rel, options?)         // { buffer, containment, exactIdentity, realPath, stat }
 fs.readBytes(rel, options?)    // Buffer
 fs.readText(rel, options?)     // string
 fs.readJson<T>(rel, options?)  // parsed T
-fs.open(rel, options?)         // { handle, containment, realPath, stat, [Symbol.asyncDispose] }
+fs.open(rel, options?)         // { handle, containment, exactIdentity, realPath, stat, [Symbol.asyncDispose] }
 fs.readAbsolute(absPath, options?) // ReadResult; absPath must already be inside the root
 fs.reader(options?)            // (path) => Promise<Buffer>; useful for loader APIs
 fs.walk(rel, options)          // root-bounded AsyncIterable<{ relativePath, kind, size }>
@@ -73,16 +73,9 @@ names in each directory even with an entry budget; use `order: "filesystem"`
 for bounded memory in wide directories. See [Root-bounded walking](walk.md#root-bounded-async-iteration)
 for truncation, callback, and directory-error contracts.
 
-`open()` returns a Node `FileHandle` for streaming. Prefer `await using` for cleanup:
-
-```ts
-await using opened = await fs.open("large.log");
-{
-  for await (const chunk of opened.handle.createReadStream()) {
-    process.stdout.write(chunk);
-  }
-}
-```
+For streaming, [`open()`](reading.md#fs-open-rel-options) returns an owned
+`FileHandle` in `handle`. Close it when finished. The caller enforces the byte
+budget on this handle.
 
 `open()`, `read()`, and `openWritable()` results include
 `containment: "best-effort"`. The field reports the mechanism used; see the
@@ -108,12 +101,12 @@ fs.create(rel, data, options?)           // throws "already-exists" if target ex
 fs.writeJson(rel, value, options?)       // JSON.stringify + atomic write
 fs.createJson(rel, value, options?)      // create() variant of writeJson
 fs.append(rel, data, options?)           // append text/buffer; syncs before close by default
-fs.copyIn(rel, sourceAbsPath, options?)  // copy from outside the root, atomically, with size cap
+fs.copyIn(rel, source, options?)         // trusted source path or RootCopySource object
 fs.openWritable(rel, options?)           // FileHandle for streaming writes; supports await using
 fs.move(from, to, options?)              // rename within the root; native-backed no clobber by default
 fs.remove(rel, options?)                 // unlink file, rmdir, or bounded recursive removal
 fs.mkdir(rel, options?)                  // mkdir -p (creates missing parents)
-fs.ensureRoot(options?)                  // accepts "" / "." as the root itself
+fs.ensureRoot(options?)                  // checks the root itself, takes no path
 ```
 
 Mutation options control parent creation, modes, durability, and publication.
@@ -277,7 +270,7 @@ The read-only `symlinks` default does not change mutation behavior.
 fs.exists(rel)                   // boolean
 fs.stat(rel)                     // PathStat
 fs.list(rel)                     // string[]
-fs.list(rel, { withFileTypes })  // DirEntry[]
+fs.list(rel, { withFileTypes: true })  // DirEntry[]
 fs.entries(rel, options?)        // nonrecursive AsyncIterable<DirEntry>, including symlinks
 fs.resolve(rel)                  // absolute path inside the root, after canonicalization
 ```
@@ -310,25 +303,13 @@ new destination name is subject to the portable guard.
 
 ## Native helper mode
 
-Create-only writes prefer the platform native helper for fd-relative opens and
-atomic no-replace rename. Operations without native wiring retain their guarded
-JavaScript implementations.
+See [native mode selection](native-helper.md#modes) for fallback behavior and
+[native-only operations](native.md#what-needs-the-native-binding).
+
+## Properties
 
 ```ts
-import { configureFsSafeNative } from "@openclaw/fs-safe/config";
-
-configureFsSafeNative({ mode: "off" });     // guarded JavaScript path
-configureFsSafeNative({ mode: "require" }); // fail if the binding is unavailable
-```
-
-`auto` is the default. Configure the mode before creating roots. See the
-[native helper policy](native-helper.md) for supported platforms, the native
-surface, and the precise fallback boundary.
-
-### Properties
-
-```ts
-fs.rootDir       // the directory you passed in
+fs.rootDir       // absolute lexical spelling of the configured directory
 fs.rootReal      // its canonical real path (after symlink resolution)
 fs.rootWithSep   // rootReal with a trailing separator, for prefix comparisons
 fs.defaults      // the RootDefaults you passed
@@ -342,26 +323,8 @@ object's option values remain live for later calls.
 
 ## Failure semantics
 
-Boundary and policy failures throw `FsSafeError` with a `code`. Parsing callbacks
-and underlying filesystem operations can also surface `SyntaxError` or native
-`NodeJS.ErrnoException` values. Branch on `err.code`, not message text, after
-checking `err instanceof FsSafeError`. Common fs-safe codes:
-
-| Code | When it fires |
-|---|---|
-| `invalid-path` | The input path is malformed, including embedded NUL bytes. Portable relative-path helpers and `FileStore` keys reject drive-relative segments; Root destination and resolution operations reject a leading drive-relative spelling such as `C:name`. |
-| `outside-workspace` | The input resolves outside the root, or contains a `..` segment that would escape it. |
-| `not-found` | The target does not exist (or its parent does not, with `mkdir: false`). |
-| `not-file` | A read or copy targeted a non-regular file (directory, FIFO, socket, …). |
-| `device-path` | A read/open target is a known unsafe device or process-fd path. |
-| `already-exists` | `create()` or `move()` without `overwrite` hit an existing target. |
-| `denied-path` | A mutation target matched `denyMutations.paths` or `denyMutations.prefixes`. |
-| `symlink` | A path component is a symlink, and the call's `symlinks` policy is `reject`. |
-| `hardlink` | The target's `nlink > 1` and `hardlinks` policy is `reject`. |
-| `path-mismatch` | Post-open identity check failed — the opened fd does not match the resolved path. |
-| `too-large` | Read exceeded `maxBytes`. |
-
-Full list in the [Errors](errors.md) reference.
+Check for `FsSafeError` before branching on a [code](errors.md#code-reference).
+JSON parsing, callbacks, and filesystem operations can throw other errors.
 
 ## Defaults vs per-call options
 
@@ -412,38 +375,5 @@ symlink is rejected before its canonical target replaces the original path.
 
 Text helpers default to UTF-8. Pass `encoding` per call to `readText`, `readJson`, `write`, `create`, or `append` when you need another encoding.
 
-## Common patterns
-
-### Read-only loader
-
-```ts
-const fs = await root("/srv/workspace", { symlinks: "reject", hardlinks: "reject" });
-const load = fs.reader();
-const a = await load("notes/today.txt");        // relative
-const b = await load("/srv/workspace/state.bin"); // absolute, but inside the root
-```
-
-`fs.reader()` returns a `(path) => Promise<Buffer>` callback. Useful when wiring `fs-safe` into APIs that accept a generic loader function. Absolute paths outside the root are rejected with `outside-workspace`.
-
-### "Touch only if missing" seeding
-
-Use `create()` and handle `already-exists` so existing configuration wins;
-see the [seeding example](writing.md#write-verbs).
-
-### Replace + verify
-
-```ts
-await fs.write("state.json", JSON.stringify(state, null, 2));
-const echoed = await fs.readJson<State>("state.json");
-assertDeepEqual(echoed, state);
-```
-
-`write` is atomic, so the file is either old or new — never half-written. Re-reading lets you detect a parallel writer, if one exists.
-
-## See also
-
-- [Reading](reading.md) — read variants in depth, plus stream patterns.
-- [Writing](writing.md) — write/create/move/remove in depth.
-- [pathScope()](path-scope.md) — the same boundary semantics over an absolute path you already trust.
-- [Atomic writes](atomic.md) — the lower-level helpers used by `fs.write`.
-- [Errors](errors.md) — the closed code union you'll be catching.
+For examples, see [read callbacks](reading.md#readabsolute-and-reader) and
+[create-only writes](writing.md#write-verbs).

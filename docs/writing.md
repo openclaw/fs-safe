@@ -1,8 +1,6 @@
 # Writing
 
-
-Writes and creates can explicitly enable `allowDrvfsRenameRecovery` through Root defaults or per-call options. Native and TypeScript paths use the same [DrvFS admission and recovery contract](atomic.md#drvfs-hidden-rename-recovery).
-The `Root` handle exposes a tight set of mutation verbs. Replacement writes
+Replacement writes
 (`write`, `writeJson`, and `copyIn`) publish with a sibling-temp commit so no
 half-written replacement appears at the destination. Create-only writes
 (`create`, `createJson`, and `write` with `overwrite: false`) use sibling-temp
@@ -32,7 +30,7 @@ await fs.mkdir("snapshots/2026/05");
 
 1. Resolve the relative target against the canonical root and reject anything that escapes (`outside-workspace`).
 2. If `mkdir: true`, create missing parent directories relative to a pinned parent fd in the native path, or with per-component identity guards in the JavaScript fallback. When `denyMutations` or an explicit `mutationSymlinks` policy is present, each missing POSIX-native component is authorized before creation and its opened descriptor is authorized again before descent.
-3. Pin or guard the parent directory for the selected mechanism. Native operations use a parent fd and reapply configured mutation policy to the actual canonical destination selected by that descriptor; the pinned JavaScript fallback verifies directory identity before and after mutation and performs the same policy revalidation before its pathname dispatch. The JavaScript check cannot make the intervening pathname syscall atomic, so a same-privilege peer that can replace the parent may cause an out-of-root side effect before detection. Use native `require` mode for that threat model; see the [security model](security-model.md#symlinks-write-side).
+3. Pin or guard the parent directory for the selected mechanism. Native operations use a parent fd and reapply configured mutation policy to the actual canonical destination selected by that descriptor; the pinned JavaScript fallback verifies directory identity before and after mutation and performs the same policy revalidation before its pathname dispatch. The JavaScript check cannot make the intervening pathname syscall atomic, so a same-privilege peer that can replace the parent may cause an out-of-root side effect before detection. Use OS isolation against hostile peers and review the guarantees of native `require` mode. See the [security model](security-model.md#symlinks-write-side).
 4. Write data to a sibling temp file in the same directory.
 5. Atomically rename the temp file over the destination.
 6. Stat the resulting fd and verify identity.
@@ -133,6 +131,9 @@ await fs.write("notes/today.txt", "hello\n", { encoding: "utf8" });
 
 | Option | Type | Default / behavior |
 |---|---|---|
+| `allowDrvfsRenameRecovery` | `boolean` | Off by default. Read the [DrvFS recovery limits](atomic.md#drvfs-hidden-rename-recovery) before opting in. |
+| `assertBeforeMutation` | `() => void` | The [root assertion](root.md#live-mutation-authority) runs before the per-call assertion. |
+| `mutationSymlinks` | `MutationSymlinkPolicy` | Omission preserves the operation's parent handling. See [write-side symlinks](security-model.md#symlinks-write-side). |
 | `denyMutations` | `DenyMutationPolicy` | Merged with root-level denies. |
 | `durable` | `boolean` | `true`; use `false` to skip file and parent fsync. |
 | `encoding` | `BufferEncoding` | `"utf8"` for strings. |
@@ -343,8 +344,8 @@ Options:
 
 ```ts
 type RootWriteJsonOptions = RootWriteOptions & {
-  replacer?: (this: any, key: string, value: any) => any | (number | string)[];
-  space?: number | string;
+  replacer?: Parameters<typeof JSON.stringify>[1];
+  space?: Parameters<typeof JSON.stringify>[2];
   trailingNewline?: boolean; // default true
 };
 ```
@@ -570,10 +571,11 @@ Rename one path inside the root to another. Defaults to no clobber:
 
 ```ts
 await fs.move("incoming/foo.txt", "archive/foo.txt");
-await fs.move("incoming/foo.txt", "archive/foo.txt", { overwrite: true });
 ```
 
-Both `from` and `to` are bounded; `..` in either is rejected.
+Both paths must stay inside the root. Create the destination parent first.
+Pass `overwrite: true` only when you intend to replace a destination. Never
+retry a failed move with replacement just because the first call rejected.
 
 Mutation policy is captured at call start; changes to caller-owned denial arrays
 apply to later moves. For live cancellation or revocation, throw from
@@ -585,8 +587,9 @@ descriptor-relative no-replace rename. If the helper or safe parent admission
 is unavailable, the call fails with `helper-unavailable`. After dispatch it
 rechecks both parent identities; rejection does not imply rollback.
 
-On Linux filesystems that reject `renameat2(RENAME_NOREPLACE)`, `auto` uses the
-same retained parents and rechecks the source identity before falling back:
+On Linux and Android, when the filesystem rejects `renameat2(RENAME_NOREPLACE)`
+as unsupported and the addon provides a fallback, `auto` retains the parents
+and rechecks the source identity before falling back:
 
 - Regular files use `linkat` without following symlinks, verify the exact
   source/target inode pair with two links, then recheck the source before
@@ -604,10 +607,11 @@ same retained parents and rechecks the source identity before falling back:
 
 `require` does not take these fallbacks. Use
 [`isNoReplaceUnsupported(error)`](errors.md#unsupported-no-replace-moves) to
-classify the capability refusal. File fallback failures after link publication
-leave the target intact and report `details.publication: "published"` plus
-`details.sourceRemoval`; callers must inspect that partial state before retrying.
-There is no automatic rollback or crash-durability guarantee.
+classify a capability refusal. If the link/unlink fallback reports a failure
+after creating the target, inspect `details.publication` and `details.sourceRemoval`.
+Later parent verification or descriptor cleanup can also fail after a move
+without those details. Recheck both names, identities, and your authority before
+recovery. There is no automatic rollback or crash-durability guarantee.
 
 Linux without `openat2` uses the [guarded native parent walk](native.md#linux-without-openat2).
 The move uses `renameat2(RENAME_NOREPLACE)` or the Linux auto fallbacks above;
@@ -786,12 +790,9 @@ policy. See [creation](creation.md) for supported backends and owned descriptors
 
 ### `fs.ensureRoot()`
 
-Treats `""` / `"."` as the root itself. Useful when a generic helper computes a relative directory and might end up at the root.
-
-```ts
-const targetRel = path.relative(fs.rootReal, candidateAbs); // could be "" if candidateAbs === root
-await fs.ensureRoot(); // accepts "" without throwing
-```
+Check the root directory itself with `fs.ensureRoot()`. The optional argument
+is a `RootMkdirOptions` object. Use `mkdir()` for a subdirectory. The root must
+already exist when you construct the handle.
 
 ## `openWritable()` for streaming
 
@@ -870,40 +871,28 @@ await fs.write("data/blob.bin", buffer);     // mkdir true, no encoding because 
 await fs.write("data/blob.bin", buffer, { mkdir: false }); // override
 ```
 
-## Errors you'll catch
-
-| Code | When |
-|---|---|
-| `outside-workspace` | Target resolves outside the root. |
-| `already-exists` | `create()` / `createJson()` / `move({ overwrite: false })` hit an existing target. |
-| `not-found` | Parent does not exist and `mkdir` is false. |
-| `not-empty` | `remove()` on a non-empty directory. |
-| `not-removable` | `remove()` could not unlink/rmdir (typically permissions or device busy). |
-| `path-mismatch` | Post-write fd identity check did not match. Almost always a parallel writer, or a FUSE mount with unstable inode numbers — see `renameIdentity` below. |
-| `too-large` | `copyIn()` source exceeded `maxBytes`. |
-| `symlink` | A path component is a symlink and policy is `reject`. |
-| `hardlink` | `sourceHardlinks: "reject"` saw `nlink > 1`. |
-
-Full list in [Errors](errors.md).
+See the [error reference](errors.md#code-reference) for policy and I/O failures.
+A failed post-publication check can leave the destination in place.
 
 ## Common patterns
 
 ### Replace if changed
 
+Compare contents only when a single writer controls the file. Propagate
+policy, size, and I/O failures so they cannot trigger a replacement.
+
 ```ts
+import { FsSafeError } from "@openclaw/fs-safe";
+
 const next = JSON.stringify(state);
-const prev = await fs.readText("state.json").catch(() => "");
+const prev = await fs.readText("state.json").catch((error) => {
+  if (error instanceof FsSafeError && error.code === "not-found") return undefined;
+  throw error;
+});
 if (prev !== next) await fs.write("state.json", next);
 ```
 
-### Stage many writes, then commit
-
-```ts
-const stagingDir = "snapshots/incoming";
-await fs.mkdir(stagingDir);
-for (const file of files) await fs.write(`${stagingDir}/${file.name}`, file.body);
-await fs.move(stagingDir, "snapshots/2026-05-05", { overwrite: true });
-```
+### Publish a directory
 
 For guarded whole-directory publication, use
 [`replaceDirectoryAtomic`](atomic.md#replacedirectoryatomic). Replacing an

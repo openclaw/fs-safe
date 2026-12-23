@@ -1,6 +1,6 @@
 # Secret files
 
-Helpers for reading and writing credentials. Files are written at mode `0o600`, dirs at `0o700`, with a maximum read size to avoid OOM on bogus input.
+Use `@openclaw/fs-safe/secret` for bounded credential reads and private writes.
 
 ```ts
 import {
@@ -16,14 +16,10 @@ import {
 } from "@openclaw/fs-safe/secret";
 ```
 
-## When to use these vs `writeJson`
-
-| Use these when | Use `writeJson` when |
-|---|---|
-| The file is a credential (token, key, password). | The file is application state. |
-| You want the parent directory created at `0o700` if missing. | You don't care about the parent directory mode. |
-| You want a hard size cap on reads (to defend against bogus input). | You're reading bounded JSON state. |
-| Mode `0o600` and the private parent policy are mandatory. | Standalone `writeJson` also defaults to `0o600`, but it does not enforce the secret-directory ownership and permission policy. |
+For stored credentials, the write helpers enforce a private directory policy.
+Standalone [JSON writers](json.md) do not perform that check. For existing
+credentials that need ownership and permission checks on read, use
+[`readSecureFile()`](secure-file.md).
 
 ## Constants
 
@@ -42,7 +38,7 @@ The 16 KiB cap is intentionally aggressive — credentials should be small. If y
 The missing-is-optional reader. It returns the trimmed secret string, or
 `undefined` when the `filePath` argument is absent/blank or the target does not
 exist. An existing empty file is invalid and throws, as do unreadable,
-oversized, symlink, hardlink, and other validation failures.
+oversized, and link-policy failures. Symlinks are followed by default.
 
 ```ts
 import { tryReadSecretFileSync } from "@openclaw/fs-safe/secret";
@@ -190,6 +186,10 @@ await writeSecretFileAtomic({
 
 ### Parameters
 
+The following local alias describes the argument. In application code use
+`Parameters<typeof writeSecretFileAtomic>[0]`. Review the
+[DrvFS recovery limits](atomic.md#drvfs-hidden-rename-recovery) before opting in.
+
 ```ts
 type WriteSecretFileParams = {
   rootDir: string;             // trusted root directory (created at dirMode if missing)
@@ -198,6 +198,7 @@ type WriteSecretFileParams = {
   mode?: number;                // file mode for the new file (default PRIVATE_SECRET_FILE_MODE = 0o600)
   dirMode?: number | "preserve"; // numeric mode required; preserve is rejected (default 0o700)
   durable?: boolean;            // default true; false skips file and parent fsync
+  allowDrvfsRenameRecovery?: boolean; // default false
 };
 ```
 
