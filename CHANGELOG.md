@@ -8,6 +8,7 @@
 - Prevent `accessFrom` from leaking an open directory descriptor if a metadata read fails.
 - Apply normal `mkdir` path checks to both `accessFrom` paths before creating parents and keep literal `./~/` directories intact.
 - Preserve directory creation, verification, and sync errors when closing a directory descriptor also fails.
+- Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
 
 ## 0.30.0 - 2026-12-23
 
