@@ -109,10 +109,13 @@ export async function mkdirWithAccessFrom(
   await resolveGuardedWritePathInRoot(root, {
     ...mutation, relativePath: path.relative(root.rootReal, stagePath), protectDeniedAncestors: true,
   });
-  const assertParent = () => {
+  const assertCleanupParent = () => {
     options.assertBeforeMutation?.();
-    assertSource();
     assertRoute(root, parentPath, parentIdentity);
+  };
+  const assertParent = () => {
+    assertCleanupParent();
+    assertSource();
   };
   const stage = await createDirectoryWithReceipt(stagePath, { private: true, assertBeforeMutation: assertParent }, {
     expectedParentIdentity: parentIdentity,
@@ -121,11 +124,18 @@ export async function mkdirWithAccessFrom(
   let payload: BigIntStats | undefined;
   let failure: { error: unknown } | undefined;
   let preparedFd: number | undefined;
+  const assertCleanupStage = () => {
+    assertCleanupParent();
+    assertRoute(root, stagePath, stage.stat);
+  };
   const assertStage = () => {
     assertParent();
     assertRoute(root, stagePath, stage.stat);
-    if (preparedFd !== undefined && !preserveAccess(() => binding.directoryAccessEquals!(source.fd, preparedFd!))) {
-      throw new FsSafeError("permission-unverified", "source directory access changed before publication");
+    if (preparedFd !== undefined) {
+      assertRoute(root, payloadPath, payload!);
+      if (!preserveAccess(() => binding.directoryAccessEquals!(source.fd, preparedFd!))) {
+        throw new FsSafeError("permission-unverified", "source directory access changed before publication");
+      }
     }
   };
   try {
@@ -137,19 +147,27 @@ export async function mkdirWithAccessFrom(
     });
     payload = created.stat;
     using held = openDirectory(root, payloadPath);
+    inspectDirectoryIdentitySync(payloadPath, created.stat);
+    if (held.identity.dev !== created.stat.dev || held.identity.ino !== created.stat.ino) {
+      throw new FsSafeError("path-mismatch", "created directory changed before access preservation");
+    }
     assertStage();
     inspectDirectoryIdentitySync(payloadPath, held.identity);
     preserveAccess(() => binding.copyDirectoryAccess!(source.fd, held.fd));
     preparedFd = held.fd;
     assertStage();
     inspectDirectoryIdentitySync(payloadPath, held.identity);
+    let published = false;
     try {
       await operations.move(path.relative(root.rootReal, payloadPath), path.relative(root.rootReal, targetPath), {
         ...mutation, overwrite: false, assertBeforeMutation: assertStage,
       });
+      published = true;
     } catch (error) {
       if ((!hasNodeErrorCode(error, "already-exists") && !hasNodeErrorCode(error, "EEXIST")) || !checkExisting()) throw error;
     }
+    preparedFd = undefined;
+    if (published) assertRoute(root, targetPath, held.identity);
     if (!checkExisting()) throw new FsSafeError("path-mismatch", "published directory disappeared");
   } catch (error) {
     failure = { error };
@@ -157,10 +175,10 @@ export async function mkdirWithAccessFrom(
   preparedFd = undefined;
   const cleanup: unknown[] = [];
   if (payload) {
-    try { await removeCreationDirectoryAsync(payloadPath, payload, assertStage); }
+    try { await removeCreationDirectoryAsync(payloadPath, payload, assertCleanupStage); }
     catch (error) { cleanup.push(error); }
   }
-  try { await removeCreationDirectoryAsync(stagePath, stage.stat, assertParent); }
+  try { await removeCreationDirectoryAsync(stagePath, stage.stat, assertCleanupParent); }
   catch (error) { cleanup.push(error); }
   if (cleanup.length) {
     throw new FsSafeError("helper-failed", "directory access staging cleanup failed", {

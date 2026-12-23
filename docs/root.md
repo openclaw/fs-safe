@@ -135,7 +135,7 @@ modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
 
 Access preservation requires the native helper. Linux and Android preserve
-POSIX access and default ACLs. macOS currently supports directories without
+POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems. macOS currently supports directories without
 extended ACL entries. Other platforms and unsupported ACL policies return
 `helper-unavailable`; insufficient ownership privileges return
 `permission-denied`, and a different existing access policy returns

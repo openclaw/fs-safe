@@ -85,6 +85,49 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     expect(fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))).toBe(false);
   });
 
+  it("cleans its empty stage if the source path moves", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-source-move-");
+    fs.mkdirSync(path.join(directory, "source"));
+    const scoped = await root(directory);
+    let moved = false;
+    await expect(scoped.mkdir("target", {
+      accessFrom: "source",
+      assertBeforeMutation() {
+        if (moved || !fs.readdirSync(directory).some(name => name.startsWith(".fs-safe-directory-"))) return;
+        moved = true;
+        fs.renameSync(path.join(directory, "source"), path.join(directory, "saved"));
+      },
+    })).rejects.toBeDefined();
+    expect(moved).toBe(true);
+    expect(fs.readdirSync(directory)).toEqual(["saved"]);
+  });
+
+  it("does not publish a replacement for the prepared directory", async () => {
+    const directory = await tempRoot("fs-safe-directory-access-payload-swap-");
+    fs.mkdirSync(path.join(directory, "source"));
+    fs.chmodSync(path.join(directory, "source"), 0o2770);
+    const scoped = await root(directory);
+    let replacement: string | undefined;
+    await expect(scoped.mkdir("target", {
+      accessFrom: "source",
+      assertBeforeMutation() {
+        if (replacement) return;
+        const stage = fs.readdirSync(directory).find(name => name.startsWith(".fs-safe-directory-"));
+        if (!stage) return;
+        const payload = path.join(directory, stage, "directory");
+        if (!fs.existsSync(payload) || access(payload).mode !== 0o2770) return;
+        fs.renameSync(payload, path.join(directory, stage, "saved"));
+        fs.mkdirSync(payload);
+        fs.chmodSync(payload, 0o2770);
+        fs.writeFileSync(path.join(payload, "sentinel"), "kept");
+        replacement = payload;
+      },
+    })).rejects.toBeDefined();
+    expect(replacement).toBeDefined();
+    expect(fs.readFileSync(path.join(replacement!, "sentinel"), "utf8")).toBe("kept");
+    expect(fs.existsSync(path.join(directory, "target"))).toBe(false);
+  });
+
   it.runIf(process.platform === "linux" && process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1")("preserves Linux access and default ACLs", async () => {
     const directory = await tempRoot("fs-safe-directory-access-acl-");
     const source = path.join(directory, "source");

@@ -43,7 +43,19 @@ fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Ve
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn supports_posix_acl_model(filesystem: u64) -> bool {
+    matches!(filesystem, 0xef53 | 0x58465342 | 0x9123683e | 0x01021994)
+}
+
 fn snapshot(fd: BorrowedFd<'_>) -> NativeResult<Access> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let filesystem = rustix::fs::fstatfs(fd).map_err(|e| os_error(e, "inspect directory ACL filesystem"))?;
+        if !supports_posix_acl_model(filesystem.f_type as u64) {
+            return Err(native_error("ENOTSUP", "directory access preservation requires ext, XFS, Btrfs or tmpfs"));
+        }
+    }
     let before = stat(fd)?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let acl = Acl {
@@ -117,4 +129,17 @@ pub fn directory_access_equals(env: Env, source: i32, target: i32) -> Result<boo
         nonnegative_fd(target, "directory access target")?;
         Ok(snapshot(borrowed(source))? == snapshot(borrowed(target))?)
     })())
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod tests {
+    use super::supports_posix_acl_model;
+
+    #[test]
+    fn rejects_filesystems_with_different_or_unknown_acl_models() {
+        for magic in [0x6969, 0x2fc12fc1, 0xff534d42, 0x794c7630, 0x65735546] {
+            assert!(!supports_posix_acl_model(magic));
+        }
+        assert!(supports_posix_acl_model(0xef53));
+    }
 }
