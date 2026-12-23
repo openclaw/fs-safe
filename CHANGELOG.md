@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.31.0 - 2026-12-23
 
 - Add opt-in caller-observed directory access preservation for unprivileged migrations on ownership-enabled local APFS. Keep exact ownership preservation as the default.
 - Show the attempted path and preserve OS error numbers when native file opens and writes fail, including lock creation in a non-writable directory.
