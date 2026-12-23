@@ -29,6 +29,25 @@ function queuedMutation() {
   };
 }
 
+async function runQueuedMutation(target: string, mutation: ReturnType<typeof queuedMutation>, expectedCreates: number) {
+  const mkdir = fs.mkdir.bind(fs);
+  let modeReads = 0, mkdirCalls = 0;
+  vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
+    if (String(args[0]) === target) mkdirCalls += 1;
+    return await mkdir(...args);
+  });
+  try {
+    const result = await ensureAbsoluteDirectory(target, { get mode() { modeReads += 1; return 0o700; } });
+    await mutation.settle();
+    expect(mutation.scheduled).toBe(true);
+    expect(modeReads).toBe(expectedCreates);
+    expect(mkdirCalls).toBe(expectedCreates);
+    return result;
+  } finally {
+    await mutation.settle();
+  }
+}
+
 function assertFailure(result: EnsureAbsoluteDirectoryResult, code: FsSafeErrorCode): FsSafeError {
   expect(result.ok).toBe(false);
   if (result.ok) throw new Error("directory substitution unexpectedly succeeded");
@@ -54,8 +73,6 @@ describe("absolute-directory guards across queued substitutions", () => {
     const mutation = queuedMutation();
     const events: string[] = [];
     const canonicalize = realpathSync.native;
-    const mkdir = fs.mkdir.bind(fs);
-    let modeReads = 0, mkdirCalls = 0;
     vi.spyOn(realpathSync, "native").mockImplementation(candidate => {
       const resolved = canonicalize(candidate);
       if (candidate === parent && !mutation.scheduled) {
@@ -68,26 +85,13 @@ describe("absolute-directory guards across queued substitutions", () => {
       }
       return resolved;
     });
-    vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
-      if (String(args[0]) === target) mkdirCalls += 1;
-      return await mkdir(...args);
-    });
-    try {
-      const result = await ensureAbsoluteDirectory(target, { get mode() { modeReads += 1; return 0o700; } });
-      await mutation.settle();
-      expect(mutation.scheduled).toBe(true);
-      assertFailure(result, "symlink");
-      expect(events).toEqual(["captured-parent", "substituted-parent"]);
-      expect(modeReads).toBe(0);
-      expect(mkdirCalls).toBe(0);
-      expect(identity(retained)).toEqual(original);
-      expect(fsSync.lstatSync(parent).isSymbolicLink()).toBe(true);
-      expect(fsSync.readdirSync(retained)).toEqual([]);
-      expect(fsSync.readdirSync(outside)).toEqual([]);
-    } finally {
-      try { await mutation.settle(); }
-      finally { vi.restoreAllMocks(); }
-    }
+    const result = await runQueuedMutation(target, mutation, 0);
+    assertFailure(result, "symlink");
+    expect(events).toEqual(["captured-parent", "substituted-parent"]);
+    expect(identity(retained)).toEqual(original);
+    expect(fsSync.lstatSync(parent).isSymbolicLink()).toBe(true);
+    expect(fsSync.readdirSync(retained)).toEqual([]);
+    expect(fsSync.readdirSync(outside)).toEqual([]);
   });
 
   it.each([false, true])("checks the child again after a queued replacement at the previous-parent fence (large IDs: %s)", async largeIds => {
@@ -99,10 +103,8 @@ describe("absolute-directory guards across queued substitutions", () => {
     const mutation = queuedMutation();
     const events: string[] = [];
     const canonicalize = realpathSync.native;
-    const mkdir = fs.mkdir.bind(fs);
     let captured: ReturnType<typeof identity> | undefined;
     let replacement: ReturnType<typeof identity> | undefined;
-    let modeReads = 0, mkdirCalls = 0;
     if (largeIds) {
       const lstat = fsSync.lstatSync.bind(fsSync);
       const ids = new Map<bigint, bigint>();
@@ -134,29 +136,16 @@ describe("absolute-directory guards across queued substitutions", () => {
       }
       return resolved;
     });
-    vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
-      if (String(args[0]) === target) mkdirCalls += 1;
-      return await mkdir(...args);
-    });
-    try {
-      const result = await ensureAbsoluteDirectory(target, { get mode() { modeReads += 1; return 0o700; } });
-      await mutation.settle();
-      expect(mutation.scheduled).toBe(true);
-      assertFailure(result, "path-mismatch");
-      expect(events).toEqual(["captured-child", "checked-previous-parent", "substituted-child"]);
-      expect(modeReads).toBe(1);
-      expect(mkdirCalls).toBe(1);
-      expect(captured).toBeDefined();
-      expect(replacement).toBeDefined();
-      expect(replacement).not.toEqual(captured);
-      expect(identity(retained)).toEqual(captured);
-      expect(identity(target)).toEqual(replacement);
-      expect(fsSync.readdirSync(retained)).toEqual([]);
-      expect(fsSync.readdirSync(target)).toEqual([]);
-    } finally {
-      try { await mutation.settle(); }
-      finally { vi.restoreAllMocks(); }
-    }
+    const result = await runQueuedMutation(target, mutation, 1);
+    assertFailure(result, "path-mismatch");
+    expect(events).toEqual(["captured-child", "checked-previous-parent", "substituted-child"]);
+    expect(captured).toBeDefined();
+    expect(replacement).toBeDefined();
+    expect(replacement).not.toEqual(captured);
+    expect(identity(retained)).toEqual(captured);
+    expect(identity(target)).toEqual(replacement);
+    expect(fsSync.readdirSync(retained)).toEqual([]);
+    expect(fsSync.readdirSync(target)).toEqual([]);
   });
 
   it("classifies the state actually reinspected when a refused symlink is removed in a queued mutation", async () => {
@@ -170,8 +159,7 @@ describe("absolute-directory guards across queued substitutions", () => {
     const mutation = queuedMutation();
     const events: string[] = [];
     const lstat = fsSync.lstatSync.bind(fsSync);
-    const mkdir = fs.mkdir.bind(fs);
-    let parentReads = 0, modeReads = 0, mkdirCalls = 0;
+    let parentReads = 0;
     const observed: { reinspection?: { kind: "symlink" } | { kind: "missing"; error: unknown } } = {};
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       if (String(args[0]) !== parent) return lstat(...args);
@@ -205,34 +193,21 @@ describe("absolute-directory guards across queued substitutions", () => {
       }
       return lstat(...args);
     });
-    vi.spyOn(fs, "mkdir").mockImplementation(async (...args) => {
-      if (String(args[0]) === target) mkdirCalls += 1;
-      return await mkdir(...args);
-    });
-    try {
-      const result = await ensureAbsoluteDirectory(target, { get mode() { modeReads += 1; return 0o700; } });
-      await mutation.settle();
-      expect(mutation.scheduled).toBe(true);
-      expect(parentReads).toBe(3);
-      const reinspection = observed.reinspection;
-      expect(reinspection).toBeDefined();
-      if (reinspection?.kind === "symlink") {
-        expect(assertFailure(result, "symlink").cause).toBeUndefined();
-        expect(events).toEqual(["guard-observed-symlink", "reinspected-symlink", "removed-symlink"]);
-      } else {
-        if (!reinspection) throw new Error("refused parent was not reinspected");
-        expect(assertFailure(result, "not-found").cause).toBe(reinspection.error);
-        expect(events).toEqual(["guard-observed-symlink", "removed-symlink", "reinspected-missing"]);
-      }
-      expect(modeReads).toBe(0);
-      expect(mkdirCalls).toBe(0);
-      expect(fsSync.existsSync(parent)).toBe(false);
-      expect(identity(retained)).toEqual(original);
-      expect(fsSync.readdirSync(retained)).toEqual([]);
-      expect(fsSync.readdirSync(outside)).toEqual([]);
-    } finally {
-      try { await mutation.settle(); }
-      finally { vi.restoreAllMocks(); }
+    const result = await runQueuedMutation(target, mutation, 0);
+    expect(parentReads).toBe(3);
+    const reinspection = observed.reinspection;
+    expect(reinspection).toBeDefined();
+    if (reinspection?.kind === "symlink") {
+      expect(assertFailure(result, "symlink").cause).toBeUndefined();
+      expect(events).toEqual(["guard-observed-symlink", "reinspected-symlink", "removed-symlink"]);
+    } else {
+      if (!reinspection) throw new Error("refused parent was not reinspected");
+      expect(assertFailure(result, "not-found").cause).toBe(reinspection.error);
+      expect(events).toEqual(["guard-observed-symlink", "removed-symlink", "reinspected-missing"]);
     }
+    expect(fsSync.existsSync(parent)).toBe(false);
+    expect(identity(retained)).toEqual(original);
+    expect(fsSync.readdirSync(retained)).toEqual([]);
+    expect(fsSync.readdirSync(outside)).toEqual([]);
   });
 });

@@ -36,22 +36,14 @@ function samePath(candidate: unknown, expected: string): boolean {
 
 async function descendantFixture(branch: DescendantBranch, prefix: string) {
   const rootDir = await tempRoot(prefix);
-  if (branch === "ordinary") {
-    const guardedPath = path.join(rootDir, "descendant");
-    return {
-      childPath: path.join(guardedPath, "child"),
-      firstComponent: guardedPath,
-      guardedPath,
-      rootDir,
-      targetPath: path.join(guardedPath, "child"),
-    };
+  const firstComponent = path.join(rootDir, branch === "ordinary" ? "descendant" : "descendant-alias");
+  let guardedPath = firstComponent;
+  if (branch === "symlink-resolved") {
+    const realDescendant = path.join(rootDir, "real-descendant");
+    await fs.mkdir(realDescendant);
+    await fs.symlink(realDescendant, firstComponent, process.platform === "win32" ? "junction" : "dir");
+    guardedPath = await fs.realpath(realDescendant);
   }
-
-  const realDescendant = path.join(rootDir, "real-descendant");
-  const firstComponent = path.join(rootDir, "descendant-alias");
-  await fs.mkdir(realDescendant);
-  await fs.symlink(realDescendant, firstComponent, process.platform === "win32" ? "junction" : "dir");
-  const guardedPath = await fs.realpath(realDescendant);
   return {
     childPath: path.join(guardedPath, "child"),
     firstComponent,
@@ -113,52 +105,32 @@ describe("guarded mkdir exact descendant identity", () => {
     },
   );
 
-  it.each(descendantBranches)("recovers an unknown Windows %s descendant identity", async (branch) => {
-    const fixture = await descendantFixture(branch, `fs-safe-mkdir-recover-${branch}-`);
-    Object.defineProperty(process, "platform", { value: "win32" });
-    const lstat = fsSync.lstatSync.bind(fsSync);
-    let exactInspections = 0;
-    vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
-      const stat = lstat(...args);
-      if (!samePath(args[0], fixture.guardedPath) || !requestsBigint(args[1])) return stat;
-      exactInspections += 1;
-      return exactInspections === 1
-        ? projectIdentity(stat, { dev: 0n, ino: BigInt(stat.ino) })
-        : stat;
-    }) as typeof fsSync.lstatSync);
+  it.each(descendantBranches.flatMap(branch => [false, true].map(contradictory => ({ branch, contradictory }))))(
+    "rechecks unknown Windows $branch identity (contradictory=$contradictory)",
+    async ({ branch, contradictory }) => {
+      const fixture = await descendantFixture(branch, `fs-safe-mkdir-windows-${branch}-`);
+      Object.defineProperty(process, "platform", { value: "win32" });
+      const lstat = fsSync.lstatSync.bind(fsSync);
+      let exactInspections = 0;
+      vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
+        const stat = lstat(...args);
+        if (!samePath(args[0], fixture.guardedPath) || !requestsBigint(args[1])) return stat;
+        if (++exactInspections === 1) return projectIdentity(stat, { dev: 0n, ino: BigInt(stat.ino) });
+        return contradictory ? projectIdentity(stat, { dev: BigInt(stat.dev), ino: BigInt(stat.ino) + 1n }) : stat;
+      }) as typeof fsSync.lstatSync);
 
-    await expect(mkdirPathComponentsWithGuards({
-      rootReal: fixture.rootDir,
-      targetPath: fixture.targetPath,
-    })).resolves.toBe(fixture.childPath);
-
-    expect(exactInspections).toBe(5);
-    expect((await fs.lstat(fixture.childPath)).isDirectory()).toBe(true);
-  });
-
-  it.each(descendantBranches)("rejects contradictory known Windows %s identity components", async (branch) => {
-    const fixture = await descendantFixture(branch, `fs-safe-mkdir-contradictory-${branch}-`);
-    Object.defineProperty(process, "platform", { value: "win32" });
-    const lstat = fsSync.lstatSync.bind(fsSync);
-    let exactInspections = 0;
-    vi.spyOn(fsSync, "lstatSync").mockImplementation(((...args: Parameters<typeof fsSync.lstatSync>) => {
-      const stat = lstat(...args);
-      if (!samePath(args[0], fixture.guardedPath) || !requestsBigint(args[1])) return stat;
-      exactInspections += 1;
-      const identity = { dev: BigInt(stat.dev), ino: BigInt(stat.ino) };
-      return exactInspections === 1
-        ? projectIdentity(stat, { dev: 0n, ino: identity.ino })
-        : projectIdentity(stat, { dev: identity.dev, ino: identity.ino + 1n });
-    }) as typeof fsSync.lstatSync);
-
-    await expect(mkdirPathComponentsWithGuards({
-      rootReal: fixture.rootDir,
-      targetPath: fixture.targetPath,
-    })).rejects.toMatchObject({ code: "path-mismatch" });
-
-    expect(exactInspections).toBe(2);
-    await expect(fs.lstat(fixture.childPath)).rejects.toMatchObject({ code: "ENOENT" });
-  });
+      const pending = mkdirPathComponentsWithGuards({ rootReal: fixture.rootDir, targetPath: fixture.targetPath });
+      if (contradictory) {
+        await expect(pending).rejects.toMatchObject({ code: "path-mismatch" });
+        expect(exactInspections).toBe(2);
+        await expect(fs.lstat(fixture.childPath)).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        await expect(pending).resolves.toBe(fixture.childPath);
+        expect(exactInspections).toBe(5);
+        expect((await fs.lstat(fixture.childPath)).isDirectory()).toBe(true);
+      }
+    },
+  );
 
   it("leaves a rounded-equal same-path replacement untouched", async () => {
     const rootDir = await tempRoot("fs-safe-mkdir-rounded-replacement-");
