@@ -6,7 +6,7 @@ import { assertAsyncDirectoryGuard, assertSyncDirectoryGuard, createAsyncDirecto
 import { FsSafeError } from "./errors.js";
 import type { NativeBinding } from "./native-binding.js";
 import { statIdentityFromNative } from "./native-stat-identity.js";
-import { getNativeBinding } from "./native.js";
+import { getNativeBinding, nativeRequirementError } from "./native.js";
 import { isFsSafeNativeRequired } from "./native-config.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { timestampSeconds } from "./copy-metadata.js";
@@ -34,10 +34,10 @@ export async function readCopyLinkTarget(source: string): Promise<Buffer> {
 export function assertCopyLinkAvailable(): void {
   const native = getNativeBinding();
   if (process.platform === "darwin" && !native?.createCopySymlink) {
-    throw new FsSafeError("helper-unavailable", "exclusive macOS link copying requires the native helper; link(2) follows its source");
+    throw nativeRequirementError("exclusive macOS link copying requires the native helper; link(2) follows its source");
   }
   if (process.platform === "win32" && (!native?.copyLinkExclusive || !native.publishCopyLink || !native.removeCopyLink)) {
-    throw new FsSafeError("helper-unavailable", "copying Windows links without following them requires the native helper");
+    throw nativeRequirementError("copying Windows links without following them requires the native helper");
   }
   if (native && process.platform !== "win32" && !native.createCopySymlink) {
     throw new FsSafeError("helper-unavailable", "native link copying is unavailable");

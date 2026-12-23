@@ -9,6 +9,7 @@ import { createRequire } from "node:module";
 import { FsSafeError } from "./errors.js";
 import { captureNativeFdClose, type NativeBinding, type CapableNativeBinding } from "./native-binding.js";
 import { getFsSafeNativeConfig, getNativeModeSetting } from "./native-config.js";
+import { nativeGuidance } from "./native-guidance.js";
 
 export type { NativeBinding } from "./native-binding.js";
 
@@ -95,6 +96,17 @@ export function getNativeFallbackDiagnostic(...capabilities: (keyof NativeBindin
     if (missing.length) return { ...expected, reason: "capability-missing" as const, capabilities: missing };
   }
   return { ...expected, ...loadOutcome };
+}
+
+export function nativeRequirementError(requirement: string): FsSafeError {
+  const { reason } = loadOutcome;
+  const { mode, source } = getNativeModeSetting();
+  if (mode !== "off" && selectedTarget && (reason === "package-missing" || reason === "load-failed")) {
+    const problem = reason === "package-missing" ? "is missing" : "failed to load";
+    requirement += `. The native package ${nativePackageForTarget(selectedTarget)} ${problem}. ` +
+      nativeGuidance(reason, source);
+  }
+  return new FsSafeError("helper-unavailable", requirement);
 }
 
 function isMuslFilename(file: string): boolean {

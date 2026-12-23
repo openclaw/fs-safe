@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
+
 ## 0.31.0 - 2026-12-23
 
 - Add opt-in caller-observed directory access preservation for unprivileged migrations on ownership-enabled local APFS. Keep exact ownership preservation as the default.
