@@ -1,5 +1,5 @@
 import path from "node:path";
-import { cleanupSidecarStages, sidecarPublicationPending } from "./sidecar-lock-staging.js";
+import { cleanAsyncStages, checkAsyncPublication } from "./sidecar-lock-stage-scan.js";
 import { admitFileLockSyncRootPath, assertFileLockSyncRootMutationAllowed, assertFileLockSyncRootPathsCurrent, assertFileLockSyncRootResolvedPathCurrent, captureFileLockSyncRootAuthority } from "./file-lock-sync-root.js";
 import { assertRetainedParentCurrent, observeDirectory } from "./file-lock-sync-root-io.js";
 import { inspectDirectoryIdentity } from "./directory-guard.js";
@@ -19,14 +19,14 @@ export async function rootSidecarPublicationPending(
   if (options.cleanAbandoned) {
     const admitted = admitFileLockSyncRootPath(captureFileLockSyncRootAuthority(lockRoot), resolved);
     const receipt = observeDirectory(path.dirname(admitted.path));
-    cleanupSidecarStages(admitted.path, candidate => {
+    await cleanAsyncStages(admitted.path, candidate => {
       assertFileLockSyncRootPathsCurrent([admitted]);
       assertFileLockSyncRootResolvedPathCurrent(admitted);
       assertRetainedParentCurrent(admitted, receipt);
       if (candidate) assertFileLockSyncRootMutationAllowed(candidate, admitted.authority.denyMutations);
     });
   }
-  const pending = sidecarPublicationPending(resolved, undefined, options);
+  const pending = await checkAsyncPublication(resolved, options);
   await inspectDirectoryIdentity(parent, identity);
   return pending && await lockRoot.resolve(relative) === resolved;
 }
