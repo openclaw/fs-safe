@@ -5,6 +5,7 @@ import { ownFileDescriptorSync, type OwnedFileDescriptorSync } from "../src/crea
 import { assertSyncDirectoryGuard, createSyncDirectoryGuard } from "../src/directory-guard.js";
 import { FsSafeError } from "../src/errors.js";
 import { handoffCreatedFileSync } from "../src/private-producer-handoff-sync.js";
+import { errno } from "./helpers/errno.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -54,10 +55,6 @@ function failure(run: () => unknown): FsSafeError {
     return error as FsSafeError;
   }
   throw new Error("expected publication failure");
-}
-
-function errno(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(code), { code });
 }
 
 it("publishes the created inode and leaves one usable read/write descriptor", async () => {

@@ -1,16 +1,18 @@
 import fsSync from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { assertSyncDirectoryGuard, createAsyncDirectoryGuard } from "../src/directory-guard.js";
 import { handoffPrivateProducerFile } from "../src/private-producer-handoff.js";
 import { __cleanupRegisteredTempPathsForTest } from "../src/temp-cleanup.js";
+import { errno } from "./helpers/errno.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 const handles = new Set<FileHandle>();
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
 
+beforeEach(() => { Object.defineProperty(process, "platform", { value: "win32" }); });
 afterEach(async () => {
   vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platformDescriptor);
@@ -19,8 +21,14 @@ afterEach(async () => {
   __cleanupRegisteredTempPathsForTest();
 });
 
-function errno(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(code), { code });
+function expectPinsClosed() {
+  for (const handle of handles) expect(handle.fd).toBe(-1);
+}
+
+function expectBothMismatches(failure: unknown) {
+  expect(failure).toBeInstanceOf(AggregateError);
+  const mismatch = expect.objectContaining({ code: "path-mismatch" });
+  expect((failure as AggregateError).errors).toEqual([mismatch, mismatch]);
 }
 
 async function fixture(readWrite = false, readOnly = false) {
@@ -46,7 +54,7 @@ async function fixture(readWrite = false, readOnly = false) {
 
 function observeOpens(observe: (
   file: string,
-  flags: string | number,
+  flags: Parameters<typeof fs.open>[1],
   handle: FileHandle,
 ) => Promise<void> | void) {
   const realOpen = fs.open.bind(fs);
@@ -59,7 +67,6 @@ function observeOpens(observe: (
 }
 
 it.each([false, true])("transfers the Windows pin before retiring the private name (sync=%s)", async readWrite => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture(readWrite);
   let sourceHandle: FileHandle | undefined;
   let siblingHandle: FileHandle | undefined;
@@ -114,13 +121,12 @@ it.each([false, true])("transfers the Windows pin before retiring the private na
 });
 
 it.each([false, true])("uses the two-link receipt throughout sibling access fallback (sync=%s)", async readWrite => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture(readWrite);
   let sourceHandle: FileHandle | undefined;
   let provisionalFd = -1;
   let fallbackHandle: FileHandle | undefined;
   let deniedMetadata = false;
-  const flags: (string | number)[] = [];
+  const flags: Parameters<typeof fs.open>[1][] = [];
   observeOpens((file, access, handle) => {
     if (file === f.source) sourceHandle = handle;
     if (file !== f.target) return;
@@ -157,7 +163,6 @@ it.each([false, true])("uses the two-link receipt throughout sibling access fall
 });
 
 it("rechecks the source name after its handle close yields", async () => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture();
   const saved = path.join(f.workspace, "saved-source");
   observeOpens((file, _flags, handle) => {
@@ -176,11 +181,10 @@ it("rechecks the source name after its handle close yields", async () => {
   expect(await fs.readFile(f.source, "utf8")).toBe("replacement");
   expect(await fs.readFile(saved, "utf8")).toBe("producer");
   await expect(fs.lstat(f.target)).rejects.toMatchObject({ code: "ENOENT" });
-  expect([...handles].every(handle => handle.fd === -1)).toBe(true);
+  expectPinsClosed();
 });
 
 it("preserves a competing sibling substituted while its descriptor opens", async () => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture();
   const saved = path.join(f.dir, "saved-sibling");
   observeOpens(async (file) => {
@@ -191,21 +195,16 @@ it("preserves a competing sibling substituted while its descriptor opens", async
   const unlink = vi.spyOn(fsSync, "unlinkSync");
 
   const failure = await f.run().catch(error => error);
-  expect(failure).toBeInstanceOf(AggregateError);
-  expect(failure.errors).toEqual([
-    expect.objectContaining({ code: "path-mismatch" }),
-    expect.objectContaining({ code: "path-mismatch" }),
-  ]);
+  expectBothMismatches(failure);
   expect(unlink).not.toHaveBeenCalledWith(f.source);
   expect(unlink).not.toHaveBeenCalledWith(f.target);
   expect(await fs.readFile(f.source, "utf8")).toBe("producer");
   expect(await fs.readFile(f.target, "utf8")).toBe("competitor");
   expect(await fs.readFile(saved, "utf8")).toBe("producer");
-  expect([...handles].every(handle => handle.fd === -1)).toBe(true);
+  expectPinsClosed();
 });
 
 it("settles both pins without retiring the source when its first close fails", async () => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture();
   const failed = new Error("source close failed");
   let closeAttempts = 0;
@@ -224,11 +223,10 @@ it("settles both pins without retiring the source when its first close fails", a
   expect(unlink).not.toHaveBeenCalledWith(f.source);
   expect(await fs.readFile(f.source, "utf8")).toBe("producer");
   await expect(fs.lstat(f.target)).rejects.toMatchObject({ code: "ENOENT" });
-  expect([...handles].every(handle => handle.fd === -1)).toBe(true);
+  expectPinsClosed();
 });
 
 it("retains source-close and both settlement failures", async () => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture();
   const failed = new Error("source close failed");
   const siblingSettlement = new Error("sibling settlement failed");
@@ -248,7 +246,7 @@ it("retains source-close and both settlement failures", async () => {
   expect(failure.errors).toEqual([failed, siblingSettlement, sourceSettlement]);
   expect(await fs.readFile(f.source, "utf8")).toBe("producer");
   await expect(fs.lstat(f.target)).rejects.toMatchObject({ code: "ENOENT" });
-  expect([...handles].every(handle => handle.fd === -1)).toBe(true);
+  expectPinsClosed();
 });
 
 function emulateLegacyReadOnlyUnlink(source: string): void {
@@ -260,7 +258,6 @@ function emulateLegacyReadOnlyUnlink(source: string): void {
 }
 
 it("restores a read-only attribute cleared by legacy unlink through the retained sibling pin", async () => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture(false, true);
   let siblingHandle: FileHandle | undefined;
   observeOpens((file, _flags, handle) => { if (file === f.target) siblingHandle = handle; });
@@ -288,7 +285,6 @@ it("restores a read-only attribute cleared by legacy unlink through the retained
 });
 
 it.each(["denied", "ineffective"] as const)("fails closed when read-only restoration is %s", async outcome => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture(false, true);
   observeOpens(() => undefined);
   emulateLegacyReadOnlyUnlink(f.source);
@@ -303,11 +299,10 @@ it.each(["denied", "ineffective"] as const)("fails closed when read-only restora
   expect(repair).toHaveBeenCalledOnce();
   await expect(fs.lstat(f.source)).rejects.toMatchObject({ code: "ENOENT" });
   await expect(fs.lstat(f.target)).rejects.toMatchObject({ code: "ENOENT" });
-  expect([...handles].every(handle => handle.fd === -1)).toBe(true);
+  expectPinsClosed();
 });
 
 it("preserves a sibling replacement observed after descriptor mode restoration", async () => {
-  Object.defineProperty(process, "platform", { value: "win32" });
   const f = await fixture(false, true);
   const saved = path.join(f.dir, "saved-sibling");
   observeOpens(() => undefined);
@@ -320,13 +315,9 @@ it("preserves a sibling replacement observed after descriptor mode restoration",
   });
 
   const failure = await f.run().catch(error => error);
-  expect(failure).toBeInstanceOf(AggregateError);
-  expect(failure.errors).toEqual([
-    expect.objectContaining({ code: "path-mismatch" }),
-    expect.objectContaining({ code: "path-mismatch" }),
-  ]);
+  expectBothMismatches(failure);
   expect(await fs.readFile(f.target, "utf8")).toBe("competitor");
   expect(await fs.readFile(saved, "utf8")).toBe("producer");
   expect((await fs.lstat(saved, { bigint: true })).mode & 0o777n).toBe(0o444n);
-  expect([...handles].every(handle => handle.fd === -1)).toBe(true);
+  expectPinsClosed();
 });

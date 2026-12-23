@@ -13,6 +13,27 @@ afterEach(() => {
   __cleanupRegisteredTempPathsForTest();
 });
 
+function observeOpen(
+  observe: (file: Parameters<typeof fs.open>[0], handle: FileHandle, flags: Parameters<typeof fs.open>[1]) => void,
+) {
+  const open = fs.open.bind(fs);
+  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
+    const handle = await open(...args);
+    observe(args[0], handle, args[1]);
+    return handle;
+  });
+}
+
+function recordSyncs(dir: string) {
+  const synced: string[] = [];
+  observeOpen((file, handle) => {
+    vi.spyOn(handle, "sync").mockImplementation(async () => {
+      synced.push(file === dir ? "parent" : "file");
+    });
+  });
+  return synced;
+}
+
 async function fixture() {
   const dir = await tempRoot("fs-safe-sibling-durability-");
   const final = path.join(dir, "final");
@@ -104,18 +125,12 @@ itPosix.each([undefined, 0, 0o600])("retains producer mode or applies explicit m
 
 it.each([undefined, false] as const)("skips both syncs when options are %s", async (sync) => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
-  const syncs = vi.fn();
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    vi.spyOn(handle, "sync").mockImplementation(async () => { syncs(); });
-    return handle;
-  });
+  const synced = recordSyncs(f.dir);
   await writeSiblingTempFile({
     ...f.options,
     ...(sync === undefined ? {} : { syncTempFile: sync, syncParentDir: sync }),
   });
-  expect(syncs).not.toHaveBeenCalled();
+  expect(synced).toEqual([]);
   expect(await fs.readFile(f.final, "utf8")).toBe("new");
 });
 
@@ -124,12 +139,9 @@ itPosix.each([
   ["explicit", 0o600],
 ] as const)("publishes closed read-only producer output with %s mode", async (_label, mode) => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
   let retainedFlags: number | undefined;
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (args[0] === f.temp()) retainedFlags = Number(args[1]);
-    return handle;
+  observeOpen((file, _handle, flags) => {
+    if (file === f.temp()) retainedFlags = Number(flags);
   });
   await writeSiblingTempFile({
     ...f.options,
@@ -173,15 +185,7 @@ it.each([undefined, false] as const)("still rejects an identity swap when sync o
 
 itPosix.each(["file", "parent"] as const)("enables only the explicitly requested %s sync", async (requested) => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
-  const synced: string[] = [];
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    vi.spyOn(handle, "sync").mockImplementation(async () => {
-      synced.push(args[0] === f.dir ? "parent" : "file");
-    });
-    return handle;
-  });
+  const synced = recordSyncs(f.dir);
   await writeSiblingTempFile({
     ...f.options,
     ...(requested === "file" ? { syncTempFile: true } : { syncParentDir: true }),
@@ -192,16 +196,13 @@ itPosix.each(["file", "parent"] as const)("enables only the explicitly requested
 
 it("propagates descriptor sync failures before publication and cleans the admitted stage", async () => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
   const failure = Object.assign(new Error("sync failed"), { code: "EIO" });
   let handle: FileHandle | undefined;
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const opened = await open(...args);
-    if (args[0] === f.temp()) {
+  observeOpen((file, opened) => {
+    if (file === f.temp()) {
       handle = opened;
       vi.spyOn(opened, "sync").mockRejectedValue(failure);
     }
-    return opened;
   });
   await expect(writeSiblingTempFile({ ...f.options, syncTempFile: true })).rejects.toBe(failure);
   expect(await fs.readFile(f.final, "utf8")).toBe("old");
@@ -211,11 +212,8 @@ it("propagates descriptor sync failures before publication and cleans the admitt
 
 it("retains the existing EPERM file-sync exception", async () => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (args[0] === f.temp()) vi.spyOn(handle, "sync").mockRejectedValue(Object.assign(new Error("unsupported"), { code: "EPERM" }));
-    return handle;
+  observeOpen((file, handle) => {
+    if (file === f.temp()) vi.spyOn(handle, "sync").mockRejectedValue(Object.assign(new Error("unsupported"), { code: "EPERM" }));
   });
   await writeSiblingTempFile({ ...f.options, syncTempFile: true });
   expect(await fs.readFile(f.final, "utf8")).toBe("new");
@@ -223,11 +221,8 @@ it("retains the existing EPERM file-sync exception", async () => {
 
 itPosix("keeps parent sync best-effort but still verifies the published name afterward", async () => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (args[0] === f.dir) vi.spyOn(handle, "sync").mockRejectedValue(Object.assign(new Error("sync failed"), { code: "EIO" }));
-    return handle;
+  observeOpen((file, handle) => {
+    if (file === f.dir) vi.spyOn(handle, "sync").mockRejectedValue(Object.assign(new Error("sync failed"), { code: "EIO" }));
   });
   await writeSiblingTempFile({ ...f.options, syncParentDir: true });
   expect(await fs.readFile(f.final, "utf8")).toBe("new");
@@ -235,15 +230,12 @@ itPosix("keeps parent sync best-effort but still verifies the published name aft
 
 itPosix("detects a published replacement during parent fsync without chmod or rollback", async () => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (args[0] === f.dir) vi.spyOn(handle, "sync").mockImplementation(async () => {
+  observeOpen((file, handle) => {
+    if (file === f.dir) vi.spyOn(handle, "sync").mockImplementation(async () => {
       await fs.rename(f.final, path.join(f.dir, "moved"));
       await fs.writeFile(f.final, "replacement", { mode: 0o644 });
       await fs.chmod(f.final, 0o644);
     });
-    return handle;
   });
   await expect(writeSiblingTempFile({ ...f.options, syncParentDir: true })).rejects.toMatchObject({ code: "path-mismatch" });
   expect(await fs.readFile(f.final, "utf8")).toBe("replacement");
@@ -310,12 +302,10 @@ itPosix("applies the directory mode through a descriptor and preserves chmodDir:
 
 it("preserves both an operation error and a descriptor-close error", async () => {
   const f = await fixture();
-  const open = fs.open.bind(fs);
   const failure = new Error("sync failed");
   const closeFailure = new Error("close failed");
-  vi.spyOn(fs, "open").mockImplementation(async (...args) => {
-    const handle = await open(...args);
-    if (args[0] === f.temp()) {
+  observeOpen((file, handle) => {
+    if (file === f.temp()) {
       const close = handle.close.bind(handle);
       vi.spyOn(handle, "sync").mockRejectedValue(failure);
       vi.spyOn(handle, "close").mockImplementation(async () => {
@@ -323,7 +313,6 @@ it("preserves both an operation error and a descriptor-close error", async () =>
         throw closeFailure;
       });
     }
-    return handle;
   });
   await expect(writeSiblingTempFile({ ...f.options, syncTempFile: true })).rejects.toMatchObject({ errors: [failure, closeFailure] });
   expect(await fs.readFile(f.final, "utf8")).toBe("old");
