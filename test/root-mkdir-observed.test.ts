@@ -9,8 +9,23 @@ import { useRealTempDirs } from "./helpers/vitest.js";
 
 const temporary = useRealTempDirs();
 const observed = (path: string) => ({ path, exclusiveAccess: true as const, ownership: "caller-observed" as const });
-const available = typeof getNativeBinding()?.preserveObservedDirectoryAccess === "function";
-const darwin = process.platform === "darwin" && fs.statfsSync(os.tmpdir()).type === 0x1a;
+const binding = getNativeBinding();
+const available = typeof binding?.preserveObservedDirectoryAccess === "function";
+const darwin = (() => {
+  if (process.platform !== "darwin" || !available) return false;
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "fs-safe-observed-probe-"));
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(directory, "r");
+    return binding!.preserveObservedDirectoryAccess!(fd, fd, true);
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && ["ENOTSUP", "EOPNOTSUPP"].includes(String(error.code))) return false;
+    throw error;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+    fs.rmdirSync(directory);
+  }
+})();
 const privilegedProof = process.env.FS_SAFE_DIRECTORY_OBSERVED_PROOF === "1";
 if (privilegedProof && (!available || !darwin || process.geteuid?.() === 0)) {
   throw new Error("observed directory proof requires the native helper and a non-root APFS runner");
@@ -126,8 +141,8 @@ describe.skipIf(!available || !darwin)("caller-observed directory access", () =>
     const directory = await temporary.tempRoot("fs-safe-observed-foreign-group-");
     const source = path.join(directory, "source");
     const target = path.join(directory, "target");
-    const groups = new Set([process.getegid!(), ...process.getgroups!()]);
-    const gid = [12345, 23456, 34567].find(candidate => !groups.has(candidate))!;
+    const gid = [12345, 23456, 34567].find(candidate =>
+      execFileSync("/usr/bin/dsmemberutil", ["checkmembership", "-u", String(process.geteuid!()), "-g", String(candidate)], { encoding: "utf8" }).trim() === "user is not a member of the group")!;
     expect(gid).toBeDefined();
     for (const pathname of [source, target]) {
       fs.mkdirSync(pathname);

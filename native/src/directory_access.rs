@@ -186,11 +186,11 @@ fn set_owner(target: i32, access: &Access) -> NativeResult<()> {
     Ok(())
 }
 
-fn copy(source: i32, target: i32, observed: bool) -> NativeResult<()> {
+fn copy(source: i32, target: i32) -> NativeResult<()> {
     nonnegative_fd(source, "directory access source")?;
     nonnegative_fd(target, "directory access target")?;
-    let access = snapshot(borrowed(source), observed)?;
-    let target_access = snapshot(borrowed(target), observed)?;
+    let access = snapshot(borrowed(source), false)?;
+    let target_access = snapshot(borrowed(target), false)?;
     rustix::fs::fchmod(borrowed(target), Mode::empty())
         .map_err(|e| os_error(e, "restrict directory while preserving access"))?;
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -200,14 +200,14 @@ fn copy(source: i32, target: i32, observed: bool) -> NativeResult<()> {
     }
     #[cfg(target_os = "macos")]
     crate::darwin_security::clear_private_clone_acl(borrowed(target))?;
-    if observed || target_access.uid != access.uid || target_access.gid != access.gid {
+    if target_access.uid != access.uid || target_access.gid != access.gid {
         set_owner(target, &access)?;
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
     install_acl(borrowed(target), c"system.posix_acl_access", &access.acl.access)?;
     rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode as _))
         .map_err(|e| os_error(e, "preserve directory mode"))?;
-    if snapshot(borrowed(source), observed)? != access || snapshot(borrowed(target), observed)? != access {
+    if snapshot(borrowed(source), false)? != access || snapshot(borrowed(target), false)? != access {
         return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
     }
     Ok(())
@@ -215,7 +215,7 @@ fn copy(source: i32, target: i32, observed: bool) -> NativeResult<()> {
 
 #[napi(js_name = "copyDirectoryAccess")]
 pub fn copy_directory_access(env: Env, source: i32, target: i32) -> Result<()> {
-    into_napi(env, copy(source, target, false))
+    into_napi(env, copy(source, target))
 }
 
 #[napi(js_name = "directoryAccessEquals")]
@@ -225,30 +225,6 @@ pub fn directory_access_equals(env: Env, source: i32, target: i32) -> Result<boo
         nonnegative_fd(target, "directory access target")?;
         Ok(snapshot(borrowed(source), false)? == snapshot(borrowed(target), false)?)
     })())
-}
-
-#[cfg(target_os = "macos")]
-fn require_restorable_observed_access(access: &Access) -> NativeResult<()> {
-    let uid = unsafe { libc::geteuid() };
-    if uid == 0 {
-        return Ok(());
-    }
-    if access.uid != uid {
-        return Err(native_error("EACCES", "caller does not own the observed directory policy"));
-    }
-    if access.mode & 0o2000 == 0 || access.gid == unsafe { libc::getegid() } {
-        return Ok(());
-    }
-    let count = unsafe { libc::getgroups(0, std::ptr::null_mut()) };
-    if count < 0 {
-        return Err(native_error("EACCES", "cannot verify directory group membership"));
-    }
-    let mut groups = vec![0 as libc::gid_t; count as usize];
-    let length = unsafe { libc::getgroups(count, groups.as_mut_ptr()) };
-    if length < 0 || length as usize > groups.len() || !groups[..length as usize].contains(&access.gid) {
-        return Err(native_error("EACCES", "caller cannot retain the directory setgid policy"));
-    }
-    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -265,16 +241,9 @@ fn preserve_observed(source: i32, target: i32, match_existing: bool) -> NativeRe
     if source_identity.st_dev == target_identity.st_dev && source_identity.st_ino == target_identity.st_ino {
         return Ok(true);
     }
-    require_restorable_observed_access(&access)?;
-    if !match_existing {
-        copy(source, target, true)?;
-    } else {
-        set_owner(target, &access)?;
-        rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode as _))
-            .map_err(|e| os_error(e, "restore directory mode after ownership normalization"))?;
-        if snapshot(borrowed(source), true)? != access || snapshot(borrowed(target), true)? != access {
-            return Err(native_error("permission-unverified", "observed directory access did not remain equivalent"));
-        }
+    crate::darwin_security::set_owner_group_mode(borrowed(target), access.uid, access.gid, access.mode)?;
+    if snapshot(borrowed(source), true)? != access || snapshot(borrowed(target), true)? != access {
+        return Err(native_error("permission-unverified", "observed directory access did not remain equivalent"));
     }
     Ok(true)
 }
