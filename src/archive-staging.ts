@@ -273,8 +273,11 @@ async function prepareOutputPath(
     await ownExtractionDestinationMutation(params.deadline, async () => {
       await assertOutputGuards();
       params.deadline?.check();
-      await mkdirArchiveOutput({ targetRoot, relativePath, originalPath: params.originalPath });
-      params.deadline?.check();
+      // Only merge walks the tree with every parent pinned and freshly checked above.
+      if (params.isDirectory || !existingDestinationGuard || !assertGuards || process.platform === "win32") {
+        await mkdirArchiveOutput({ targetRoot, relativePath, originalPath: params.originalPath });
+        params.deadline?.check();
+      }
       assertDirectoryIdentityGuard(destinationGuard);
       params.deadline?.check();
       if (params.isDirectory) {

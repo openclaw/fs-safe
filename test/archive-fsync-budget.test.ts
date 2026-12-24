@@ -62,6 +62,10 @@ for (const backend of ["auto", "off"] as const) {
             // Native archive extraction has no Rust fsync; native pinned writers use
             // fs.fsyncSync, so all active sync routes are included in these counters.
             const diagnostic = JSON.stringify({ backend, kind, durable, calls: observed.total(), counts: observed.counts });
+            if (process.platform !== "win32") {
+              const mkdirs = vi.mocked(fs.mkdir).mock.calls.filter(([dir]) => path.dirname(String(dir)) === destDir);
+              expect(mkdirs, diagnostic).toHaveLength(3);
+            }
             expect(observed.syncs.filter((type) => type === "file").length, diagnostic).toBe(durable === true ? 20 : 0);
             const directorySyncs = observed.syncs.filter((type) => type === "directory").length;
             if (process.platform === "win32" && durable === true) expect(directorySyncs, diagnostic).toBeLessThanOrEqual(4);
