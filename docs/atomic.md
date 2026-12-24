@@ -21,8 +21,11 @@ descriptors. With `syncTempFile`, the file sync precedes rename. With
 
 With both file and parent synchronization enabled, native macOS uses the
 [ordered file write and full directory flush](writing.md) for sibling renames.
-The content-verification policy keeps its full staging flush because verification
-can adopt another descriptor. Adapters keep their own sync calls. A full flush failure can
+If the addon is unavailable, portable writes keep their ordinary sync calls even
+in native `require` mode. A `beforeRename` hook keeps the full staging flush and
+the parent sync decision follows the hook. Content verification also keeps a
+full staging flush because it can adopt another descriptor. Adapters keep their
+own sync calls. A full flush failure can
 surface after rename, including a retained-file flush if the parent cannot be
 synced. Copy fallback still syncs the destination file itself.
 

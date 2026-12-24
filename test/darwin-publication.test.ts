@@ -8,7 +8,8 @@ import { writeSiblingTempFile } from "../src/sibling-temp.js";
 import { root } from "../src/root.js";
 import { writeSecretFileAtomic, createSecretFileAtomic } from "../src/secret-file.js";
 import { fileStoreSync, fileStore } from "../src/store.js";
-import { getNativeBinding } from "../src/native.js";
+import { __resetNativeLoaderForTest, __setNativeLoaderForTest, getNativeBinding } from "../src/native.js";
+import { __resetFsSafeNativeConfigForTest, configureFsSafeNative } from "../src/native-config.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
@@ -30,6 +31,59 @@ const writes = {
   storeSync: (rootDir: string) => fileStoreSync({ rootDir }).writeText("file", "data"),
 };
 afterEach(() => vi.restoreAllMocks());
+
+describe.runIf(process.platform === "darwin")("optional macOS flush sharing", () => {
+  afterEach(() => {
+    __resetNativeLoaderForTest();
+    __resetFsSafeNativeConfigForTest();
+  });
+
+  it.each(["jsonSync", "atomic", "atomicSync", "sibling", "storeSync"] as const)(
+    "keeps %s portable with an unavailable required addon", async name => {
+      const dir = await tempRoot("fs-safe-optional-");
+      configureFsSafeNative({ mode: "require" });
+      __setNativeLoaderForTest(() => { throw new Error("missing addon"); });
+      await writes[name](dir);
+      expect(fs.readdirSync(dir)).toEqual(["file"]);
+    },
+  );
+
+  it("does not probe the addon for file-only sync", async () => {
+    const dir = await tempRoot("fs-safe-file-only-");
+    const load = vi.fn(() => { throw new Error("unexpected probe"); });
+    configureFsSafeNative({ mode: "auto" });
+    __setNativeLoaderForTest(load);
+    const options = { ...atomic(path.join(dir, "file")), syncParentDir: false };
+    await replaceFileAtomic(options);
+    replaceFileAtomicSync(options);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("honors a beforeRename change to syncParentDir=%s", async enabled => {
+    const dir = await tempRoot("fs-safe-late-sync-");
+    configureFsSafeNative({ mode: "auto" });
+    const flush = vi.fn(() => true);
+    __setNativeLoaderForTest(() => ({ closeOwnedFd: fs.closeSync, flushDarwinSync: flush, flushDarwin: async () => flush() }));
+    const events: string[] = [];
+    const observe = (fd: number) => { events.push(fs.fstatSync(fd).isFile() ? "file" : "parent"); };
+    vi.spyOn(fs, "fsyncSync").mockImplementation(observe);
+    const open = fsp.open;
+    vi.spyOn(fsp, "open").mockImplementation(async (...args) => {
+      const handle = await open(...args);
+      vi.spyOn(handle, "sync").mockImplementation(async () => observe(handle.fd));
+      return handle;
+    });
+    for (const replace of [replaceFileAtomic, replaceFileAtomicSync]) {
+      const options = {
+        ...atomic(path.join(dir, "file")), syncParentDir: !enabled,
+        beforeRename() { events.push("hook"); options.syncParentDir = enabled; },
+      };
+      await replace(options);
+      expect(events.splice(0)).toEqual(enabled ? ["file", "hook", "parent"] : ["file", "hook"]);
+      expect(flush).not.toHaveBeenCalled();
+    }
+  });
+});
 
 function intercept(call: (fd: number, full: boolean) => boolean) {
   vi.spyOn(binding!, "flushDarwin").mockImplementation(async (fd, full) => call(fd, full));

@@ -4,9 +4,12 @@ import fs from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 
 export function darwinFlush() {
-  const binding = process.platform === "darwin" ? getNativeBinding() : undefined;
-  if (binding?.flushDarwin && binding.flushDarwinSync) {
-    return { async: binding.flushDarwin, sync: binding.flushDarwinSync };
+  if (process.platform !== "darwin") return;
+  try {
+    const binding = getNativeBinding("flushDarwin", "flushDarwinSync");
+    if (binding) return { async: binding.flushDarwin, sync: binding.flushDarwinSync };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "helper-unavailable") throw error;
   }
 }
 
