@@ -32,6 +32,10 @@ const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
 const accessBinding = getNativeBinding();
 const hasAccessHelper = typeof accessBinding?.copyDirectoryAccess === "function" &&
   typeof accessBinding.directoryAccessEquals === "function" && typeof accessBinding.renameNoReplace === "function";
+const windowsAccess = process.platform === "win32" && hasAccessHelper;
+if (process.env.FS_SAFE_DIRECTORY_NTFS_PROOF === "1" && !windowsAccess) {
+  throw new Error("NTFS directory access proof requires Windows and the native directory access and no-replace helpers");
+}
 if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && linux && !hasAccessHelper) {
   throw new Error("directory ACL proof requires the native directory access and no-replace helpers");
 }
@@ -320,7 +324,7 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
   });
 });
 
-describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS directory access", () => {
+describe.runIf(windowsAccess)("local NTFS directory access", () => {
   async function descriptor(directory: string) {
     return execFileSync(resolveWindowsSystemCommand(String.raw`WindowsPowerShell\v1.0\powershell.exe`), [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
@@ -333,6 +337,26 @@ describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS dire
       ].join(";")),
     ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
   }
+
+  it.each(["absent", "existing"] as const)("reports an unsupported filesystem for an %s target", async (kind) => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-unsupported-");
+    const scoped = await root(directory);
+    if (kind === "existing") fs.mkdirSync(path.join(directory, "target"));
+    const binding = getNativeBinding()!;
+    const unsupported = Object.assign(new Error("remote filesystem"), { code: "ENOTSUP" });
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      inspectWindowsDirectory(pathname, requirePrivate) {
+        if (pathname === directory && !requirePrivate) throw unsupported;
+        return binding.inspectWindowsDirectory!(pathname, requirePrivate);
+      },
+      directoryAccessEquals() { throw unsupported; },
+    }));
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom(".") })).rejects.toMatchObject({
+      code: "helper-unavailable", cause: unsupported,
+    });
+    expect(fs.readdirSync(directory)).toEqual(kind === "existing" ? ["target"] : []);
+  });
 
   it("retains a substituted stage whose creation receipt no longer matches", async () => {
     const directory = await tempRoot("fs-safe-directory-ntfs-receipt-");

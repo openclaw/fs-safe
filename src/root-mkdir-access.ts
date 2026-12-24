@@ -49,17 +49,19 @@ function isMissing(error: unknown): boolean {
   return hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "not-found");
 }
 
+function throwAccessError(cause: unknown): never {
+  if (["ENOTSUP", "EOPNOTSUPP", "ENOSYS"].some(code => hasNodeErrorCode(cause, code))) {
+    throw new FsSafeError("helper-unavailable", "directory access policy cannot be preserved on this filesystem", { cause });
+  }
+  if (["EACCES", "EPERM"].some(code => hasNodeErrorCode(cause, code))) {
+    throw new FsSafeError("permission-denied", "directory access policy could not be preserved", { cause });
+  }
+  throw cause;
+}
+
 function preserveAccess<T>(operation: () => T): T {
   try { return operation(); }
-  catch (cause) {
-    if (["ENOTSUP", "EOPNOTSUPP", "ENOSYS"].some(code => hasNodeErrorCode(cause, code))) {
-      throw new FsSafeError("helper-unavailable", "directory access policy cannot be preserved on this filesystem", { cause });
-    }
-    if (["EACCES", "EPERM"].some(code => hasNodeErrorCode(cause, code))) {
-      throw new FsSafeError("permission-denied", "directory access policy could not be preserved", { cause });
-    }
-    throw cause;
-  }
+  catch (cause) { return throwAccessError(cause); }
 }
 
 export async function mkdirWithAccessFrom(
@@ -131,7 +133,10 @@ export async function mkdirWithAccessFrom(
   const stage = await createDirectoryWithReceipt(stagePath, {
     ...(process.platform === "win32" ? { private: true } : { mode: 0o700 }),
     assertBeforeMutation: assertParent,
-  }, { expectedParentIdentity: parentIdentity });
+  }, { expectedParentIdentity: parentIdentity }).catch((cause: unknown) => {
+    if (process.platform === "win32") throwAccessError(cause);
+    throw cause;
+  });
   let failure: { error: unknown } | undefined;
   let preparedFd: number | undefined;
   let retainedStage: ReturnType<typeof ownFileDescriptorSync> | undefined;

@@ -220,6 +220,7 @@ jobs:
         if: runner.os == 'Windows'
         env:
           FS_SAFE_NATIVE_MODE: require
+          FS_SAFE_DIRECTORY_NTFS_PROOF: "1"
         run: pnpm test test/root-mkdir-access.test.ts
 
       - name: Prove AppContainer private ACL isolation
