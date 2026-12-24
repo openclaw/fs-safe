@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { gzipSync } from "node:zlib";
-import { configureFsSafeNative } from "../dist/native-config.js";
+import { configureFsSafeNative } from "../dist/config.js";
 import { getNativeBinding } from "../dist/native.js";
-import { resolveTarMeterLimits } from "../dist/archive-limits.js";
+import { resolveTarMeterLimits } from "../dist/internal.js";
 
 assert.equal(typeof globalThis.gc, "function", "run with --expose-gc");
 configureFsSafeNative({ mode: "require" });

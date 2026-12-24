@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { isMainThread, parentPort } from "node:worker_threads";
 import * as builtConfig from "../../dist/native-config.js";
 import * as builtLoader from "../../dist/native.js";
-import * as builtWarnings from "../../dist/native-fallback-warning.js";
+import * as builtWarnings from "../../dist/internal.js";
 
 const manifest = createRequire(import.meta.url)("../../package.json");
 

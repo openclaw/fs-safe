@@ -8,7 +8,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { replaceFileAtomic, replaceFileAtomicSync } from "../dist/atomic.js";
-import { writeSiblingTempFile } from "../dist/sibling-temp.js";
+import { writeSiblingTempFile } from "../dist/advanced.js";
 
 assert.equal(process.argv.length, 3, "Pass a trusted, quiescent existing parent on the filesystem to test");
 const parent = await fsp.realpath(process.argv[2]);

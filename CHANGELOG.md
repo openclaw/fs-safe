@@ -7,6 +7,7 @@
 - Speed up native macOS sidecar lock acquisition by ordering record and directory writes without waiting for two drive cache flushes.
 - Speed up TAR and ZIP extraction on POSIX by avoiding repeated directory creation attempts for files in the same folder.
 - Reduce durable native macOS write latency by sharing one device flush across file and parent.
+- Cut the time to import the main and advanced entry points in Node.js by roughly half with shared, unminified ES modules.
 
 ## 0.31.0 - 2026-12-23
 

@@ -31,11 +31,12 @@ if (!tscBin || !existsSync(tscBin)) {
 
 rmSync("dist", { recursive: true, force: true });
 const result = spawnSync(values.compiler ? tscBin : process.execPath,
-  [...(values.compiler ? [] : [tscBin]), "-p", "tsconfig.json"], {
+  [...(values.compiler ? [] : [tscBin]), "-p", "tsconfig.json", "--outDir", "dist/esm", "--declarationDir", "dist"], {
   stdio: "inherit",
   env: process.env,
 });
 if (result.status !== 0) process.exit(result.status ?? 1);
+await import("./bundle-runtime.mjs");
 const helper = spawnSync(process.execPath, ["scripts/build-windows-helper.mjs",
   ...(values["require-toolchains"] ? [] : ["--if-available"])], { stdio: "inherit" });
 if (helper.status !== 0) process.exit(helper.status ?? 1);

@@ -1,13 +1,17 @@
 // Run after building both checkouts: node test/watch-stream-benchmark.mjs /path/to/base
 import { performance } from "node:perf_hooks";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const base = path.resolve(process.argv[2] ?? ".");
 const load = file => import(pathToFileURL(file).href);
-const { NativeWatchBackend: Before } = await load(path.join(base, "dist/watch-native.js"));
-const { watchStreamPaths } = await load(path.join(base, "dist/watch-stream.js"));
-const { NativeWatchBackend: After } = await import("../dist/watch-native.js");
+const internal = path.join(base, "dist/internal.js");
+const { NativeWatchBackend: Before, watchStreamPaths } = existsSync(internal) ? await load(internal) : {
+  ...await load(path.join(base, "dist/watch-native.js")),
+  ...await load(path.join(base, "dist/watch-stream.js")),
+};
+const { NativeWatchBackend: After } = await import("../dist/internal.js");
 const scopes = Array.from({ length: 128 }, (_, n) => ({ path: `tree-${n}`, kind: "tree", depth: 8 }));
 const directoryPaths = new Map(scopes.map(scope => [scope.path, path.resolve("fixture", scope.path)]));
 let reads = 0;

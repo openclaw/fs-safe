@@ -15,13 +15,6 @@ const exec = promisify(execFile);
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"));
 const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const distHashes = (names) => Object.fromEntries(names.map((name) => [name, sha256(join("dist", name))]));
-const suffixCompiledModules = [
-  "advanced.js", "byte-budget.js", "config.js", "device-path.js", "directory-guard.js",
-  "durability.js", "errors.js", "file-hash.js", "file-identity.js", "file-observation.js",
-  "local-file-access.js", "native-config.js", "native.js", "path-suffix-aliases.js", "path.js",
-  "read-open-flags.js", "realpath.js", "root-errors.js", "safe-path-segment.js",
-  "strict-file-identity.js", "string-coerce.js",
-];
 const suffixScenarios = [
   "identical-no-predicate",
   "lookup-ascii",
@@ -35,15 +28,6 @@ const suffixScenarios = [
   "deterministic-collision-exhaustion",
   "callback-replaces-owned-ancestor",
   "callback-makes-owned-directory-nonempty",
-];
-const windowsSecurityModules = [
-  "bounded-read.js", "byte-budget.js", "config.js", "device-path.js", "effective-uid.js",
-  "error-detail.js", "errors.js", "file-observation.js", "local-file-access.js", "lock-config.js",
-  "native-binding.js", "native-config.js", "native-fallback-warning.js", "native.js", "owner-dacl.js",
-  "path.js", "permission-exec.js", "permissions-public.js", "permissions-windows.js", "permissions.js",
-  "private-directory.js", "read-open-flags.js", "realpath.js", "safe-path-segment.js", "secure-file-windows.js",
-  "secure-file.js", "strict-file-identity.js", "string-coerce.js", "timing.js", "windows-command.js",
-  "windows-owner.js", "windows-path-alias.js", "windows-security-command.js", "windows-security-facts.js",
 ];
 const windowsSecurityAssets = ["windows-security-helper.exe"];
 const windowsSecurityScenarios = [
@@ -204,14 +188,12 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
     };
     const windowsSecurityExpected = process.platform === "win32" ? {
       protocol: 2,
-      compiledSha256: distHashes(windowsSecurityModules),
       assetsSha256: distHashes(windowsSecurityAssets),
       probeSha256: createHash("sha256").update(windowsSecurityProbeSource).digest("hex"),
     } : undefined;
     const suffixExpected = {
       source,
       rootIntegrity: rootArtifact.integrity,
-      suffixCompiledSha256: distHashes(suffixCompiledModules),
       suffixProbeSha256: createHash("sha256").update(suffixProbeSource).digest("hex"),
       metadataHelperSha256: createHash("sha256").update(metadataHelperSource).digest("hex"),
       hostBinarySha256: sha256(fileURLToPath(new URL("fs-safe-native.node", nativePackageDirectory(host)))),
@@ -244,11 +226,6 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
         writeFileSync(join(directory, "expected.json"), JSON.stringify({
           rootPkg, host, omitted, platforms: nativeTargets.map((target) => target.package),
           entryHash: sha256("dist/index.js"),
-          sidecarModuleHashes: distHashes([
-            "config.js", "file-lock.js", "native-config.js", "root.js", "root-impl.js",
-            "sidecar-lock.js", "sidecar-lock-acquire.js", "sidecar-lock-handle.js",
-            "sidecar-lock-reclaim.js",
-          ]),
           sidecarProbeHash: sha256(new URL("./consumer-sidecar-snapshot-probe.mjs", import.meta.url)),
           metadataHelperHash: sha256(new URL("./consumer-proof-metadata.mjs", import.meta.url)),
           manager: { name: manager, version },
@@ -318,7 +295,7 @@ export async function consumerInstallSmoke({ rootPkg, manifest, outputDir, artif
             assert.deepEqual(receipt.packageManager, { name: manager, version });
             assert.deepEqual(receipt.source, source);
             assert.equal(receipt.rootPackage.integrity, rootArtifact.integrity);
-            assert.deepEqual(receipt.compiledModules, windowsSecurityExpected.compiledSha256);
+            assert.deepEqual(receipt.compiledModules, creationExpected.compiledFiles);
             assert.deepEqual(receipt.scriptAssets, windowsSecurityExpected.assetsSha256);
             assert.deepEqual(receipt.rows.map((row) => row.scenario),
               omitted && mode === "require" ? windowsSecurityRequireScenarios : windowsSecurityScenarios);

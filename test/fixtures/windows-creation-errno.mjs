@@ -8,8 +8,7 @@ import { Worker, isMainThread, parentPort, workerData } from "node:worker_thread
 import { once } from "node:events";
 import { createDirectory, createDirectorySync, createFileSync } from "@openclaw/fs-safe/advanced";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { createFileHandle } from "../../dist/create.js";
-import { resolveWindowsSystemCommand } from "../../dist/windows-command.js";
+import { createFileHandle, resolveWindowsSystemCommand } from "../../dist/internal.js";
 
 async function prove(scenario) {
   const root = mkdtempSync(path.join(tmpdir(), "fs-safe-win32-errno-"));
