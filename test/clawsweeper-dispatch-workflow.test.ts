@@ -64,7 +64,7 @@ function startFixture(
 
 function exactReviewBlock(workflow: string) {
   const start = workflow.indexOf("      - name: Dispatch exact ClawSweeper review");
-  const end = workflow.indexOf("      - name: Acknowledge and dispatch ClawSweeper comment");
+  const end = workflow.indexOf("      - name: Dispatch ClawSweeper comment");
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
   return workflow.slice(start, end);
@@ -85,35 +85,46 @@ async function executeExactReview(run: string, event: object, environment: Recor
   const eventPath = join(directory, "event.json");
   const capturePath = join(directory, "dispatch.json");
   const scriptPath = join(directory, "dispatch.sh");
-  const ghPath = join(directory, "gh");
+  const curlPath = join(directory, "curl");
 
   try {
     writeFileSync(eventPath, JSON.stringify(event), "utf8");
     writeFileSync(scriptPath, `#!/usr/bin/env bash\nset -euo pipefail\n${run}\n`, "utf8");
     writeFileSync(
-      ghPath,
+      curlPath,
       [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        'test "$#" -eq 6',
-        'test "$1" = "api"',
-        'test "$2" = "repos/openclaw/clawsweeper/dispatches"',
-        'test "$3" = "--method"',
-        'test "$4" = "POST"',
-        'test "$5" = "--input"',
-        'test "$6" = "-"',
-        'cat > "$GH_CAPTURE"',
+        "#!/usr/bin/env node",
+        'const assert = require("node:assert/strict");',
+        'const fs = require("node:fs");',
+        "const args = process.argv.slice(2);",
+        "const value = (flag) => args[args.indexOf(flag) + 1];",
+        'if (args.at(-1) === process.env.ACTIONS_ID_TOKEN_REQUEST_URL) {',
+        '  assert.ok(args.includes("--get"));',
+        '  assert.equal(value("--header"), "Authorization: bearer proof-request-token");',
+        '  assert.equal(value("--data-urlencode"), "audience=" + process.env.TARGET_DISPATCH_URL);',
+        '  process.stdout.write(JSON.stringify({ value: "proof-oidc-token" }));',
+        "} else {",
+        '  assert.equal(args.at(-1), process.env.TARGET_DISPATCH_URL);',
+        '  assert.equal(value("--request"), "POST");',
+        '  assert.equal(value("--header"), "authorization: Bearer proof-oidc-token");',
+        '  fs.writeFileSync(process.env.DISPATCH_CAPTURE, value("--data"));',
+        '  fs.writeFileSync(value("--output"), "{}");',
+        '  process.stdout.write("202");',
+        "}",
       ].join("\n"),
       "utf8",
     );
     chmodSync(scriptPath, 0o755);
-    chmodSync(ghPath, 0o755);
+    chmodSync(curlPath, 0o755);
 
     const result = await startFixture(scriptPath, {
       ...process.env,
       ...environment,
-      GH_CAPTURE: capturePath,
-      GH_TOKEN: "proof-token",
+      ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.example.invalid/token",
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "proof-request-token",
+      DISPATCH_CAPTURE: capturePath,
+      TARGET_DISPATCH_URL: "https://queue.example.invalid/github/target-dispatch",
+      RUNNER_TEMP: directory,
       GITHUB_EVENT_PATH: eventPath,
       PATH: `${directory}:${process.env.PATH ?? ""}`,
       SUPERSEDES_IN_PROGRESS: "false",
@@ -121,10 +132,7 @@ async function executeExactReview(run: string, event: object, environment: Recor
     expect(result.timedOut, `dispatch fixture timed out after ${fixtureTimeoutMs}ms (${result.status}/${result.signal}): ${result.stdout}\n${result.stderr}`).toBe(false);
     expect(result.error).toBeUndefined();
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
-    return JSON.parse(readFileSync(capturePath, "utf8")) as {
-      event_type: string;
-      client_payload: Record<string, unknown>;
-    };
+    return JSON.parse(readFileSync(capturePath, "utf8")) as Record<string, unknown>;
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -157,8 +165,13 @@ describe("ClawSweeper dispatch workflow", () => {
       'body: typeof pullRequest.body === "string" ? pullRequest.body : ""',
     );
     expect(exactReview).toContain('label: String(event.label?.name || "")');
-    expect(exactReview).toContain('ingress_route:"target_dispatcher"');
-    expect(exactReview).toContain("ingress_fingerprint:$ingress_fingerprint");
+    expect(exactReview).toContain('result.ingress_route = "target_dispatcher"');
+    expect(exactReview).toContain("result.ingress_fingerprint = crypto");
+    expect(exactReview).toContain(" + $source_identity");
+    expect(workflow).not.toContain("CLAWSWEEPER_APP_PRIVATE_KEY");
+    expect(workflow).not.toContain("create-github-app-token");
+    expect(workflow).toContain("id-token: write");
+    expect(workflow).toContain("steps.trust.outputs.allowed == 'true' &&\n            github.event_name == 'issue_comment'");
     expect(exactReview).not.toContain('target_branch || "main"');
   });
 
@@ -197,17 +210,18 @@ describe("ClawSweeper dispatch workflow", () => {
       )
       .digest("hex");
     expect(prPayload).toEqual({
-      event_type: "clawsweeper_item",
-      client_payload: {
-        target_repo: "openclaw/fs-safe",
-        target_branch: "stable",
-        item_number: 445,
-        item_kind: "pull_request",
-        source_event: "pull_request_target",
-        source_action: "synchronize",
-        supersedes_in_progress: false,
-        ingress_route: "target_dispatcher",
-        ingress_fingerprint: fingerprint,
+      target_repo: "openclaw/fs-safe",
+      target_branch: "stable",
+      item_number: 445,
+      item_kind: "pull_request",
+      source_event: "pull_request_target",
+      source_action: "synchronize",
+      supersedes_in_progress: false,
+      ingress_route: "target_dispatcher",
+      ingress_fingerprint: fingerprint,
+      queue_claim: {
+        source_head_sha: "b".repeat(40),
+        source_updated_at: pullRequest.updated_at,
       },
     });
 
@@ -223,7 +237,7 @@ describe("ClawSweeper dispatch workflow", () => {
         SOURCE_ACTION: "opened",
       },
     );
-    expect(issuePayload.client_payload).toEqual({
+    expect(issuePayload).toEqual({
       target_repo: "openclaw/fs-safe",
       target_branch: "stable",
       item_number: 446,
@@ -231,6 +245,7 @@ describe("ClawSweeper dispatch workflow", () => {
       source_event: "issues",
       source_action: "opened",
       supersedes_in_progress: false,
+      queue_claim: {},
     });
   }, 2 * fixtureTimeoutMs + 1_000);
 
