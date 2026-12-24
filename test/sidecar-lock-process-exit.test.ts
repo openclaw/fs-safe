@@ -115,17 +115,24 @@ describe("sidecar lock natural process exit", () => {
     const directory = await tempRoot("fs-safe-lock-exit-legacy-state-");
     await runChild(directory, `
       const legacy = createFileLockManager("legacy-domain");
-      await legacy.acquire(path.join(directory, "legacy.json"), {
+      const first = await legacy.acquire(path.join(directory, "legacy.json"), {
         ...options, lockRoot: undefined,
       });
+      assert.equal(await first.verifyStillHeld(), true);
       const legacyState = globalThis[Symbol.for("fsSafe.sidecarLockManagers")].get("legacy-domain");
       delete legacyState.reclaimGuards;
       delete legacyState.reclaimCleanupRegistered;
-      await acquireFileLock(targetPath, { ...options, lockRoot: undefined });
+      const second = await acquireFileLock(targetPath, { ...options, lockRoot: undefined });
+      assert.equal(await second.verifyStillHeld(), true);
+      await acquireFileLock(path.join(directory, "retained"), {
+        ...options, lockRoot: undefined, retainOnExit: true,
+      });
       process.exit(0);
     `);
     await expectAbsent(directory, "legacy.json.lock");
     await expectAbsent(directory);
+    const retained = await fs.readFile(path.join(directory, "retained.lock"), "utf8");
+    expect(JSON.parse(retained)).toMatchObject({ owner: "caller" });
   });
 
   it.each(["Root held", "raw held", "Root released"])("cleans %s locks", async (kind) => {
