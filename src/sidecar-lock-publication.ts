@@ -69,6 +69,9 @@ class SidecarPublication {
       throw error;
     }
   }
+  get flush() {
+    return process.platform === "darwin" ? this.options.nativeParent?.binding : undefined;
+  }
   assertParent(): void {
     this.options.assertCurrent?.();
     const parent = fs.statSync(path.dirname(this.targetPath), { bigint: true });
@@ -143,18 +146,25 @@ class SidecarPublication {
       this.assertNamed(this.temporaryPath, fd, 2n);
       this.removeTemporary(fd);
     }
-    this.finish(fd);
+    this.finish(fd, true);
     return true;
   }
-  finish(fd: number): void {
+  finish(fd: number, staged = false): void {
     this.assertNamed(this.targetPath, fd, 1n);
     const native = this.options.nativeParent;
     const parent = native?.fd ?? (process.platform !== "win32" ? openPublicationParent(this.targetPath) : undefined);
     if (parent !== undefined) {
       try {
         this.assertParent();
-        try { fs.fsyncSync(parent); }
-        catch (error) { if (!optionalDirectoryPersistence(error)) throw error; }
+        const barrier = this.flush?.flushDarwinSync;
+        let persisted = false;
+        try {
+          if (barrier) persisted = barrier(parent, false);
+          else fs.fsyncSync(parent);
+        } catch (error) {
+          if (!optionalDirectoryPersistence(error)) throw error;
+        }
+        if (staged && barrier && !persisted) barrier(fd, true);
       } finally { if (!native) fs.closeSync(parent); }
     }
     this.assertNamed(this.targetPath, fd, 1n);
@@ -199,7 +209,9 @@ export function createSidecarFileSync(
     let identity = publication.remember(fd);
     options.prepare?.(fd);
     fs.writeFileSync(fd, raw, "utf8");
-    fs.fsyncSync(fd);
+    const barrier = publication.flush?.flushDarwinSync;
+    if (barrier) barrier(fd, false);
+    else fs.fsyncSync(fd);
     if (!publication.publish(fd)) {
       publication.removeTemporary(fd);
       const stagedFd = fd;
@@ -242,7 +254,7 @@ export async function createSidecarFile<T extends { fd: number; close(): Promise
     options.prepare?.(handle.fd);
     await handle.writeFile(raw, "utf8");
     // Only the private stage can yield without extending the visible, unregistered lock window.
-    await syncFile(handle.fd);
+    await (publication.flush?.flushDarwin?.(handle.fd, false) ?? syncFile(handle.fd));
     const admission = sidecarPublicationAdmission.getStore();
     if (admission?.raw === raw) admission.assertCurrent();
     if (!publication.publish(handle.fd)) {

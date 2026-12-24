@@ -62,6 +62,8 @@ mod windows_canonical_path;
 mod windows_appcontainer;
 #[cfg(target_os = "macos")]
 mod darwin_security;
+#[cfg(target_os = "macos")]
+mod darwin_flush;
 #[cfg(unix)]
 mod staged_file;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]

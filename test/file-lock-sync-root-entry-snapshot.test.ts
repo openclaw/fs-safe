@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -211,6 +212,7 @@ describe("synchronous Root callback admission", () => {
         }) as typeof fs.openSync);
       }
       if (stage === "publication") {
+        routeDarwinFlushToNode();
         const sync = fs.fsyncSync.bind(fs);
         vi.spyOn(fs, "fsyncSync").mockImplementation(fd => { attemptNested(); sync(fd); });
       }
