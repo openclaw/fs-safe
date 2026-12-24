@@ -201,14 +201,14 @@ APFS and HFS volumes with ownership enabled and directories without
 extended ACL entries, including on the newly created stage. Local Windows NTFS
 requires persistent ACLs and a verifiable owner, group, DACL, and access-related
 SACL. The owner, group, DACL entries, and inheritance settings must be preserved.
-A differing access-related SACL prevents creation. Other platforms and unsupported
-ACL policies return `helper-unavailable`. Local publication requires atomic
-no-replace rename. Insufficient ownership privileges return
-`permission-denied`, and a different existing access policy returns
-`permission-unverified`. Callers performing migrations can retain the source
-subtree on these errors. A later publication or cleanup failure can leave a
-completed destination or a named staging directory; retry checks an existing
-destination without modifying it.
+A null or invalid Windows DACL, a differing access-related SACL, or a different
+existing access policy returns `permission-unverified`. Unsupported platforms and
+filesystems, unrecognized POSIX ACL formats, and macOS extended ACLs return
+`helper-unavailable`. Local publication requires atomic no-replace rename.
+Insufficient ownership privileges return `permission-denied`. Callers performing
+migrations can retain the source subtree on these errors. A later publication or
+cleanup failure can leave a completed destination or a named staging directory.
+Retry checks an existing destination without modifying it.
 No-replace publication protects an existing destination name; it does not
 provide a namespace lock or source-identity compare-and-swap. A detected identity change after publication
 is reported as an error, and the destination is preserved for inspection.
