@@ -156,6 +156,9 @@ type NativeTwoPathArgs = [
 ];
 
 export interface NativeBinding {
+  /** False if only a weaker flush was available. */
+  flushDarwin?(fd: number, full: boolean): Promise<boolean>;
+  flushDarwinSync?(fd: number, full: boolean): boolean;
   readCopyMetadata?(fd: number): Buffer;
   restoreCopyMetadata?(fd: number, snapshot: Buffer): void;
   restoreCopyFileTimes?(fd: number, atimeNs: bigint, mtimeNs: bigint): void;

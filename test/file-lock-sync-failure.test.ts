@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -42,6 +43,7 @@ describe("synchronous file-lock failure handling", () => {
   ] as const)("removes a partially-created lock when %s fails", async (_, operation) => {
     const { targetPath, lockPath } = await fixture();
     const failure = Object.assign(new Error(`${operation} failed`), { code: "EIO" });
+    routeDarwinFlushToNode();
     vi.spyOn(fsSync, operation).mockImplementationOnce(() => { throw failure; });
     expect(() => acquireFileLockSync(targetPath, defaults)).toThrow(failure);
     expect(fsSync.existsSync(lockPath)).toBe(false);

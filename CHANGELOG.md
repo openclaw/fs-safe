@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Speed up native macOS sidecar lock acquisition by ordering record and directory writes without waiting for two drive cache flushes.
 - Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
 - Avoid blocking the event loop on the source directory flush during `publishFileExclusive` with `rename-noreplace`.
 

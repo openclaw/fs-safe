@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs";
@@ -70,6 +71,7 @@ it.each([false, true])("keeps admission private until stage sync settles (Root=%
   const pending = Promise.withResolvers<number>();
   const release = Promise.withResolvers<void>();
   const flush = fs.fsync;
+  routeDarwinFlushToNode();
   vi.spyOn(fs, "fsync").mockImplementationOnce((fd, done) => {
     pending.resolve(fd);
     void release.promise.then(() => flush(fd, done));
@@ -147,6 +149,7 @@ it.each([false, true])("cleans up after admission is reset during stage sync (Ro
   const publish = vi.fn();
   __setFsSafeTestHooksForTest({ beforeSidecarLockPublish: publish });
   const flush = fs.fsync;
+  routeDarwinFlushToNode();
   vi.spyOn(fs, "fsync").mockImplementationOnce((fd, done) => flush(fd, error => {
     manager.reset();
     done(error);
@@ -167,6 +170,11 @@ it.each([false, true])("exits during the async flush without publishing a lock (
     import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
     import { root } from "@openclaw/fs-safe/root";
     const dir = process.argv[1];
+    if (process.platform === "darwin") {
+      const { getNativeBinding } = await import("./dist/native.js");
+      const binding = getNativeBinding();
+      if (binding?.flushDarwin) binding.flushDarwin = () => new Promise(() => setImmediate(() => process.exit(0)));
+    }
     fs.fsync = () => setImmediate(() => process.exit(0));
     await acquireFileLock(path.join(dir, "state"), {
       payload: () => ({}), lockRoot: ${rooted} ? await root(dir) : undefined,
@@ -175,3 +183,44 @@ it.each([false, true])("exits during the async flush without publishing a lock (
   `, directory], { cwd: new URL("..", import.meta.url), timeout: 10000 });
   expect(fs.readdirSync(directory)).toEqual([expect.stringMatching(/^\.fs-safe-lock-.*\.tmp$/)]);
 });
+
+it.runIf(process.platform === "darwin").each(kinds)("orders native barriers around %s publication", async kind => {
+  const { getNativeBinding } = await import("../src/native.js");
+  const binding = getNativeBinding();
+  if (!binding?.flushDarwinSync || !binding.flushDarwin) return;
+  const directory = await tempRoot("fs-safe-barriers-");
+  const target = path.join(directory, "state");
+  const events: unknown[] = [];
+  const record = (async: boolean, fd: number, full: boolean) => {
+    events.push([async, fs.fstatSync(fd).isDirectory(), fs.existsSync(target + ".lock"), full]);
+    return true;
+  };
+  vi.spyOn(binding, "flushDarwinSync").mockImplementation((fd, full) => record(false, fd, full));
+  vi.spyOn(binding, "flushDarwin").mockImplementation(async (fd, full) => record(true, fd, full));
+  const options = { payload: () => ({}), lockRoot: kind.startsWith("root") ? await root(directory) : undefined };
+  const async = kind.endsWith("async");
+  const owner = async ? await acquireFileLock(target, options) : acquireFileLockSync(target, options);
+  try { expect(events).toEqual([[async, false, false, false], [false, true, true, false]]); }
+  finally { await owner.release(); }
+});
+
+it.runIf(process.platform === "darwin").each(["EPERM", "plain"])(
+  "propagates a failed full lock file flush after %s directory sync", async outcome => {
+    const { getNativeBinding } = await import("../src/native.js");
+    const binding = getNativeBinding();
+    if (!binding?.flushDarwinSync) return;
+    const directory = await tempRoot("fs-safe-lock-fallback-");
+    const failure = Object.assign(new Error("full flush failed"), { code: "EIO" });
+    const calls: boolean[] = [];
+    vi.spyOn(binding, "flushDarwinSync").mockImplementation((fd, full) => {
+      calls.push(full);
+      if (full) throw failure;
+      if (fs.fstatSync(fd).isFile()) return true;
+      if (outcome === "EPERM") throw Object.assign(new Error("denied"), { code: outcome });
+      return false;
+    });
+    expect(() => acquireFileLockSync(path.join(directory, "state"), { payload: () => ({}) })).toThrow(failure);
+    expect(calls).toEqual([false, false, true]);
+    expect(fs.readdirSync(directory)).toEqual([]);
+  },
+);
