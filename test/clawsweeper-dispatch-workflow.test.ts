@@ -8,12 +8,12 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
+const workflow = readFileSync(".github/workflows/clawsweeper-dispatch.yml", "utf8").replaceAll("\r\n", "\n");
 const behaviorIt = process.platform === "win32" ? it.skip : it;
 const fixtureTimeoutMs = 10_000;
 
@@ -150,8 +150,7 @@ async function executeExactReview(
 }
 
 describe("ClawSweeper dispatch workflow", () => {
-  it("carries trusted branch authority and canonical PR ingress identity", async () => {
-    const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
+  it("carries trusted branch authority and canonical PR ingress identity", () => {
     const exactReview = workflowStep(workflow, "Prepare exact ClawSweeper review");
 
     expect(exactReview).toContain(
@@ -189,8 +188,7 @@ describe("ClawSweeper dispatch workflow", () => {
     expect(exactReview).not.toContain('target_branch || "main"');
   });
 
-  it("keeps rejected issue edits from cancelling admitted label dispatches", async () => {
-    const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
+  it("keeps rejected issue edits from cancelling admitted label dispatches", () => {
     const group = workflow.match(/^  group: (.+)$/mu)?.[1];
     expect(group).toBeDefined();
     const groupFor = (action: string, actor: string) => group!.replace(/\$\{\{(.+?)\}\}/gu, (_, expression: string) =>
@@ -209,7 +207,6 @@ describe("ClawSweeper dispatch workflow", () => {
   });
 
   behaviorIt("serializes PR identity and leaves issue dispatches unpaired", async () => {
-    const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
     const run = dispatchRun(workflow, "Prepare exact ClawSweeper review");
     const pullRequest = {
       head: { sha: "B".repeat(40) },
@@ -283,7 +280,6 @@ describe("ClawSweeper dispatch workflow", () => {
   }, 2 * fixtureTimeoutMs + 1_000);
 
   behaviorIt("dispatches comments and rejects authentication, routing and transient failures", async () => {
-    const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
     const run = dispatchRun(workflow, "Prepare ClawSweeper comment");
     const environment = {
       TARGET_REPO: "openclaw/fs-safe", ITEM_NUMBER: "446", COMMENT_ID: "773", SOURCE_ACTION: "created",
