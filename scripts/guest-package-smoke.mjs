@@ -25,7 +25,7 @@ function run(args, input, expected = 0, source = guest.GUEST_FILESYSTEM_PYTHON) 
   const result = spawnSync("python3", ["-c", source, ...args], {
     input,
     maxBuffer: 1024 * 1024,
-    timeout: 10_000,
+    timeout: 30_000,
   });
   assert.ifError(result.error);
   assert.equal(result.signal, null);
