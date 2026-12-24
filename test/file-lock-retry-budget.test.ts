@@ -8,10 +8,11 @@ import {
 } from "../src/file-lock.js";
 import { root } from "../src/root.js";
 import * as timing from "../src/timing.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { allowWindowsFilesystemStalls, useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
 const savedConfig = getFsSafeLockConfig();
+allowWindowsFilesystemStalls();
 
 afterEach(() => {
   vi.restoreAllMocks();
