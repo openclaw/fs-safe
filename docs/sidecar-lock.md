@@ -394,9 +394,12 @@ global domain; legacy raw-lock handlers and legacy package copies cannot adopt o
 pathname-delete those records. Root and raw acquisitions never share a
 reentrant reference, even when their owner strings match.
 
-Missing target parents stay absent. Missing sidecar parents are created
-component by component under Root policy. Returned paths use admitted canonical
-spelling.
+Root-backed target normalization does not create parents. An explicit in-root
+`lockPath` in a separate directory can leave the target parent absent. Creating
+the default adjacent sidecar can create that parent. Missing sidecar parents
+are created one component at a time under Root policy. Returned paths use
+admitted canonical spelling. Raw synchronous acquisition creates missing
+target parents even with a separate lock path.
 
 Windows Root-backed target keys use native existing-ancestor canonicalization,
 so long and short spellings of the same target parent share an arbitration key.

@@ -25,7 +25,7 @@ await replaceFileAtomic({
 
 ## `replaceFileAtomic` / `replaceFileAtomicSync`
 
-| Option | Default | Effect |
+| `ReplaceFileAtomicOptions` field | Default | Effect |
 | --- | --- | --- |
 | `filePath`, `content` | Required | Destination and string or `Uint8Array`. |
 | `dirMode` | `0o700` | Can tighten an existing POSIX parent. Use `"preserve"` to leave it alone. |
@@ -403,7 +403,7 @@ await writeTextAtomic("/srv/workspace/rendered.md", rendered, {
 });
 ```
 
-| `writeTextAtomic` option | Default |
+| `WriteTextAtomicOptions` field | Default |
 | --- | --- |
 | `mode`, `dirMode` | `0o600` and `0o777 & ~process.umask()`. `"preserve"` uses the same rules as file replacement. |
 | `trailingNewline` | False. True adds a newline if missing. |

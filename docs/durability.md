@@ -31,7 +31,7 @@ if (directory.parentSync.status === "unsupported") {
 
 ## Outcomes and failure semantics
 
-`synced` confirms the directory sync. `parentSync: { status: "not-needed" }`
+In a `DirectorySyncOutcome`, `synced` confirms the directory sync. `parentSync: { status: "not-needed" }`
 means there was no new edge to sync. `unsupported` can carry a platform
 `code`. Decide whether your application can accept it.
 
@@ -83,7 +83,7 @@ still expose numeric `Stats`, including working type predicates and Date
 properties. Bigint metadata is projected from the supplied observation, retaining
 fractional timestamps and the private exact device/inode identity.
 
-`pinDirectory` keeps a descriptor across your operation.
+The `PinnedDirectory` returned by `pinDirectory` keeps a descriptor across your operation.
 
 ```ts
 import { pinDirectory } from "@openclaw/fs-safe/durability";
@@ -217,8 +217,12 @@ count limits need not mean the entire filesystem lacks hard-link support.
 
 `isHardlinkFallbackError` allows `link-or-copy` to try copying only for
 `EACCES`, `EPERM`, `EXDEV`, `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`. Real creation
-denials still fail. `EEXIST` never permits fallback. The exclusive copy uses
-the pinned source, sets `0600` by descriptor regardless of umask, syncs the
+denials still fail. `EEXIST` never permits fallback. A byte copy creates the final name
+before writing. Readers can see empty or partial contents, and a crash can
+leave them behind. Use `link-required` or `rename-noreplace` when readers
+must see complete staged bytes at first appearance.
+
+The exclusive copy uses the pinned source, sets `0600` by descriptor regardless of umask, syncs the
 file and checks source and target identities and SHA-256. Clones can share
 physical storage. See [native publication](native.md#publication-and-hashing).
 
@@ -275,7 +279,7 @@ from the retained target descriptor and grants no continuing pathname authority.
 ### Directory-sync failure policy
 
 Only a thrown directory sync failure after content and identity checks
-activates `onSyncFailure`. `unsupported` is a successful publication outcome.
+activates `onSyncFailure` (`PublishFileExclusiveSyncFailurePolicy`). `unsupported` is a successful publication outcome.
 
 | Policy | Result on a thrown sync failure |
 | --- | --- |
