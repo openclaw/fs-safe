@@ -278,8 +278,12 @@ from the retained target descriptor and grants no continuing pathname authority.
 
 ### Directory-sync failure policy
 
-Only a thrown directory sync failure after content and identity checks
-activates `onSyncFailure` (`PublishFileExclusiveSyncFailurePolicy`). `unsupported` is a successful publication outcome.
+With `rename-noreplace`, the source directory sync runs first. It tolerates
+`EPERM`. Other errors preserve the target and reject in `rename-verify`
+without a `directorySync` result.
+
+Only a thrown **target** directory sync failure activates `onSyncFailure`
+(`PublishFileExclusiveSyncFailurePolicy`). `unsupported` counts as success.
 
 | Policy | Result on a thrown sync failure |
 | --- | --- |
