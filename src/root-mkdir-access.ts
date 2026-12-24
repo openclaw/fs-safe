@@ -122,11 +122,9 @@ export async function mkdirWithAccessFrom(
   await resolveGuardedWritePathInRoot(root, {
     ...mutation, relativePath: `./${path.relative(root.rootReal, stagePath)}`, protectDeniedAncestors: true,
   });
-  const assertCleanupParent = () => {
-    options.assertBeforeMutation?.();
-    assertRoute(root, parentPath, parentIdentity);
-  };
+  const assertCleanupParent = () => assertRoute(root, parentPath, parentIdentity);
   const assertParent = () => {
+    options.assertBeforeMutation?.();
     assertCleanupParent();
     assertSource();
   };

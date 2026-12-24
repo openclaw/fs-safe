@@ -136,6 +136,31 @@ it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && nativeAva
   expect(fs.readdirSync(directory)).toEqual([]);
 });
 
+it.runIf(hasAccessHelper && (supported || process.platform === "win32"))(
+  "settles the owned stage after directory permission setup is interrupted",
+  async () => {
+    const directory = await tempRoot("fs-safe-directory-access-cancel-");
+    fs.mkdirSync(path.join(directory, "source"));
+    const scoped = await root(directory);
+    const binding = getNativeBinding()!;
+    const revoked = new Error("revoked");
+    let cancelled = false;
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      copyDirectoryAccess(sourceFd, targetFd) {
+        binding.copyDirectoryAccess!(sourceFd, targetFd);
+        cancelled = true;
+      },
+    }));
+    await expect(scoped.mkdir("target", {
+      accessFrom: accessFrom("source"),
+      assertBeforeMutation() { if (cancelled) throw revoked; },
+    })).rejects.toBe(revoked);
+    expect(cancelled).toBe(true);
+    expect(fs.readdirSync(directory)).toEqual(["source"]);
+  },
+);
+
 describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
   it("requires atomic no-replace publication even in automatic native mode", async () => {
     const directory = await tempRoot("fs-safe-directory-access-noreplace-");
