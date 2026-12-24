@@ -150,16 +150,34 @@ fn preserve(source: i32, target: i32, mount: &str, match_existing: bool) -> Nati
     let access = snapshot(source, mount)?;
     let current = snapshot(target, mount)?;
     if match_existing || access == current { return Ok(access == current); }
+    let target_fd = borrowed(target);
+    rustix::fs::fchmod(target_fd, Mode::empty())
+        .map_err(|e| os_error(e, "restrict NFS directory while preserving access"))?;
+    let inherited = attribute(target_fd, ACL_NAMES[0], true)?;
+    if matches!(inherited, Attribute::Value(_)) {
+        install(target_fd, ACL_NAMES[0], &Attribute::Absent, &inherited)?;
+    }
     if (access.uid != current.uid || access.gid != current.gid) &&
         unsafe { libc::fchown(target, access.uid, access.gid) } != 0 {
         let error = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
         return Err(os_error(Errno::from_raw_os_error(error), "preserve NFS directory owner"));
     }
-    rustix::fs::fchmod(borrowed(target), Mode::from_bits_retain(access.mode))
-        .map_err(|e| os_error(e, "preserve NFS directory mode"))?;
-    for (i, name) in ACL_NAMES.iter().enumerate() {
-        let current = attribute(borrowed(target), name, i < 2)?;
-        install(borrowed(target), name, &access.acl[i], &current)?;
+    if access.mode & 0o7000 != 0 {
+        rustix::fs::fchmod(target_fd, Mode::from_bits_retain(access.mode & 0o7000))
+            .map_err(|e| os_error(e, "preserve NFS directory special mode"))?;
+    }
+    for i in [5, 4, 1, 2, 3, 0] {
+        let name = ACL_NAMES[i];
+        let current = attribute(target_fd, name, i < 2)?;
+        install(target_fd, name, &access.acl[i], &current)?;
+    }
+    let installed = rustix::fs::fstat(target_fd).map_err(|e| os_error(e, "inspect installed NFS mode"))?;
+    if installed.st_mode & 0o7777 != access.mode {
+        if access.acl[2..=3].iter().any(|acl| matches!(acl, Attribute::Value(_))) {
+            return Err(native_error("permission-unverified", "NFSv4 ACL did not establish the source mode"));
+        }
+        rustix::fs::fchmod(target_fd, Mode::from_bits_retain(access.mode))
+            .map_err(|e| os_error(e, "preserve NFS directory mode"))?;
     }
     if snapshot(source, mount)? != access || snapshot(target, mount)? != access {
         return Err(native_error("permission-unverified", "NFS directory access did not remain equivalent"));

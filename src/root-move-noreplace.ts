@@ -98,6 +98,7 @@ export async function movePathNative(
     sourceCanonicalPath?: string;
     targetCanonicalPath?: string;
     expectedSourceIdentity?: BigIntStats;
+    retainedDirectoryAccessStage?: number;
   },
   overwrite = false,
 ): Promise<void> {
@@ -222,6 +223,9 @@ export async function movePathNative(
         } catch (error) {
           throw fallbackError(error, "move");
         }
+      } else if (paths.retainedDirectoryAccessStage !== undefined) {
+        binding.settleDirectoryAccessStage!(paths.retainedDirectoryAccessStage, sourceParent.fd,
+          path.basename(paths.sourcePath), targetParent.fd, path.basename(paths.targetPath));
       } else if (overwrite) binding.renameReplaceWithIdentity!(sourceParent.fd, path.basename(paths.sourcePath),
         targetParent.fd, path.basename(paths.targetPath), sourceStat!.dev, sourceStat!.ino);
       else nativeMoveNoReplace(binding, [

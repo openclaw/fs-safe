@@ -15,7 +15,7 @@ use windows_sys::Win32::Security::{
     UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, ReOpenFile, WRITE_DAC, WRITE_OWNER,
 };
@@ -23,7 +23,9 @@ use windows_sys::Win32::System::SystemServices::{
     ACCESS_FILTER_SECURITY_INFORMATION, FILE_PERSISTENT_ACLS, PROCESS_TRUST_LABEL_SECURITY_INFORMATION,
 };
 
-use crate::windows::{OwnedHandle, handle_attributes, handle_file_identity, root_handle, win_error};
+use crate::windows::{OwnedHandle, ReparsePolicy, handle_attributes, handle_file_identity,
+    mark_handle_for_deletion, nt_open_relative_with_policy, root_handle, set_rename_information,
+    transfer_owned_handle_to_runtime, win_error};
 use crate::windows_security::is_local_directory_handle;
 use crate::{NativeResult, into_napi, native_error};
 
@@ -190,6 +192,34 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
         return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
     }
     Ok(true)
+}
+
+#[napi(js_name = "openDirectoryAccessStage")]
+pub fn open_directory_access_stage(env: Env, fd: i32) -> Result<i32> {
+    into_napi(env, open_directory(fd, DELETE).and_then(|handle| transfer_owned_handle_to_runtime(&mut Some(handle))))
+}
+
+#[napi(js_name = "settleDirectoryAccessStage")]
+pub fn settle_directory_access_stage(env: Env, fd: i32, parent: i32, stage: String, target_parent: Option<i32>, target: Option<String>) -> Result<()> {
+    into_napi(env, (|| {
+        crate::validate_child_basename(&stage)?;
+        let retained = root_handle(fd)?;
+        let parent = root_handle(parent)?;
+        let current = nt_open_relative_with_policy(parent, &stage, FILE_READ_ATTRIBUTES,
+            windows_sys::Wdk::Storage::FileSystem::FILE_OPEN, 0, ReparsePolicy::Reject)?;
+        if handle_file_identity(retained)? != handle_file_identity(current.0)? ||
+            handle_attributes(current.0)? & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
+            return Err(native_error("path-mismatch", "directory access stage changed before settlement"));
+        }
+        match (target_parent, target) {
+            (Some(target_parent), Some(target)) => {
+                crate::validate_child_basename(&target)?;
+                set_rename_information(retained, root_handle(target_parent)?, &target, false, "publish directory access stage")
+            }
+            (None, None) => mark_handle_for_deletion(retained),
+            _ => Err(native_error("EINVAL", "directory access publication requires a target parent and basename")),
+        }
+    })())
 }
 
 #[napi(js_name = "copyDirectoryAccess")]

@@ -303,6 +303,45 @@ describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS dire
     ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
   }
 
+  it("retains publication and cleanup rights when the source denies deletion", async () => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-delete-");
+    const scoped = await root(directory);
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    fs.mkdirSync(source);
+    const icacls = (pathname: string, ...args: string[]) => execFileSync(resolveWindowsSystemCommand("icacls.exe"), [pathname, ...args], { windowsHide: true, timeout: 30_000 });
+    const principal = "*S-1-1-0";
+    try {
+      icacls(directory, "/deny", `${principal}:(DC)`);
+      icacls(source, "/deny", `${principal}:(D)`);
+      const expected = await descriptor(source);
+      await scoped.mkdir("target", { accessFrom: accessFrom("source") });
+      expect(await descriptor(target)).toBe(expected);
+      fs.mkdirSync(path.join(directory, "collision"));
+      let raced = false;
+      await expect(scoped.mkdir("blocked", {
+        accessFrom: accessFrom("source"),
+        assertBeforeMutation() {
+          if (raced) return;
+          const stage = fs.readdirSync(directory).find(name => name.startsWith(".fs-safe-directory-"));
+          if (!stage) return;
+          const acl = execFileSync(resolveWindowsSystemCommand("icacls.exe"), [path.join(directory, stage)], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
+          if (!acl.includes("(DENY)")) return;
+          raced = true;
+          fs.renameSync(path.join(directory, "collision"), path.join(directory, "blocked"));
+        },
+      })).rejects.toMatchObject({ code: "permission-unverified" });
+      expect(raced).toBe(true);
+      expect(fs.readdirSync(directory).sort()).toEqual(["blocked", "source", "target"]);
+    } finally {
+      for (const name of ["source", "target", ...fs.readdirSync(directory).filter(name => name.startsWith(".fs-safe-directory-"))]) {
+        const pathname = path.join(directory, name);
+        if (fs.existsSync(pathname)) icacls(pathname, "/remove:d", principal);
+      }
+      icacls(directory, "/remove:d", principal);
+    }
+  }, 45_000);
+
   it.each(["inherited", "named", "protected"] as const)("preserves %s access and refuses an existing mismatch", async (policy) => {
     const directory = await tempRoot("fs-safe-directory-ntfs-");
     const scoped = await root(directory);

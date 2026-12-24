@@ -20,6 +20,21 @@ it("requires a verified NFS mount for access and resumable moves", async () => {
 });
 
 describe.runIf(process.platform === "linux" && Boolean(nfsRoot))("confirmed NFS migration", () => {
+  it("rejects a different destination mount before creating its missing parent chain", async () => {
+    const source = await fs.mkdtemp(path.join(nfsRoot!, "fs-safe-nfs-source-"));
+    temporary.tempDirs.push(source);
+    const local = await temporary.tempRoot("fs-safe-nfs-local-parent-");
+    let common = source;
+    while (!local.startsWith(`${common}${path.sep}`) && common !== path.parse(common).root) common = path.dirname(common);
+    const scoped = await root(common);
+    await using opened = await fs.open(source);
+    const mountId = getNfsMountIdentity(opened.fd)!;
+    await expect(scoped.mkdir(path.relative(common, path.join(local, "missing", "child", "target")), {
+      accessFrom: { path: path.relative(common, source), exclusiveAccess: true, nfs: { mountId, authoritativeAccess: true } },
+    })).rejects.toMatchObject({ code: "permission-unverified" });
+    expect(await fs.readdir(local)).toEqual([]);
+  });
+
   it("preserves directory access and safely resumes the exact file move", async () => {
     const directory = await fs.mkdtemp(path.join(nfsRoot!, "fs-safe-nfs-"));
     temporary.tempDirs.push(directory);
@@ -50,5 +65,12 @@ describe.runIf(process.platform === "linux" && Boolean(nfsRoot))("confirmed NFS 
     expect(await fs.stat(path.join(to, "file"), { bigint: true })).toMatchObject({ dev: source.dev, ino: source.ino, nlink: 1n });
     expect(await fs.readFile(path.join(to, "file"), "utf8")).toBe("kept");
     await expect(fs.lstat(path.join(from, "file"))).rejects.toMatchObject({ code: "ENOENT" });
+    await fs.rename(path.join(to, "file"), path.join(to, "saved"));
+    await fs.writeFile(path.join(to, "file"), "foreign");
+    const failure = await scoped.move("source/file", "target/file", options).catch(error => error);
+    expect(failure).toMatchObject({ code: "path-mismatch" });
+    expect(failure.details).toBeUndefined();
+    expect(await fs.readFile(path.join(to, "file"), "utf8")).toBe("foreign");
+    expect(await fs.readFile(path.join(to, "saved"), "utf8")).toBe("kept");
   });
 });

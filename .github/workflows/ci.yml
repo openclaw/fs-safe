@@ -216,6 +216,12 @@ jobs:
           FS_SAFE_DIRECTORY_OBSERVED_PROOF: "1"
         run: pnpm test test/root-mkdir-access.test.ts test/root-mkdir-observed.test.ts
 
+      - name: Prove local NTFS directory access preservation
+        if: runner.os == 'Windows'
+        env:
+          FS_SAFE_NATIVE_MODE: require
+        run: pnpm test test/root-mkdir-access.test.ts test/root-nfs-migration.test.ts
+
       - name: Prove AppContainer private ACL isolation
         if: runner.os == 'Windows'
         id: appcontainer

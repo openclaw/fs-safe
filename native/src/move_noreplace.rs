@@ -151,9 +151,12 @@ pub(crate) fn resume_nfs(
             finish_linked(source_fd, source, target_fd, target, &expected)
         }
         (None, Some(target_stat)) => {
-            verify(&target_stat, &expected, FileType::RegularFile, 1)
-                .map_err(|error| native_error("FS_SAFE_INTERNAL_MOVE_PUBLISHED",
-                    format!("NFS move source absent; target verification failed: {}", error.reason)))
+            verify(&target_stat, &expected, FileType::RegularFile, 1).map_err(|error| {
+                if error.status == "hardlink" {
+                    native_error("FS_SAFE_INTERNAL_MOVE_PUBLISHED",
+                        format!("NFS move source absent; target verification failed: {}", error.reason))
+                } else { error }
+            })
         }
         (None, None) => Err(native_error("ENOENT", "NFS move has no source or target")),
     }
