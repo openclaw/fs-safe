@@ -299,7 +299,13 @@ describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS dire
   async function descriptor(directory: string) {
     return execFileSync(resolveWindowsSystemCommand(String.raw`WindowsPowerShell\v1.0\powershell.exe`), [
       "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
-      encodePowerShellCommand("$acl=Get-Acl -LiteralPath $env:FS_SAFE_ACL_DIRECTORY; $acl.Sddl"),
+      encodePowerShellCommand([
+        "$ErrorActionPreference='Stop'",
+        "$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')",
+        "$sections=[Security.AccessControl.AccessControlSections]'Access,Owner,Group'",
+        "$acl=[IO.Directory]::GetAccessControl($env:FS_SAFE_ACL_DIRECTORY,$sections)",
+        "$acl.GetSecurityDescriptorSddlForm($sections)",
+      ].join(";")),
     ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
   }
 
@@ -333,7 +339,7 @@ describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS dire
     const principal = "*S-1-1-0";
     try {
       icacls(directory, "/deny", `${principal}:(DC)`);
-      icacls(source, "/deny", `${principal}:(D)`);
+      icacls(source, "/deny", `${principal}:(DE)`);
       const expected = await descriptor(source);
       await scoped.mkdir("target", { accessFrom: accessFrom("source") });
       expect(await descriptor(target)).toBe(expected);

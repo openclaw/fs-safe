@@ -4,8 +4,8 @@ use std::ptr::null_mut;
 
 use napi::{Env, Result};
 use napi_derive::napi;
-use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
-use windows_sys::Wdk::Storage::FileSystem::NtSetSecurityObject;
+use windows_sys::Win32::Foundation::{GetLastError, HANDLE, LocalFree};
+use windows_sys::Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_OPEN, NtSetSecurityObject};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
@@ -15,15 +15,14 @@ use windows_sys::Win32::Security::{
     SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_AUTO_INHERIT_REQ, SE_SACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, GetVolumeInformationByHandleW, READ_CONTROL, ReOpenFile, WRITE_DAC, WRITE_OWNER,
+    DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{
     ACCESS_FILTER_SECURITY_INFORMATION, FILE_PERSISTENT_ACLS, PROCESS_TRUST_LABEL_SECURITY_INFORMATION,
 };
 
-use crate::windows::{OwnedHandle, ReparsePolicy, handle_attributes, handle_file_identity,
+use crate::windows::{ReparsePolicy, handle_attributes, handle_file_identity,
     mark_handle_for_deletion, nt_error, nt_open_relative_with_policy, root_handle, set_rename_information,
     transfer_owned_handle_to_runtime, win_error};
 use crate::windows_security::is_local_directory_handle;
@@ -88,29 +87,18 @@ fn acl_bytes(acl: *mut ACL) -> NativeResult<Acl> {
     Ok(Acl { revision: header.AclRevision, aces })
 }
 
-fn open_directory(fd: i32, access: u32) -> NativeResult<OwnedHandle> {
-    let original = root_handle(fd)?;
-    let attributes = handle_attributes(original)?;
+fn directory_handle(fd: i32) -> NativeResult<HANDLE> {
+    let handle = root_handle(fd)?;
+    let attributes = handle_attributes(handle)?;
     if attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
         return Err(native_error("ENOTDIR", "directory access requires a plain directory"));
     }
-    if !is_local_directory_handle(original)? {
+    if !is_local_directory_handle(handle)? {
         return Err(native_error("ENOTSUP", "directory access requires local NTFS"));
-    }
-    let handle = unsafe { ReOpenFile(original, FILE_READ_ATTRIBUTES | READ_CONTROL | access,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT) };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(win_error(unsafe { GetLastError() }, "reopen directory for access preservation"));
-    }
-    let handle = OwnedHandle(handle);
-    if handle_file_identity(original)? != handle_file_identity(handle.0)? ||
-        handle_attributes(handle.0)? & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
-        return Err(native_error("path-mismatch", "directory access handle changed"));
     }
     let mut flags = 0;
     let mut name = [0u16; 32];
-    if unsafe { GetVolumeInformationByHandleW(handle.0, null_mut(), 0, null_mut(), null_mut(),
+    if unsafe { GetVolumeInformationByHandleW(handle, null_mut(), 0, null_mut(), null_mut(),
         &mut flags, name.as_mut_ptr(), name.len() as u32) } == 0 {
         return Err(win_error(unsafe { GetLastError() }, "inspect directory access filesystem"));
     }
@@ -159,10 +147,10 @@ fn snapshot(handle: HANDLE) -> NativeResult<Inspected> {
 }
 
 fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResult<bool> {
-    let source = open_directory(source_fd, 0)?;
-    let target = open_directory(target_fd, 0)?;
-    let expected = snapshot(source.0)?;
-    let current = snapshot(target.0)?;
+    let source = directory_handle(source_fd)?;
+    let target = directory_handle(target_fd)?;
+    let expected = snapshot(source)?;
+    let current = snapshot(target)?;
     if match_existing || current.access == expected.access {
         return Ok(current.access == expected.access);
     }
@@ -172,24 +160,31 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
     }
     let owner = expected.access.owner != current.access.owner;
     let group = expected.access.group != current.access.group;
-    let access = WRITE_DAC | if owner || group { WRITE_OWNER } else { 0 };
-    let writable = open_directory(target_fd, access)?;
     let mut information = DACL_SECURITY_INFORMATION;
     if owner { information |= OWNER_SECURITY_INFORMATION; }
     if group { information |= GROUP_SECURITY_INFORMATION; }
-    let status = unsafe { NtSetSecurityObject(writable.0, information, expected.descriptor.0) };
+    let status = unsafe { NtSetSecurityObject(target, information, expected.descriptor.0) };
     if status < 0 {
         return Err(nt_error(status, "preserve directory access policy"));
     }
-    if snapshot(source.0)?.access != expected.access || snapshot(target.0)?.access != expected.access {
+    if snapshot(source)?.access != expected.access || snapshot(target)?.access != expected.access {
         return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
     }
     Ok(true)
 }
 
 #[napi(js_name = "openDirectoryAccessStage")]
-pub fn open_directory_access_stage(env: Env, fd: i32) -> Result<i32> {
-    into_napi(env, open_directory(fd, DELETE).and_then(|handle| transfer_owned_handle_to_runtime(&mut Some(handle))))
+pub fn open_directory_access_stage(env: Env, fd: i32, parent: i32, name: String) -> Result<i32> {
+    into_napi(env, (|| {
+        crate::validate_child_basename(&name)?;
+        let original = directory_handle(fd)?;
+        let stage = nt_open_relative_with_policy(root_handle(parent)?, &name,
+            DELETE | READ_CONTROL | WRITE_DAC | WRITE_OWNER, FILE_OPEN, FILE_DIRECTORY_FILE, ReparsePolicy::Reject)?;
+        if handle_file_identity(original)? != handle_file_identity(stage.0)? {
+            return Err(native_error("path-mismatch", "directory access stage changed before admission"));
+        }
+        transfer_owned_handle_to_runtime(&mut Some(stage))
+    })())
 }
 
 #[napi(js_name = "settleDirectoryAccessStage")]
@@ -199,7 +194,7 @@ pub fn settle_directory_access_stage(env: Env, fd: i32, parent: i32, stage: Stri
         let retained = root_handle(fd)?;
         let parent = root_handle(parent)?;
         let current = nt_open_relative_with_policy(parent, &stage, FILE_READ_ATTRIBUTES,
-            windows_sys::Wdk::Storage::FileSystem::FILE_OPEN, 0, ReparsePolicy::Reject)?;
+            FILE_OPEN, FILE_DIRECTORY_FILE, ReparsePolicy::Reject)?;
         if handle_file_identity(retained)? != handle_file_identity(current.0)? ||
             handle_attributes(current.0)? & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
             return Err(native_error("path-mismatch", "directory access stage changed before settlement"));

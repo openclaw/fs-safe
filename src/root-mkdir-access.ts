@@ -195,12 +195,14 @@ export async function mkdirWithAccessFrom(
     assertStage();
     if (process.platform === "win32") {
       const close = captureNativeFdClose(binding);
-      retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd)), close);
+      using parent = openDirectory(root, parentPath);
+      inspectDirectoryIdentitySync(parentPath, parentIdentity);
+      retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd, parent.fd, path.basename(stagePath))), close);
     }
     preserveAccess(() => mountId !== undefined
       ? binding.preserveNfsDirectoryAccess!(source.fd, held.fd, mountId, false)
       : observed ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)
-        : binding.copyDirectoryAccess!(source.fd, held.fd));
+        : binding.copyDirectoryAccess!(source.fd, retainedStage?.fd ?? held.fd));
     preparedFd = held.fd;
     assertStage();
     if (mountId !== undefined) {
