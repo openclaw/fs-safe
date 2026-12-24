@@ -27,8 +27,8 @@ const latest = await cache.readJson("runs/latest.json");
 | `maxBytes` | Unset | Store read/write byte limit. |
 | `durable` | `true` | Sync the written file and its parent directory; see method support below. |
 
-Set `mode`, `dirMode`, `maxBytes`, `durable` and `allowDrvfsRenameRecovery`
-per write as needed. Omitted or undefined caps and durability keep store
+Use `FileStoreWriteOptions` to set `mode`, `dirMode`, `maxBytes`, `durable` and
+`allowDrvfsRenameRecovery` per write. Omitted or undefined caps and durability keep store
 settings. Caps accept nonnegative safe integers (zero allows only empty input)
 or `Infinity` to disable.
 
@@ -203,7 +203,7 @@ await cache.pruneExpired({
 });
 ```
 
-| Option | Default | Effect |
+| `FileStorePruneOptions` field | Default | Effect |
 | --- | --- | --- |
 | `ttlMs` | Required | Compare against `mtimeMs`. |
 | `recursive` | False | Include subdirectories. |

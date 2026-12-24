@@ -20,7 +20,7 @@ For synchronous capture use [copyRootFileSync](#synchronous-guarded-file-copies)
 
 ## API
 
-| `copyTree` option | Default | Choice |
+| `CopyTreeOptions` field | Default | Choice |
 | --- | --- | --- |
 | `clone` | `"auto"` | Try native cloning, then bytes for absent capability or cross-filesystem copying. `"always"` requires a clone. `"never"` uses byte reads and writes without offload. |
 | `concurrency` | 16 for ReFS, XFS and ZFS clones. Byte copies use 4 on Windows, 1 elsewhere. | Integer 1–32 across sibling directories. APFS and Btrfs use bulk operations. |
@@ -154,11 +154,12 @@ The target must have been opened **without append mode**: some platforms ignore
 positional writes on append handles, and Node exposes no portable open-flags
 query. Keep both handles open and free of concurrent I/O through settlement.
 
-The synchronous `onChunk` observer sees each source chunk before any target
-write for that chunk. It receives a borrowed view reused by later reads; consume
-it immediately without retaining or mutating it. This supports source hashing;
-it does not verify bytes persisted by the destination. Callers that require a
-destination digest must still hash the destination handle afterward. Observer
+For both `copyFileHandle` and `copyFileDescriptorSync`, callbacks must finish
+synchronously. `onChunk` sees each transfer chunk before its first target write.
+Consume the borrowed view immediately without retaining or mutating it.
+A digest covers the source unless `zeroRanges` substitutes zeros in the sync
+transfer. Then it covers those zeros too. To verify the destination, hash
+the destination handle afterward. Observer
 and authority callbacks may throw; thenable returns reject with `TypeError`
 before the affected write. `assertBeforeMutation` runs immediately before every
 partial-write submission and must inspect current authority each time.
