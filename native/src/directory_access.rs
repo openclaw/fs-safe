@@ -56,7 +56,7 @@ fn read_acl(fd: BorrowedFd<'_>, name: &std::ffi::CStr) -> NativeResult<Option<Ve
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn validate_acl_ids(value: &[u8]) -> NativeResult<()> {
+pub(super) fn validate_acl_ids(value: &[u8]) -> NativeResult<()> {
     if value.len() < 4 || value[..4] != 2u32.to_le_bytes() || !(value.len() - 4).is_multiple_of(8) {
         return Err(native_error("ENOTSUP", "directory ACL format is unverified"));
     }
@@ -87,7 +87,7 @@ fn overflow_id(path: &str) -> NativeResult<u32> {
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
-fn verify_owner_ids(uid: u32, gid: u32) -> NativeResult<()> {
+pub(super) fn verify_owner_ids(uid: u32, gid: u32) -> NativeResult<()> {
     if uid == u32::MAX || gid == u32::MAX || uid == overflow_id("/proc/sys/kernel/overflowuid")? ||
         gid == overflow_id("/proc/sys/kernel/overflowgid")? {
         return Err(native_error("permission-unverified", "directory ownership may contain an unmapped principal"));

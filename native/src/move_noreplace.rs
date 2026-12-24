@@ -80,11 +80,19 @@ pub(crate) fn move_fallback(
                 format!("renameat2 RENAME_NOREPLACE unavailable; linkat file move fallback unavailable: {error}")),
             error => os_error(error, "linkat file move fallback after unsupported RENAME_NOREPLACE"),
         })?;
+    finish_linked(source_fd, source, target_fd, target, &expected)
+}
+
+fn finish_linked(
+    source_fd: i32, source: &str, target_fd: i32, target: &str,
+    expected: &ExactFileIdentity,
+) -> NativeResult<()> {
+    let kind = FileType::RegularFile;
     let verify_pair = || -> NativeResult<()> {
         // Exactly this two-name interval permits nlink=2; admission and final
         // publication still require nlink=1. Never remove an unverified name.
-        verify(&inspect(target_fd, target)?, &expected, kind, 2)?;
-        verify(&inspect(source_fd, source)?, &expected, kind, 2)
+        verify(&inspect(target_fd, target)?, expected, kind, 2)?;
+        verify(&inspect(source_fd, source)?, expected, kind, 2)
     };
     #[cfg(test)]
     BEFORE_UNLINK.with(|hook| { if let Some(hook) = hook.borrow_mut().take() { hook(); } });
@@ -101,7 +109,52 @@ pub(crate) fn move_fallback(
     }
     #[cfg(test)]
     AFTER_UNLINK.with(|hook| { if let Some(hook) = hook.borrow_mut().take() { hook(); } });
-    inspect(target_fd, target).and_then(|stat| verify(&stat, &expected, kind, 1))
+    inspect(target_fd, target).and_then(|stat| verify(&stat, expected, kind, 1))
         .map_err(|error| native_error("FS_SAFE_INTERNAL_MOVE_PUBLISHED",
             format!("linkat/unlinkat file move fallback completed; target verification failed: {}", error.reason)))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn resume_nfs(
+    source_fd: i32, source: &str, target_fd: i32, target: &str,
+    expected: ExactFileIdentity, mount_id: &str,
+) -> NativeResult<()> {
+    crate::nfs_directory_access::require_mount(source_fd, mount_id)?;
+    crate::nfs_directory_access::require_mount(target_fd, mount_id)?;
+    crate::validate_child_basename(source)?;
+    crate::validate_child_basename(target)?;
+    let parent = |fd| rustix::fs::fstat(borrowed(fd)).map_err(|e| os_error(e, "inspect NFS move parent"));
+    let left = parent(source_fd)?;
+    let right = parent(target_fd)?;
+    if left.st_dev == right.st_dev && left.st_ino == right.st_ino && source == target {
+        return Err(native_error("EINVAL", "NFS move requires distinct source and target names"));
+    }
+    let observe = |fd, name: &str| match rustix::fs::statat(borrowed(fd), name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(rustix::io::Errno::NOENT) => Ok(None),
+        Err(error) => Err(os_error(error, "inspect NFS move name")),
+    };
+    let source_stat = observe(source_fd, source)?;
+    let target_stat = observe(target_fd, target)?;
+    match (source_stat, target_stat) {
+        (Some(source_stat), None) => {
+            verify(&source_stat, &expected, FileType::RegularFile, 1)?;
+            move_fallback(source_fd, source, target_fd, target, expected)
+        }
+        (Some(source_stat), Some(target_stat)) => {
+            if target_stat.st_ino != expected.ino || target_stat.st_dev != expected.dev {
+                verify(&source_stat, &expected, FileType::RegularFile, 1)?;
+                return Err(native_error("EEXIST", "NFS move target exists with another identity"));
+            }
+            verify(&source_stat, &expected, FileType::RegularFile, 2)?;
+            verify(&target_stat, &expected, FileType::RegularFile, 2)?;
+            finish_linked(source_fd, source, target_fd, target, &expected)
+        }
+        (None, Some(target_stat)) => {
+            verify(&target_stat, &expected, FileType::RegularFile, 1)
+                .map_err(|error| native_error("FS_SAFE_INTERNAL_MOVE_PUBLISHED",
+                    format!("NFS move source absent; target verification failed: {}", error.reason)))
+        }
+        (None, None) => Err(native_error("ENOENT", "NFS move has no source or target")),
+    }
 }

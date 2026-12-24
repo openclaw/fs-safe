@@ -85,6 +85,7 @@ export type RootAppendOptions = RootWriteOptions & {
 
 export type RootMoveOptions = Pick<RootDefaults, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks"> & {
   overwrite?: boolean;
+  resumeNfs?: { mountId: string; source: import("./exact-identity.js").ExactFileIdentity; exclusiveAccess: true };
 };
 
 export type RootRemoveOptions = Pick<RootDefaults, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks"> & {
@@ -97,7 +98,12 @@ export type RootRemoveOptions = Pick<RootDefaults, "assertBeforeMutation" | "den
 };
 export type RootMkdirOptions = Pick<RootDefaults, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks"> & {
   private?: boolean;
-  accessFrom?: { path: string; exclusiveAccess: true; ownership?: "exact" | "caller-observed" };
+  accessFrom?: {
+    path: string;
+    exclusiveAccess: true;
+    ownership?: "exact" | "caller-observed";
+    nfs?: { mountId: string; authoritativeAccess: true };
+  };
 };
 
 export type RootReadParams = RootReadOptions;

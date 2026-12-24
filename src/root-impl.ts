@@ -576,6 +576,19 @@ export class RootHandle implements Root {
       mutationOptions.denyMutations, mutationOptions.mutationSymlinks,
     ) ?? {};
     const overwrite = options.overwrite ?? false;
+    const recovery = options.resumeNfs;
+    let resumeNfs: RootMoveOptions["resumeNfs"];
+    if (recovery !== undefined) {
+      const mountId = recovery.mountId;
+      const source = recovery.source;
+      const dev = source?.dev;
+      const ino = source?.ino;
+      if (overwrite || recovery.exclusiveAccess !== true || typeof mountId !== "string" || !mountId ||
+        typeof dev !== "bigint" || typeof ino !== "bigint") {
+        throw new TypeError("resumeNfs requires no overwrite, an exact source identity, a mount ID and exclusiveAccess");
+      }
+      resumeNfs = { mountId, source: { dev, ino }, exclusiveAccess: true };
+    }
     const requireNative = isFsSafeNativeRequired();
     // Deny both routes before source alias or identity admission.
     for (const relativePath of [fromRelative, toRelative]) {
@@ -590,8 +603,9 @@ export class RootHandle implements Root {
       fromRelative,
       denyMutations,
       assertBeforeMutation,
-      mutationSymlinks,
+      mutationSymlinks: resumeNfs ? "reject" : mutationSymlinks,
       overwrite,
+      resumeNfs,
       toRelative,
     }).catch(rethrowMutationAuthorityError);
   }
@@ -1367,6 +1381,7 @@ async function movePathFallback(
         relativePath: params.toRelative,
         policy: PATH_ALIAS_POLICIES.unlinkTarget,
       });
+      if (params.resumeNfs) return false;
       if (!params.overwrite) return true;
       let targetStat: Stats | undefined;
       try { targetStat = fsSync.lstatSync(resolvedTarget.resolved); } catch { /* Advisory lookup. */ }
@@ -1382,7 +1397,7 @@ async function movePathFallback(
   try {
     if (params.overwrite && params.assertBeforeMutation) {
       sourceIdentity = inspectFileIdentitySync(() => admitMoveSourceStat(fsSync.lstatSync(source.resolved, { bigint: true })));
-    } else {
+    } else if (!params.resumeNfs) {
       admitMoveSourceStat(fsSync.lstatSync(source.resolved));
     }
   } catch (error) {

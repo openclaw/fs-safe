@@ -310,6 +310,11 @@ export interface NativeBinding {
   directoryAccessEquals?(sourceFd: number, targetFd: number): boolean;
   copyDirectoryAccess?(sourceFd: number, targetFd: number): void;
   preserveObservedDirectoryAccess?(sourceFd: number, targetFd: number, matchExisting: boolean): boolean;
+  nfsMountIdentity?(fd: number): string | null;
+  preserveNfsDirectoryAccess?(sourceFd: number, targetFd: number, mountId: string, matchExisting: boolean): boolean;
+  resumeNfsMove?(
+    ...args: [...paths: NativeTwoPathArgs, source: { dev: bigint; ino: bigint }, mountId: string]
+  ): void;
   mkdirOpenChildBeneath?(parentFd: number, basename: string, mode: number, flags: number): { fd: number; created: boolean };
   createTempDirectoryBeneath?(parentFd: number, basename: string): { fd: number; searchOnly: boolean };
   verifyRootDirectory?(pathname: string, dev: bigint, ino: bigint): null | {

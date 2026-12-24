@@ -2758,6 +2758,11 @@ mod windows {
 }
 
 #[cfg(windows)]
+pub(crate) fn is_local_directory_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> NativeResult<bool> {
+    windows::is_local_handle(handle)
+}
+
+#[cfg(windows)]
 pub(crate) fn read_owner_and_dacl_for_handle(
     handle: windows_sys::Win32::Foundation::HANDLE,
 ) -> NativeResult<WindowsSecurityFacts> {

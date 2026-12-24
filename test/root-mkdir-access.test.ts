@@ -7,6 +7,8 @@ import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfig
 import { getNativeBinding, __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { NATIVE_NOREPLACE_UNSUPPORTED } from "../src/native-noreplace.js";
 import { root } from "../src/root.js";
+import { resolveWindowsSystemCommand } from "../src/windows-command.js";
+import { encodePowerShellCommand } from "./helpers/windows-owner-oracle.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const temporary = useRealTempDirs();
@@ -291,4 +293,37 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     expect(acl(target)).toBe(acl(source));
     expect(access(target)).toEqual(access(source));
   });
+});
+
+describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS directory access", () => {
+  async function descriptor(directory: string) {
+    return execFileSync(resolveWindowsSystemCommand(String.raw`WindowsPowerShell\v1.0\powershell.exe`), [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+      encodePowerShellCommand("$acl=Get-Acl -LiteralPath $env:FS_SAFE_ACL_DIRECTORY; $acl.Sddl"),
+    ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
+  }
+
+  it.each(["inherited", "named", "protected"] as const)("preserves %s access and refuses an existing mismatch", async (policy) => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-");
+    const scoped = await root(directory);
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    fs.mkdirSync(source);
+    const icacls = (pathname: string, ...args: string[]) => execFileSync(resolveWindowsSystemCommand("icacls.exe"), [pathname, ...args], { windowsHide: true, timeout: 30_000 });
+    if (policy === "protected") icacls(source, "/inheritance:d");
+    if (policy !== "inherited") icacls(source, "/grant", "*S-1-2-0:(OI)(CI)(RX)");
+    fs.writeFileSync(path.join(source, "source.txt"), "source");
+    const expected = await descriptor(source);
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
+    expect(await descriptor(target)).toBe(expected);
+    expect(fs.readdirSync(target)).toEqual([]);
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
+    icacls(target, "/grant", "*S-1-5-6:(OI)(CI)(RX)");
+    const differing = await descriptor(target);
+    expect(differing).not.toBe(expected);
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({ code: "permission-unverified" });
+    expect(await descriptor(target)).toBe(differing);
+    expect(await descriptor(source)).toBe(expected);
+    expect(fs.readFileSync(path.join(source, "source.txt"), "utf8")).toBe("source");
+  }, 45_000);
 });

@@ -123,7 +123,7 @@ source directory's owner, group, permission bits, and supported ACLs. Both paths
 must be relative to the same Root, without `..` segments or symlinks, and directory
 metadata snapshots require readable directories. Missing
 parents use ordinary `mkdir` semantics. The new directory is created with owner-only
-access, given the source access policy, and published without replacement; an existing destination succeeds only when
+access, given the source access policy, and published without replacement. An existing destination succeeds only when
 its access settings already match. Under the default `ownership: "exact"`, existing entries and their contents are never
 modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
@@ -156,9 +156,12 @@ POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and
 reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS requires
 effective UID 0 to observe legacy unknown ownership exactly, and supports local
 APFS and HFS volumes with ownership enabled and directories without
-extended ACL entries, including on the newly created stage. Other platforms and unsupported ACL policies return
-`helper-unavailable`. Atomic no-replace rename is required; there is no ordinary
-rename fallback. Insufficient ownership privileges return
+extended ACL entries, including on the newly created stage. Local Windows NTFS
+requires persistent ACLs and a verifiable owner, group, DACL, and access-related
+SACL. The owner, group, DACL entries, and inheritance settings must be preserved.
+A differing access-related SACL prevents creation. Other platforms and unsupported
+ACL policies return `helper-unavailable`. Local publication requires atomic
+no-replace rename. Insufficient ownership privileges return
 `permission-denied`, and a different existing access policy returns
 `permission-unverified`. Callers performing migrations can retain the source
 subtree on these errors. A later publication or cleanup failure can leave a
@@ -167,6 +170,35 @@ destination without modifying it.
 No-replace publication protects an existing destination name; it does not
 provide a namespace lock or source-identity compare-and-swap. A detected identity change after publication
 is reported as an error, and the destination is preserved for inspection.
+
+### Confirmed Linux NFS migrations
+
+`getNfsMountIdentity(fd)` from `@openclaw/fs-safe/advanced` checks an open directory
+and returns the current boot and unique kernel mount identity for Linux NFS.
+It returns `undefined` on other filesystems and platforms. A Linux kernel with
+unique mount IDs and trustworthy procfs is required for NFS.
+
+Use `accessFrom.nfs: { mountId, authoritativeAccess: true }` only after verifying
+that the client sees authoritative owner and group IDs, and that the server
+uses only file mode permissions or exposes every access rule through the
+supported POSIX ACL, NFSv4 ACL, and SELinux attributes. The caller must exclude
+all other writers on every client through the entire migration and every retry.
+The NFS operation validates the mount again, creates the final directory with
+exclusive owner-only access, installs the source policy, and verifies both
+directories. Existing entries are compared without changing them. An interruption
+during access installation can leave an incomplete empty directory. Retain
+the source and inspect the named destination before retrying an access mismatch.
+
+`move(from, to, { resumeNfs: { mountId, source: { dev, ino }, exclusiveAccess: true } })`
+moves a regular file through a no-replace hardlink and unlink on the same confirmed
+NFS mount. Record the exact bigint source identity before the first call. Retry
+with the same names, mount ID and recorded identity. The helper recognizes the
+single original, the exact two-name pair, or the verified single destination.
+A foreign destination, another link, or changed identity prevents further
+mutation. An open reader can keep a hidden NFS link alive after source removal.
+Close the reader and retry the same operation. A remount or host restart invalidates
+the mount identity and requires the caller to re-establish its access contract.
+
 Buffered `create` and `createJson` support [atomic publication](writing.md#atomic-buffered-creation)
 and `durable: "file"`; `create` also supports [streamed input](writing.md#streamed-creation).
 
