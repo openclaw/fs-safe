@@ -1,231 +1,67 @@
 # File lock
 
-For [Linux kernel write leases](platform-capabilities.md#linux-write-leases), `FileWriteLease.isHeld() === false` means “do not act on the file,” including while the kernel is still processing a lease break. The caller’s `SIGIO` handler still owns break notification.
-
-`acquireFileLock()` and `withFileLock()` provide a cross-process file lock with retry and process-exit cleanup. The lock is a sidecar file (e.g. `state.json` ↔ `state.json.lock`). Each contender writes and syncs the complete owner record, including its ownership token, to a private same-directory staging file before claiming the final name with native no-replace rename or a hardlink. Exactly one contender can publish; neither operation replaces an existing lock. This applies to raw and Root-backed acquisition, both async and sync.
-
-With either publication primitive, a crash before publication leaves no final lock; a crash after publication leaves a complete owner record. Async acquisition awaits the private staging file flush off the main thread. Once the final name is visible, the containing directory is synced synchronously where supported. The exclusive-create fallback also flushes the visible file synchronously. These are process-crash guarantees, not a promise against every filesystem or storage device's power-loss behavior. Hardlink publication briefly has two names for the same complete file. Root-backed contenders recognize a matching staging inode and retry without reading or reclaiming that linked record; ordinary Root readers retain their hardlink policy. The staging link is removed before acquisition succeeds.
-
-On macOS with the native binding, the staging file and parent directory use ordered writes (`F_BARRIERFSYNC`). The record precedes publication on disk, but acquisition does not wait for the drive cache to drain. Power loss also ends the owner. Unsupported barriers fall back to a full flush and then ordinary `fsync`. The exclusive-create fallback keeps its full file flush.
-
-Directory persistence remains best-effort when directory read access or directory fsync is unavailable; this does not prevent otherwise permitted lock acquisition. Other I/O errors and revoked mutation authority still fail acquisition. After a crash leaves both hardlinks, guarded staging cleanup can remove the abandoned link before the existing stale-owner policy inspects the complete final record.
-
-When native no-replace rename is unavailable and the filesystem refuses hardlinks with a recognized unsupported-operation error, acquisition falls back to exclusive creation (`O_EXCL`) of the final lock and writes and syncs the owner record through that descriptor. This preserves mutual exclusion on mounts such as FUSE, exFAT, SMB, and Android/Termux without hardlink support. Linux NFS and native-backed macOS NFS use this same fallback before linking: unlinking an open staging name there would retain a hidden `.nfs*` link and fail the single-link publication check. Detection failures preserve the usual publication path; macOS without a native filesystem probe retains that path too. A hardlink permission refusal also has to pass this exclusive open; actual directory permission errors, identity failures, and Root policy failures still propagate. Existing locks are never replaced.
-
-This compatibility fallback has a small crash window: contenders can see an empty or partial owner record while it is being written, and a crash can leave that record behind. Unwritten bytes remain NUL-padded until the complete record is written, so even a finished JSON prefix with an unfinished ownership token remains unparseable. Empty records and records containing unwritten NUL padding remain contention and are never reclaimed by age, including through stale-recovery admission and custom parsers. Custom parsers are skipped for empty or NUL-padded records and otherwise retain their legacy-format and exception behavior; without a custom parser, malformed JSON also remains contention. An explicit `shouldReclaim` callback still receives `null` for these records so it can report application-specific diagnostics: `false` keeps waiting, while `true` fails closed with `file_lock_stale`. It never authorizes removal of an unverifiable record, even with `remove-if-unchanged`. Existing empty or incomplete locks remain untouched and require application-owned offline recovery after proving every possible writer has stopped (for example, Doctor can name the lock needing recovery).
-
-Staging files use a reserved `.fs-safe-lock-<namespace>-<pid>-<random>.tmp` name. Before staging, an acquisition examines at most 64 directory entries for abandoned stages in its own target/hostname namespace. If the final record has a second link, publication recognition can scan farther and select at most one exact matching stage for the same guarded cleanup. It removes only identity-verified regular files whose local PID is confirmed absent; live or reused PIDs, other targets, unknown ownership, and ambiguous identities are preserved. Root mutation policies are checked against each candidate staging path before removal. A crash during hardlink publication can leave a second staging link; cleanup removes that link only, never the final lock. This bounded, best-effort cleanup may leave unrelated artifacts outside the opportunistic scan or artifacts on filesystems with inconclusive identity. Applications may remove remaining staging artifacts during explicit offline recovery after stopping every owner, including other hosts sharing the directory. No age-based lock or staging reclamation is used.
-
-On Windows, both the target and an explicitly supplied `lockPath` reject NTFS
-alternate-stream and directory-index namespace spellings before parent creation,
-in-process reentrant lookup, or sidecar access. Rooted drive paths retain their
-normal meaning, and ordinary colon-bearing POSIX paths remain valid.
-
-JavaScript raw-sidecar creation passes mode `0o600` to that exclusive open. On POSIX, the process umask may further restrict the new file but cannot add group or other access. No pathname `chmod` fallback is used.
-
-Root-backed lock records and reclaim guards retain their admitted parent and native cleanup receipt through publication. Their internal create path uses the same complete-record publication and the same exclusive-create compatibility fallback, while preserving Root mutation policy and exact identity checks. Ordinary Root creates retain their existing publication contract.
+Use `withFileLock` when cooperating processes update the same resource.
+Every writer must use the same sidecar. Pick a finite wait and leave automatic
+removal disabled unless you can prove an owner has stopped.
 
 ```ts
-import os from "node:os";
-import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
+import { root } from "@openclaw/fs-safe";
+import { withFileLock } from "@openclaw/fs-safe/file-lock";
 
-const handle = await acquireFileLock("/var/lib/app/state.json", {
-  managerKey: "snapshot",
-  staleMs: 5 * 60_000,
-  payload: async () => ({ pid: process.pid, host: os.hostname() }),
+const files = await root(process.cwd());
+await withFileLock("state.json", {
+  timeoutMs: 5_000,
+  payload: () => ({ pid: process.pid, createdAt: new Date().toISOString() }),
+}, async () => {
+  await files.writeJson("state.json", { updated: Date.now() });
 });
-try {
-  // ...exclusive work on /var/lib/app/state.json...
-} finally {
-  await handle.release();
-}
 ```
 
-## Ownership and process exit
-
-The lock file sits next to the protected resource. If a process crashes mid-lock, the next acquirer notices the held entry, inspects its payload (PID, host, acquired-at timestamp), and decides — via `shouldReclaim` (defaulting to "is the lock older than `staleMs`?") — whether it should keep waiting or fail.
-
-On natural event-loop shutdown, a globally deduplicated `process.on("beforeExit")` handler attempts asynchronous cleanup of held Root-backed locks through their creation receipt (or the Root capability when native retention is unavailable). The synchronous `process.on("exit")` handler also cleans retained native sidecars, raw locks, and raw-path reclaim guards. Changed sidecars and failed Root cleanup remain in place; cleanup does not keep retrying during shutdown unless another acquisition re-arms it. Locks acquired with `retainOnExit: true` are exempt from both handlers: their sidecar stays in place after exit and is governed only by the caller's own stale policy. Because exit handlers are globally deduplicated across package copies, `retainOnExit` fails closed with `helper-unavailable` if an older copy that cannot honor it registered the handlers first.
-
-Asynchronous Root-backed stale recovery uses a regular file at the
-`.reclaim` name, created, verified, and removed through that Root. Its ownership
-token and exact bytes are checked after awaited decisions and before stale
-removal; Root mutation policies also apply to the guard. Raw and synchronous
-Root reclaimers use directories and recognize these files as occupied guards.
-Each asynchronous attempt owns its guard directly, outside process-exit cleanup,
-so `beforeExit` cannot release an exclusion still needed by an unsettled attempt.
-Normal completion removes it through the Root. Interrupted creation, revoked
-cleanup authority, identity changes, or process exit can leave the guard in
-place; recover it only after an application-owned liveness check proves the
-attempt has ended. There is no raw-path cleanup fallback. These token/byte
-checks retain the sidecar protocol's cooperative, non-atomic removal boundary.
-The final guard check follows the last sidecar snapshot and parser call, before
-removal. Parsers can run before guard ownership is established or verified;
-invocation is not mutation authority. A failing final parser keeps its error
-even if guard ownership has also changed.
-`manager.reset()` invalidates admission bookkeeping but preserves a pending
-Root guard; let its original attempt settle before retrying that guarded path.
-It stops compromise monitoring for forgotten holders, including callbacks from checks already in flight.
-
-Always release locks in a `finally` block. Application-managed graceful shutdown can await `release()` or `manager.drain()` before terminating. Explicit `process.exit()` runs synchronous cleanup for retained native sidecars, but cannot run asynchronous fallback Root cleanup. Uncaught failures, crashes, default signal handling, and fatal termination (including `SIGKILL`) may leave sidecars. Recover only after an application-owned liveness policy proves the holder cannot still be writing.
-
-Exit cleanup tolerates shared managers created by older package copies that lack reclaim-guard state, and continues through later manager domains. Handler ownership remains first-registration-wins: loading an updated copy does not replace an older copy's registered handler. First registration is committed only after Node accepts the listener; synchronous `newListener` reentry fails closed and a thrown registration rolls back so a later acquisition can retry. Restart with the updated copy registering first to obtain the fix. After building, `node scripts/legacy-lock-exit-proof.mjs` checks clean exit, removal of legacy and modern raw locks, and preservation of a retained lock using synthetic temporary files.
-
-Each new sidecar also carries an internal random ownership token encoded as JSON trailing whitespace. `JSON.parse()` and every payload callback still see exactly the caller-provided object. Only the process that successfully created the sidecar keeps that token as release authority; merely reading token-shaped bytes from disk does not enable this mode. Raw and JavaScript fallback release compare the in-memory token and exact serialized bytes, and require the pathname to remain a regular file, instead of requiring an opened descriptor and pathname lookup to report the same inode identity. Retained native Root locks additionally require the exact created inode and a single link, as described below. This preserves ownership checks on filesystems such as Docker Desktop VirtioFS where those two views can legitimately differ. Sidecars created by older releases have no token and retain the legacy identity-plus-content check. Raw acquisition, snapshot, and exit cleanup capture bigint device/inode values; unsafe numeric identities from older in-process receipts cannot authorize cleanup. If Windows reports a zero device or inode for either identity observation, that check is inconclusive and removal is skipped.
-
-Last-chance raw-lock exit cleanup requires known Windows device and inode values from both pathname observations and the opened descriptor. A zero value leaves the sidecar in place, including for token-owned locks. Known descriptor/path identity differences remain supported; a pathname identity change during the read still prevents cleanup.
-
-The raw sidecar bytes are not a canonical JSON representation: tools that trim or rewrite the trailing whitespace invalidate the ownership token, so release leaves the changed sidecar in place and fails closed. The token distinguishes cooperating acquisitions; it is not a secret and does not make pathname compare-and-remove atomic against a hostile process that can replace files outside the lock protocol.
-
-`release()` propagates an I/O failure that prevents deletion of an unchanged, owned sidecar; it never reports successful cleanup while leaving that lock behind. Raw and JavaScript fallback handles and managers retain the cleanup receipt after an I/O failure, so the same handle can retry `release()` and `manager.drain()` can retry cleanup. Retained native Root locks settle once and close their retained handles on every outcome, including failure; a failed deletion requires application-owned recovery. A changed sidecar is left untouched. Retained native Root release reports `FsSafeError` code `path-mismatch`, distinguishing a changed identity from a changed owner record; this includes a replacement inode containing an exact copy of the original bytes. If both a `withFileLock()` or `withFileLockSync()` callback and release fail, the release error is the primary `SuppressedError.error` and the callback failure remains available as `SuppressedError.suppressed`. Failed asynchronous acquisition cleanup uses the same shape, with the cleanup error primary and the acquisition failure suppressed. On Node runtimes without the global `SuppressedError` constructor, fs-safe returns the equivalent `Error` shape with the same name and properties.
-
-## API
-
-```ts
-import type {
-  FileLockAcquireOptions,
-  FileLockHandle,
-  FileLockManager,
-  FileLockSyncAcquireOptions,
-  FileLockSyncHandle,
-} from "@openclaw/fs-safe/file-lock";
-
-declare function acquireFileLock<TPayload extends Record<string, unknown>>(
-  targetPath: string,
-  options: FileLockAcquireOptions<TPayload>,
-): Promise<FileLockHandle>;
-
-declare function withFileLock<T, TPayload extends Record<string, unknown>>(
-  targetPath: string,
-  options: FileLockAcquireOptions<TPayload>,
-  fn: () => Promise<T>,
-): Promise<T>;
-
-declare function createFileLockManager(key: string): FileLockManager;
-
-declare function acquireFileLockSync<TPayload extends Record<string, unknown>>(targetPath: string, options: FileLockSyncAcquireOptions<TPayload>): FileLockSyncHandle;
-declare function withFileLockSync<T, TPayload extends Record<string, unknown>>(targetPath: string, options: FileLockSyncAcquireOptions<TPayload>, fn: () => T): T;
-```
-
-`managerKey` is an optional identifier used to keep state isolated across multiple lock domains in the same process. Use distinct keys for distinct domains (`"snapshot"`, `"compact"`, `"build"`). If omitted, fs-safe derives one from the target path.
-
-Within one manager domain, the canonical target path is the in-process
-arbitration key even when callers supply different explicit `lockPath` values.
-Admission remains pending while payload serialization and stale-policy callbacks
-run, and becomes reentrant only after a matching owner is fully published.
-Foreign owners wait or reach the configured timeout without opening their
-alternate sidecar. Each unguarded attempt still invokes and serializes `payload`
-before a completed foreign holder consumes retry budget, preserving callback and
-retry compatibility; the holder is rechecked before delayed option accessors or
-sidecar I/O. When the candidate resolves to the holder's actual sidecar (the
-default path or an explicitly identical path), asynchronous retries also preserve
-the existing parser observation: bytes are observed first, then its accessor is
-read and the current holder bytes are parsed once per unguarded attempt.
-Distinct alternate sidecars do not trigger that observation. Async acquisition releases
-pending admission before retry backoff;
-synchronous callback reentry cannot let the active stack progress, so it fails
-closed with the normal `file_lock_timeout` fields. Async payload, serialization,
-delayed-option, and stale-policy callbacks carry a process-shared ancestry scope:
-a nested acquisition of the same canonical target in the same manager domain
-fails before waiting on its ancestor, while independent tasks, different targets,
-and different manager domains retain their normal retry behavior. The synchronous
-API uses one process-wide domain. An ancestry snapshot keeps each ancestor that
-is active when the child acquisition starts, even if the current callback's own
-scope already became inactive; later deactivation cannot reclassify that child.
-Detached work started only after every matching ancestor has finished is not
-retained as a descendant. Promise-like callback results are assimilated inside
-that ancestry scope, and the resolved payload crosses the internal return
-boundary in a non-thenable envelope. The helper therefore does not observe a
-stateful payload `then` accessor again outside the reservation.
-
-The pending-admission registry coordinates package copies that implement this
-protocol without placing incomplete state in the legacy held-lock map. An older
-already-loaded executable copy does not consult that registry, so a mixed-version
-process cannot rely on the new in-process arbitration until every copy is updated
-and the process is restarted.
+`withFileLock` returns the callback result and releases on success or failure.
+Use `acquireFileLock` for manual lifetime and [verification](#release-handle).
+Use [sync calls](#synchronous-locks) only where blocking is acceptable.
+For Linux kernel leases see [write leases](platform-capabilities.md#linux-write-leases).
+Stop work when `isHeld()` is false, even during a break. Handle `SIGIO` yourself.
 
 ## Acquire options
 
-```ts
-type FileLockAcquireOptions<TPayload extends Record<string, unknown>> = {
-  managerKey?: string;                   // optional in-process manager namespace
-  lockPath?: string;                     // override; defaults to `${targetPath}.lock`
-  staleMs?: number;                      // non-negative or Infinity; default 30_000
-  timeoutMs?: number;                    // overall acquire deadline; default unbounded
-  retry?: FileLockRetryOptions;
-  staleRecovery?: "fail-closed" | "remove-if-unchanged"; // default "fail-closed"
-  reentrantOwner?: string;               // logical holder identity for owner-scoped nesting
-  payload: () => TPayload | Promise<TPayload>;
-  shouldReclaim?: (params: {
-    lockPath: string;
-    normalizedTargetPath: string;
-    payload: unknown;
-    staleMs: number;
-    nowMs: number;
-    heldByThisProcess: boolean;
-  }) => boolean | Promise<boolean>;
-  shouldRemoveStaleLock?: (snapshot: {
-    lockPath: string;
-    normalizedTargetPath: string;
-    raw: string;
-    payload: unknown;
-  }) => boolean | Promise<boolean>;
-  metadata?: Record<string, unknown>;    // attached to heldEntries() output for diagnostics
-  parsePayload?: (raw: string) => unknown;
-  lockRoot?: Root;
-  retainOnExit?: boolean;               // keep the sidecar across process exit (default false)
-  onCompromised?: (info: { lockPath: string; normalizedTargetPath: string }) => void;
-  compromiseCheckIntervalMs?: number;    // 0/omitted disables; otherwise 1..2_147_483_647
-};
+| Option | Default | Use |
+| --- | --- | --- |
+| `payload` | Required | Return an object for JSON serialization. Async acquisition also accepts a Promise. |
+| `lockPath` | Target plus `.lock` | Agree on one path across processes. |
+| `lockRoot` | None | Use an existing Root for sidecar access. |
+| `timeoutMs` | Unlimited | Nonnegative milliseconds or `Infinity`. |
+| `retry.retries` | Unlimited | Nonnegative safe integer. Zero tries once. |
+| `retry.minTimeout`, `retry.maxTimeout` | 50, 1,000 ms | Initial delay and cap. |
+| `retry.factor`, `retry.randomize` | 1, false | Exponential multiplier and optional jitter. |
+| `staleMs` | 30,000 | Nonnegative milliseconds or `Infinity`. Age alone cannot authorize deletion. |
+| `parsePayload` | JSON | Decode a custom record. Treat the result as unknown. |
+| `shouldReclaim` | Age check | Classify a record as stale. |
+| `staleRecovery` | `"fail-closed"` | [Guarded removal](#stale-recovery-guarded-remove-if-unchanged) also needs `shouldRemoveStaleLock` approval. |
+| `reentrantOwner` | None | Unique string for one logical operation. |
+| `compromiseCheckIntervalMs`, `onCompromised` | Off | Set both for periodic verification. |
+| `managerKey` | Derived from target | Async only. Select an in-process domain. |
+| `metadata` | None | Async only. Diagnostics for `heldEntries()`. |
+| `retainOnExit` | False | Async only. Keep the record across exit. A nested true upgrades the shared holder. |
 
-type FileLockRetryOptions = {
-  retries?: number;       // number of retry attempts after the first failure
-  factor?: number;        // exponential backoff factor (default 1: constant delay)
-  minTimeout?: number;    // initial delay in ms (default 50)
-  maxTimeout?: number;    // delay cap in ms (default 1_000)
-  randomize?: boolean;    // jitter (default off)
-};
-```
+[Process defaults](config.md#configurefssafelocks-config) fill omitted budgets
+and recovery policy. A per-call `retry` replaces the entire configured object.
+Both budgets apply independently. With neither bounded a waiter can block
+forever. Deadlines use monotonic time at retry boundaries. They cannot interrupt
+callbacks or I/O. Stale timestamps and `heldEntries().acquiredAt` use wall time.
 
-`payload` is a function so you can re-evaluate it on each retry (e.g. timestamp,
-PID). Callback-valued option accessors are otherwise captured once for an
-acquisition; the asynchronous same-sidecar parser observation above reads
-`parsePayload` once per unguarded attempt. Callback invocation keeps its
-established receiver behavior.
+## Errors and recovery
 
-Asynchronous acquisition snapshots `targetPath`, an explicit `lockPath`, and
-`lockRoot` before its first asynchronous operation. Cwd-dependent path spellings
-are resolved using Node's platform path-resolution rules at that point, and the
-resulting absolute paths remain fixed through retries, stale recovery,
-verification, and release even if the process later changes its working
-directory. An explicit, fully qualified `lockPath` retains its caller-supplied
-spelling; current-drive-rooted and drive-relative Windows paths are resolved at
-the snapshot boundary. The snapshot adds no normalization beyond what is
-required to remove that cwd or current-drive dependency.
+| Failure | Response |
+| --- | --- |
+| `file_lock_timeout` | Retry or deadline exhausted, or acquisition would wait on its own callback. |
+| `file_lock_stale` | Investigate the owner. Both lock errors include `lockPath` and `normalizedTargetPath`. |
+| `too-large` | Keep the complete formatted UTF-8 record, newlines and token within 1 MiB. Oversize stops before creation or reclaim and does not retry serialization. |
+| `path-mismatch` | Check the Root, parent, entry identity and owner bytes. Preserve uncertain files. |
+| `RangeError` | Check numeric options before acquisition. Factors and delays must be finite and nonnegative. Supplied minimum cannot exceed supplied maximum. |
 
-The complete serialized sidecar must fit within 1 MiB (1,048,576 UTF-8 bytes),
-including pretty-printed JSON, newlines, and the internal ownership token's
-trailing whitespace. The limit counts bytes, not string characters. Oversized
-payloads reject with `FsSafeError` code `too-large` before sidecar creation or
-acquisition, without retrying serialization or reclaiming an existing sidecar.
-This bound applies to raw and Root-backed locks, both async and sync.
-
-Errors thrown by `payload`, its JSON serialization (including `toJSON`), or
-`parsePayload` propagate unchanged without retrying the callback. Rethrowing an
-error saved from an earlier filesystem operation does not grant retry authority.
-Retry counts must be non-negative safe integers. Retry factors and delays must be finite and non-negative, and when both delay bounds are provided `minTimeout` cannot exceed `maxTimeout`. `timeoutMs` accepts a finite non-negative deadline or positive infinity for no deadline; invalid numeric values reject before filesystem acquisition starts.
-Both async and sync locks enforce retry counts and deadlines independently: an
-explicit `retry.retries` still applies with `timeoutMs: Infinity`, and zero allows
-only the initial attempt. After process defaults are applied, an omitted retry
-count means unlimited retries, and an omitted or infinite timeout means no
-deadline. With neither budget bounded, contention can wait indefinitely.
-Finite deadlines use monotonic elapsed time, so system clock corrections do not
-extend or shorten the retry budget. Payload timestamps, `heldEntries().acquiredAt`,
-and stale-policy `nowMs` remain wall-clock based. Deadlines are checked at retry
-boundaries; they do not interrupt callbacks or filesystem operations.
-`parsePayload` replaces JSON parsing for legacy or custom sidecars. Its `unknown`
-result is passed to `shouldReclaim` and `shouldRemoveStaleLock`, allowing PID,
-process-start, argv, or role schemas to remain application-owned.
+Payload, serialization (including `toJSON`) and parser exceptions propagate
+unchanged. Replaying an earlier filesystem error cannot trigger a retry.
 
 On Windows, a pathed `EPERM` from creating or opening the lock file can be a
 short teardown race after another holder unlinks it. Both async and sync locks
@@ -240,51 +76,158 @@ requires fresh exclusive creation and grants no ownership or removal authority.
 
 ## Owner-scoped reentrancy
 
-Version 0.5 removes the unsound process-scoped `allowReentrant` boolean and
-replaces it with `reentrantOwner`. When a manager already holds the canonical
-target path, another acquisition reuses that sidecar only when both acquisitions
-provide the same owner string. Each acquisition gets an idempotent release
-handle; the sidecar remains until the last reference is released. A different or
-missing owner waits under the normal contention, retry, and timeout policy. A
-known live in-process holder is never stale-reclaimed by its own manager.
+Use the same `managerKey` for aliases of a target. Use distinct keys for
+independent domains. Within a manager the canonical target arbitrates even
+across different explicit lock paths. Only a fully
+published holder with the same explicit `reentrantOwner` can be reused.
+Release each handle. Releasing a settled reference twice is harmless. The final reference releases the sidecar.
+Never share an owner constant across unrelated tasks. Other callers wait under
+normal budgets. The manager never reclaims its own known live holder. Omit the owner for
+ordinary calls. `jsonStore` does so and queues mutations by canonical path.
 
-This supports logical session writers that may reach one file through real and
-symlinked parent paths:
+Pending acquisitions exclude reentry during payload, serialization, delayed
+options and stale checks. A callback trying to wait on its own active ancestor
+gets `file_lock_timeout`. Ancestry is captured when a child starts, even if a
+nearer callback has ended. Detached work after all matching callbacks finish,
+independent tasks, targets and domains use ordinary retry. Promise assimilation
+stays inside this scope and does not read a stateful payload `then` again outside.
+
+Each unguarded attempt evaluates and serializes the payload before charging a
+completed foreign holder against retries. It checks the holder before delayed
+options or sidecar I/O. Async retries observe bytes and parse once per such
+attempt for the same sidecar. They never open a foreign holder's alternate
+sidecar. Other callback accessors are captured once. Backoff releases pending
+admission. Update all loaded copies and restart before relying on this
+arbitration across versions.
+
+Asynchronous acquisition snapshots `targetPath`, an explicit `lockPath`, and
+`lockRoot` before its first asynchronous operation. Cwd-dependent path spellings
+are resolved using Node's platform path-resolution rules at that point, and the
+resulting absolute paths remain fixed through retries, stale recovery,
+verification, and release even if the process later changes its working
+directory. An explicit, fully qualified `lockPath` retains its caller-supplied
+spelling; current-drive-rooted and drive-relative Windows paths are resolved at
+the snapshot boundary. The snapshot adds no normalization beyond what is
+required to remove that cwd or current-drive dependency.
+
+On Windows, both the target and an explicitly supplied `lockPath` reject NTFS
+alternate-stream and directory-index namespace spellings before parent creation,
+in-process reentrant lookup, or sidecar access. Rooted drive paths retain their
+normal meaning, and ordinary colon-bearing POSIX paths remain valid.
+
+## Release handle
 
 ```ts
-const managerKey = "session-write-locks";
-const reentrantOwner = `session:${sessionId}:operation:${operationId}`;
-
-const outer = await acquireFileLock(realSessionPath, {
-  managerKey,
-  reentrantOwner,
-  staleMs: 60_000,
-  payload: () => ({ pid: process.pid, operationId }),
-});
-const nested = await acquireFileLock(symlinkedSessionPath, {
-  managerKey,
-  reentrantOwner,
-  staleMs: 60_000,
-  payload: () => ({ pid: process.pid, operationId }),
-});
-
-await nested.release(); // sidecar remains for outer
-await outer.release();  // final reference removes it
+type FileLockHandle = {
+  lockPath: string;
+  normalizedTargetPath: string;
+  verifyStillHeld: () => Promise<boolean>;
+  release: () => Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
+};
 ```
 
-The manager domain and canonical target path are part of the identity, so
-aliased paths must use the same `managerKey`. The owner key must identify one
-logical holder or call chain. **Never use a process-wide or other shared constant
-for unrelated tasks**: doing so would admit concurrent work to the same critical
-section and recreate the lost-update bug that removed `allowReentrant`.
+`verifyStillHeld()` compares the current sidecar with the ownership snapshot
+captured at acquisition. Set `compromiseCheckIntervalMs` together with
+`onCompromised` for a cheap periodic check; the callback fires once after the
+sidecar no longer matches or after a verification I/O failure. This is
+detection, not revocation of work already in progress. Asynchronous checks are
+serialized, so a slow verification never overlaps the next timer tick.
 
-Omit `reentrantOwner` for ordinary acquisitions. `jsonStore` does so and keeps
-its separate canonical-path mutation queue. The synchronous APIs implement the
-same owner/refcount rules; a mismatched synchronous acquisition blocks the
-calling thread according to its retry and timeout options.
+Ownership-only checks compare serialized bytes, tokens, and file identities
+without decoding an unused default JSON payload. Stale-policy reads still
+decode the payload. Explicit `parsePayload` callbacks keep their existing
+verification and asynchronous-cleanup calls, receivers, and errors;
+synchronous release continues without invoking a custom parser.
 
-Pass `lockRoot` to admit sidecar creation, reads, and verification through an
-existing `Root` capability. `lockPath` must resolve inside that root.
+The compromise-check interval is validated before payload evaluation or
+filesystem acquisition. Omit it or pass `0` to disable monitoring; enabled
+intervals must be finite and between 1 and 2,147,483,647 milliseconds. Values
+outside that range are rejected instead of being clamped by Node.js to an
+unexpectedly tight polling loop.
+
+Release reports I/O failures. Raw and JavaScript fallback handles can retry
+`release()` or `manager.drain()`. Retained native Root locks settle once and
+close their handles even on failure. Recover failed deletion yourself.
+They report `path-mismatch` for changed identity or owner bytes, even a
+replacement inode containing identical bytes.
+
+If both callback and release fail, `SuppressedError.error` holds the release
+failure and `suppressed` holds the callback failure. Failed async acquisition
+cleanup also puts cleanup first. Node versions lacking the constructor get
+the same error name and fields.
+
+### Ownership evidence
+
+Leave JSON trailing whitespace intact. It carries a random token that preserves
+the parsed payload. Only the creator has in-memory release authority.
+Raw and fallback release require the regular pathname, matching token and
+exact bytes. They tolerate known descriptor and path ID differences on
+filesystems like VirtioFS. Older tokenless records require identity and bytes.
+A token is public and cannot prevent hostile replacement.
+
+Raw observations use bigint. Rounded legacy numbers cannot authorize deletion.
+Windows exit cleanup skips unknown or zero device or inode on either pathname
+observation or the descriptor. Changed pathname identity prevents deletion.
+
+## Publication and crash safety
+
+Async and sync, raw and Root-backed locks stage and sync a private sibling
+before no-replace rename or hardlink. Only one contender can publish.
+Root contenders retry a matching two-link stage without reading or reclaiming
+it. Ordinary hardlink policy still applies to other Root reads. Acquisition
+removes the staging link before success.
+
+A process crash leaves either no final lock or a complete record with these
+two mechanisms. Async staging flushes off the main thread. After publication
+the parent flush and any exclusive-create fallback file flush run synchronously.
+Unavailable directory reads or syncs make persistence best effort. Other I/O
+errors and revoked mutation authority fail acquisition. Power-loss behavior
+depends on the filesystem and device.
+
+On macOS with the native binding, the staging file and parent directory use ordered writes (`F_BARRIERFSYNC`). The record precedes publication on disk, but acquisition does not wait for the drive cache to drain. Power loss also ends the owner. Unsupported barriers fall back to a full flush and then ordinary `fsync`. The exclusive-create fallback keeps its full file flush.
+
+### Exclusive-create fallback
+
+Without native no-replace rename, recognized hardlink refusals allow `O_EXCL`
+creation at the final name, including FUSE, exFAT, SMB and Android/Termux.
+Detected Linux and native macOS NFS take this route before linking to avoid
+hidden open-file links. Probe failure or absent macOS detection keeps ordinary
+publication. Real permission, Root policy and identity failures still propagate.
+Raw JavaScript requests `0600` subject to umask and never chmods by path.
+
+Exclusive creation preserves exclusion but a crash can leave an empty or
+partial record visible. Unwritten bytes stay NUL-padded through the token.
+Empty or padded records bypass custom parsers. Malformed default JSON also
+remains contention. `shouldReclaim` sees `null` for unverifiable records.
+False waits and true reports `file_lock_stale`. Neither permits deletion.
+Recover offline only after excluding every writer.
+
+### Abandoned stages
+
+Acquisition scans at most 64 entries for its target and host namespace
+`.fs-safe-lock-<namespace>-<pid>-<random>.tmp`. A second link on the final
+record can trigger a longer search for one exact matching stage. Cleanup
+requires a verified regular file, a confirmed absent local PID and Root
+approval where applicable. Live or reused PIDs and uncertain identities stay.
+Cleanup removes only the stage link, never the final record. Exclude owners
+on all hosts before manual recovery.
+
+## Root-backed locks
+
+Supply `lockRoot` to control creation, reads, verification and reclaim.
+The sidecar must resolve inside that Root.
+
+Async Root-backed acquisition normalizes the target's parent without creating
+it, checking the retained Root before and after normalization. A deleted or
+replaced Root fails before payload execution or held-entry reuse. Missing lock
+subdirectories are still created through `Root.create`, never by target-key
+normalization. The target is an arbitration key and may be outside the Root
+when an explicit in-root `lockPath` is supplied; normalization does not follow a
+target-leaf symlink. Non-Root acquisition retains its existing parent-creation
+behavior.
+
+### Release after a directory move
 
 With the maintained native helper, asynchronous acquisition retains cleanup
 authority over only the sidecar it created: an identity-checked parent descriptor
@@ -328,105 +271,102 @@ Identity-conditioned removal remains the only release and reclaim deletion path.
 Root mutation refusals during stale removal propagate unchanged, including
 `null`, `undefined`, and errors carrying `ENOENT`; they do not become missing-sidecar retries.
 
-Async Root-backed acquisition normalizes the target's parent without creating
-it, checking the retained Root before and after normalization. A deleted or
-replaced Root fails before payload execution or held-entry reuse. Missing lock
-subdirectories are still created through `Root.create`, never by target-key
-normalization. The target is an arbitration key and may be outside the Root
-when an explicit in-root `lockPath` is supplied; normalization does not follow a
-target-leaf symlink. Non-Root acquisition retains its existing parent-creation
-behavior.
+### Contention during turnover
 
-An owner can finish releasing while another async acquirer inspects its record.
-Default stale detection uses the admitted record's `createdAt` or captured
-modification time, without looking up its pathname again after reading it.
-Retiring that record therefore does not turn a fresh lock into a stale one or
-authorize recovery of its successor.
-Create-only Root writes do not open an existing record merely to inherit its
-mode. Once a pathname sample and opened descriptor agree, a failed acquisition
-snapshot can be discarded only when the original descriptor has exact identity,
-was not observed with multiple links, and proves it was unlinked (`nlink === 0`).
-This includes Windows resolver
-`EPERM`/`EBADF` failures, with evidence captured at the failing operation before
-closing the descriptor. The canonical in-root ancestor chain and Root are
-rechecked; permitted in-root parent symlinks are resolved before those checks.
+Stale age uses the observed record, never a later pathname lookup.
+A matched descriptor must prove unlink (`nlink === 0`) before a waiter can
+discard a failed snapshot, including Windows `EPERM` or `EBADF`. A change
+between sampling and open requires distinct known regular identities and
+descriptor reinspection. Neither observation can show multiple links.
+The successor payload is never adopted. A changed recovery probe requires
+single-link regular evidence and an exact distinct replacement if present.
 
-A contending waiter may also encounter a new holder between its pre-open
-pathname inspection and opening the file. It may discard that stale observation
-only when the old sample and opened descriptor have different, strictly known
-regular-file identities, neither was observed with multiple links, and the
-opened descriptor and complete canonical ancestry pass reinspection. This does
-not prove the old pathname sample was unlinked rather than moved. The new
-holder's payload is not read or adopted. Post-create admission never opts into
-this pre-open-change policy.
+Each refusal to use an observation rechecks Root and canonical ancestry,
+costs retry budget and requires fresh exclusive creation. Only evidence from
+the failed operation counts. Unknown IDs, moved but linked matched files,
+redirected ancestors and generic errors fail closed. This confers no release,
+reclaim or held authority. Ordinary Root checks stay strict.
 
-Discarding an acquisition observation is not proof that the pathname is absent:
-another owner may already have created the next record. Every discarded
-observation consumes the normal retry/deadline budget and requires fresh
-exclusive creation. It supplies no release, reclaim, or held-lock authority.
-If that successor disappears or is replaced during the recovery metadata probe,
-the waiter may discard the probe only with an operation-local receipt for an
-admitted regular file with one link. Replacement also requires a single exact
-observation of a different regular file with one link. Current Root and canonical
-ancestor checks must still pass. A generic metadata error does not permit this retry, and public
-`Root.stat()` still rejects a file that changes during observation.
-Generic `Root.open()` and held-owner/reclaim reads still reject failed opens.
-Moving an already-matched pinned descriptor without unlinking it, unknown or
-inexact identities, retargeted ancestors, and unrelated filesystem or caller
-errors fail closed. Failure receipts belong only to the current Root observation,
-including during nested or concurrent acquisitions; historical error identity
-is not changed-file, unlink, or open-denial evidence.
+Post-create checks compare reopened bytes and token. Never register a detected
+unlinked record or adopt a replacement. Cleanup uses the original creation
+receipt. Raw and sync acquisitions retain descriptor, read and pathname checks.
 
-After creating a record, the async Root-backed acquirer checks the reopened
-bytes against its exact serialized payload and ownership token. A replacement
-is never adopted; a descriptor observed unlinked at the end of admission is
-never registered as held. Failed admission cleanup retains the original creator
-receipt, so it cannot remove a replacement using a later stat alone. Native
-mode changes the create mechanism, not these Root-backed admission checks.
-Non-Root and synchronous snapshots retain their descriptor/read/path checks
-and do not use the Root opened-path resolver.
+## Stale policy: `shouldReclaim`
 
-## Release handle
+A parseable `createdAt` string wins even under clock skew. Otherwise use
+captured modification time. Age must exceed `staleMs`. A custom callback
+receives `lockPath`, `normalizedTargetPath`, `payload`, `staleMs`, `nowMs` and
+`heldByThisProcess` (this manager holds the lock). True classifies stale.
+Validate unknown payloads. PID checks require a shared PID namespace. Reuse
+can delay recovery and `EPERM` never proves exit.
+
+For example, this dedicated lock domain treats an unexpected record format
+as a reason to stop for inspection. It never removes that record.
 
 ```ts
-type FileLockHandle = {
-  lockPath: string;
-  normalizedTargetPath: string;
-  verifyStillHeld: () => Promise<boolean>;
-  release: () => Promise<void>;
-  [Symbol.asyncDispose](): Promise<void>;
-};
+import { withFileLock } from "@openclaw/fs-safe/file-lock";
+
+await withFileLock("index.json", {
+  timeoutMs: 2_000,
+  staleRecovery: "fail-closed",
+  payload: () => ({ format: 1, pid: process.pid }),
+  shouldReclaim: ({ payload }) =>
+    !payload || typeof payload !== "object" || !("format" in payload) || payload.format !== 1,
+}, async () => {
+  console.log("Index lock held");
+});
 ```
 
-`verifyStillHeld()` compares the current sidecar with the ownership snapshot
-captured at acquisition. Set `compromiseCheckIntervalMs` together with
-`onCompromised` for a cheap periodic check; the callback fires once after the
-sidecar no longer matches or after a verification I/O failure. This is
-detection, not revocation of work already in progress. Asynchronous checks are
-serialized, so a slow verification never overlaps the next timer tick.
+## Stale recovery: guarded `remove-if-unchanged`
 
-Ownership-only checks compare serialized bytes, tokens, and file identities
-without decoding an unused default JSON payload. Stale-policy reads still
-decode the payload. Explicit `parsePayload` callbacks keep their existing
-verification and asynchronous-cleanup calls, receivers, and errors;
-synchronous release continues without invoking a custom parser.
+The default `staleRecovery: "fail-closed"` never removes third-party sidecars. Use `staleRecovery: "remove-if-unchanged"` only when your app has a reliable owner-liveness policy and can prove a stale owner cannot still be writing.
 
-The compromise-check interval is validated before payload evaluation or
-filesystem acquisition. Omit it or pass `0` to disable monitoring; enabled
-intervals must be finite and between 1 and 2,147,483,647 milliseconds. Values
-outside that range are rejected instead of being clamped by Node.js to an
-unexpectedly tight polling loop.
+The reclaimer reserves `<lockPath>.reclaim` exclusively. Async Root-backed
+locks use a regular file. Raw locks and synchronous Root locks use a
+directory. Cooperating acquirers wait while either guard exists.
+
+`shouldRemoveStaleLock` must approve the observed owner. The reclaimer checks
+the snapshot again before unlinking. Missing or refused approval fails closed,
+and a changed record requires fresh admission. If a crash leaves a guard,
+recover it offline only after excluding all competing acquirers and proving
+the attempt has stopped.
+
+Locks coordinate cooperating writers. A hostile peer can still race pathname
+operations. On network filesystems, coordination depends on the server's
+exclusive creation, publication, and visibility guarantees.
+
+Approval receives both paths, raw text and parsed payload. Async decisions
+can return promises. Root file guards follow mutation policy and verify
+token and bytes after waits and after the last parser call. Parsers can run
+before guard admission. Their errors win over concurrent guard changes.
+The attempt owns its guard through settlement, outside exit cleanup. It
+removes through the Root only. Interruption or revoked authority can leave it.
+Reset preserves pending guards. Let the original attempt finish before retry.
+
+## Ownership and process exit
+
+Prefer explicit release in `finally`. Once all users have stopped,
+`manager.drain()` attempts forced release of held entries and suppresses
+individual failures. Use `release()` when you must observe errors. Natural
+`beforeExit` tries async Root cleanup. Synchronous exit covers retained native
+sidecars, raw locks and raw reclaim guards. `process.exit()` skips async
+cleanup. Changed records, failed cleanup, crashes and signals can leave locks.
+Cleanup doesn't keep retrying unless another acquisition rearms it.
+`retainOnExit` exempts both handlers while still closing retained handles.
+
+Handlers are shared across package copies. The first successful registration
+wins. Synchronous listener reentry fails closed and registration errors permit
+retry. Managers lacking guard state do not block later domains. Older handlers
+that cannot honor retention cause `helper-unavailable`. Restart with updated
+copies. Reset stops monitoring forgotten holders, including in-flight callbacks.
 
 ## Synchronous locks
 
-`acquireFileLockSync()` and `withFileLockSync()` mirror filesystem arbitration,
-retry, payload parsing, stale policy, owner-scoped reentrancy, guarded
-identity-conditioned reclaim, verification, and compromise monitoring. They do
-not use the async manager queue or support async callbacks. Retry waits block
-the calling thread; use the async API in request-serving code. The sync
-compromise interval treats a thrown verification I/O error as a lost lock and
-invokes `onCompromised` once, matching the asynchronous `.catch(() => false)`
-contract. An explicit `verifyStillHeld()` call still propagates that I/O error.
+`acquireFileLockSync` and `withFileLockSync` share one process-wide sync
+domain. Contention blocks the calling thread, with sleep capped at the remaining
+deadline. Supply synchronous callbacks. Thenable stale or removal decisions
+throw `TypeError` before deletion. Explicit verification propagates I/O errors.
+Periodic checks report loss once instead.
 
 Windows synchronous lock parents use the same canonical path spelling as
 `root()`, including short-name expansion. With `lockRoot`, a failed parent
@@ -454,14 +394,9 @@ global domain; legacy raw-lock handlers and legacy package copies cannot adopt o
 pathname-delete those records. Root and raw acquisitions never share a
 reentrant reference, even when their owner strings match.
 
-As with asynchronous Root-backed acquisition, synchronous target normalization
-does not create the target's parent. An explicit in-root `lockPath` can therefore
-guard an external or not-yet-created target key without creating anything next
-to that target. Missing directories for the sidecar itself are created one
-component at a time through the retained Root policy; the returned `lockPath`
-uses the admitted canonical spelling. This strengthens earlier synchronous
-behavior that treated `lockRoot` as a one-time lexical/canonical bound and used
-raw pathname operations afterward.
+Missing target parents stay absent. Missing sidecar parents are created
+component by component under Root policy. Returned paths use admitted canonical
+spelling.
 
 Windows Root-backed target keys use native existing-ancestor canonicalization,
 so long and short spellings of the same target parent share an arbitration key.
@@ -469,71 +404,12 @@ Sidecar admission applies both the retained mutation policy and read/final-link
 policy before payload evaluation; a dangling final sidecar link is rejected
 without creating its target.
 
-Exact Root, parent, and file receipts narrow replacement races but do not make a
-pathname check and the following `open`, `mkdir`, `unlink`, or `rmdir` one atomic
-filesystem operation. A hostile peer with direct write access can still race the
-final syscall. An observed mismatch fails closed and ambiguous entries remain;
-use OS-enforced directory permissions or a native descriptor-relative primitive
-when that attacker model must be excluded.
-
-Both synchronous helpers consume the [configured lock defaults](config.md#configurefssafelocks-config).
-A synchronous retry sleep is clamped to the remaining finite deadline, so a long or jittered backoff cannot extend the configured timeout or block forever.
-Per-call options take precedence, including zero values; a per-call `retry`
-object replaces the entire configured retry object. A configured
-`staleRecovery: "remove-if-unchanged"` still needs per-call
-`shouldRemoveStaleLock` approval, and per-call `staleRecovery: "fail-closed"`
-disables recovery even when the process configuration opts in.
-
-Always release in a `finally`:
-
-```ts
-import { acquireFileLockSync } from "@openclaw/fs-safe/file-lock";
-
-const handle = acquireFileLockSync("/var/lib/app/schema.json", {
-  staleMs: 60_000,
-  timeoutMs: 5_000,
-  retry: { retries: 20, minTimeout: 25, maxTimeout: 250 },
-  payload: () => ({ pid: process.pid, operation: "schema-migration" }),
-});
-try {
-  if (!handle.verifyStillHeld()) throw new Error("migration lock was replaced");
-  migrateSchemaSynchronously();
-} finally {
-  handle.release();
-}
-```
-
 Failed synchronous acquisition attempts close the created descriptor once even
 if its metadata cannot be read. Cleanup leaves the sidecar in place without an
 exact descriptor identity. A metadata-capture failure does not replace the
 acquisition error; if close or identity-checked removal also fails, the
 `SuppressedError.error` is the acquisition error and `suppressed` is the cleanup
 error.
-
-The sync payload, reclaim, and parsing callbacks must also be synchronous. This
-shape is appropriate for a short boot migration; it is a poor fit for a server
-request because retry backoff uses a blocking wait.
-Synchronous `shouldReclaim` and `shouldRemoveStaleLock` reject Promise or thenable results with `TypeError` before deleting the observed sidecar; an asynchronous result is never approval.
-
-If termination skips the relevant cleanup handler or cleanup fails, the sidecar remains. In particular, `process.exit()` skips asynchronous Root cleanup; await explicit release or drain during application-managed graceful shutdown. Once `staleMs` elapses (or your `shouldReclaim` returns true), acquisition fails closed by default instead of deleting by path.
-
-## `withFileLock`
-
-```ts
-const result = await withFileLock(
-  "/var/lib/app/state.json",
-  {
-    managerKey: "compact",
-    staleMs: 30_000,
-    payload: () => ({ pid: process.pid, what: "compact" }),
-  },
-  async () => {
-    return await runCompaction();
-  },
-);
-```
-
-Acquires, runs `fn`, releases regardless of success/failure. Returns the result of `fn`.
 
 ## Long-lived managers
 
@@ -546,108 +422,40 @@ const handle = await locks.acquire(sessionPath, {
   payload: () => ({ pid: process.pid }),
 });
 
-for (const held of locks.heldEntries()) {
-  console.log(held.lockPath, held.acquiredAt);
+try {
+  for (const held of locks.heldEntries()) {
+    console.log(held.lockPath, held.acquiredAt);
+  }
+} finally {
+  await handle.release();
 }
-
-await handle.release();
 await locks.drain();
 ```
 
-## Stale policy: `shouldReclaim`
-
-The default policy treats locks whose valid `createdAt` is older than `staleMs`
-as stale. A valid current or future timestamp remains authoritative under
-filesystem clock skew; only absent or malformed timestamps fall back to the
-sidecar `mtime`. Pass a custom callback when you want a richer notion of "is the
-holder still alive":
+## API
 
 ```ts
-import { kill } from "node:process";
-import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
+import type {
+  FileLockAcquireOptions,
+  FileLockHandle,
+  FileLockManager,
+  FileLockSyncAcquireOptions,
+  FileLockSyncHandle,
+} from "@openclaw/fs-safe/file-lock";
 
-const handle = await acquireFileLock(targetPath, {
-  staleMs: 60_000,
-  staleRecovery: "fail-closed",
-  payload: () => ({ pid: process.pid }),
-  shouldReclaim: ({ payload }) => {
-    if (!payload || typeof payload !== "object" || !("pid" in payload)) return true;
-    const pid = payload.pid;
-    if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0) return true;
-    try {
-      kill(pid, 0);
-      return false;                     // process still alive — keep waiting
-    } catch (error) {
-      return error !== null && typeof error === "object" &&
-        "code" in error && error.code === "ESRCH"; // only a missing process is stale
-    }
-  },
-});
+declare function acquireFileLock<TPayload extends Record<string, unknown>>(
+  targetPath: string,
+  options: FileLockAcquireOptions<TPayload>,
+): Promise<FileLockHandle>;
+
+declare function withFileLock<T, TPayload extends Record<string, unknown>>(
+  targetPath: string,
+  options: FileLockAcquireOptions<TPayload>,
+  fn: () => Promise<T>,
+): Promise<T>;
+
+declare function createFileLockManager(key: string): FileLockManager;
+
+declare function acquireFileLockSync<TPayload extends Record<string, unknown>>(targetPath: string, options: FileLockSyncAcquireOptions<TPayload>): FileLockSyncHandle;
+declare function withFileLockSync<T, TPayload extends Record<string, unknown>>(targetPath: string, options: FileLockSyncAcquireOptions<TPayload>, fn: () => T): T;
 ```
-
-The observed payload is `unknown`, even when this caller writes a typed payload.
-Validate it before reading fields. Permission failures such as `EPERM` do not
-prove that the holder exited. PID checks assume a shared local PID namespace;
-PID reuse can keep a stale lock waiting. This example reports an invalid PID
-as `file_lock_stale` so an operator can investigate. Neither a malformed
-record nor its age proves the holder is dead. Never use this callback as
-removal approval.
-
-`heldByThisProcess` is true when this manager already holds the lock. A `true` result marks the observed sidecar as stale; `staleRecovery` then decides whether acquisition fails closed or attempts caller-approved removal.
-
-## Stale recovery: guarded `remove-if-unchanged`
-
-The default `staleRecovery: "fail-closed"` never removes third-party sidecars. Use `staleRecovery: "remove-if-unchanged"` only when your app has a reliable owner-liveness policy and can prove a stale owner cannot still be writing.
-
-The reclaimer reserves `<lockPath>.reclaim` exclusively. Async Root-backed
-locks use a regular file. Raw locks and synchronous Root locks use a
-directory. Cooperating acquirers wait while either guard exists.
-
-`shouldRemoveStaleLock` must approve the observed owner. The reclaimer checks
-the snapshot again before unlinking. Missing or refused approval fails closed,
-and a changed record requires fresh admission. If a crash leaves a guard,
-recover it offline only after excluding all competing acquirers and proving
-the attempt has stopped.
-
-Locks coordinate cooperating writers. A hostile peer can still race pathname
-operations. On network filesystems, coordination depends on the server's
-exclusive creation, publication, and visibility guarantees.
-
-## Common patterns
-
-### Try once, give up if held
-
-```ts
-try {
-  await withFileLock(
-    targetPath,
-    { staleMs: 30_000, retry: { retries: 0 }, payload: () => ({ pid: process.pid }) },
-    async () => await work(),
-  );
-} catch (err) {
-  if (!err || typeof err !== "object" || !("code" in err) ||
-      err.code !== "file_lock_timeout") throw err;
-  console.log("Lock unavailable, skipping this attempt");
-}
-```
-
-### Wait politely with backoff
-
-```ts
-await withFileLock(
-  targetPath,
-  {
-    staleMs: 60_000,
-    timeoutMs: 30_000,
-    retry: { retries: 30, minTimeout: 100, maxTimeout: 5_000, factor: 1.7, randomize: true },
-    payload: () => ({ pid: process.pid }),
-  },
-  async () => await work(),
-);
-```
-
-## See also
-
-- [Atomic writes](atomic.md) — single-writer atomicity that often replaces the need for a lock entirely.
-- `createAsyncLock` from `@openclaw/fs-safe/advanced` — in-process serialization for a single Node process.
-- [Migrating to 0.5](migrating-to-0.5.md) — choosing sync versus async lock APIs.

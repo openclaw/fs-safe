@@ -1,23 +1,60 @@
 # Atomic writes
 
-`@openclaw/fs-safe/atomic` re-exports the lower-level helpers that `root()`'s write methods are built on. Reach for them when you have a path you trust and want sibling-temp + rename without setting up a `Root`, or when you need finer control over `fsync`, mode preservation, or pre-rename hooks.
+Use `replaceFileAtomic` to replace a file at a trusted path. It writes a
+complete sibling before rename. For names from untrusted callers use
+[Root.write](writing.md).
 
 ```ts
-import {
-  replaceFileAtomic,
-  replaceFileAtomicSync,
-  writeTextAtomic,
-  replaceDirectoryAtomic,
-  movePathWithCopyFallback,
-} from "@openclaw/fs-safe/atomic";
+import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
+
+await replaceFileAtomic({
+  filePath: "/srv/workspace/state.json",
+  content: JSON.stringify({ ready: true }),
+  dirMode: "preserve",
+  syncTempFile: true,
+  syncParentDir: true,
+});
 ```
+
+| Goal | Helper | Important difference |
+| --- | --- | --- |
+| Replace bytes | `replaceFileAtomic` or `replaceFileAtomicSync` | Syncs and non-atomic copy fallback are opt-in. |
+| Write UTF-8 | [writeTextAtomic](#writetextatomic) | Syncs and permission-error copy fallback are enabled. |
+| Publish a tree | [replaceDirectoryAtomic](#replacedirectoryatomic) | Existing target disappears briefly. |
+| Move across devices | [movePathWithCopyFallback](#movepathwithcopyfallback) | Source cleanup can fail after publication. |
 
 ## `replaceFileAtomic` / `replaceFileAtomicSync`
 
-The normal path stages `content` in the destination directory and renames
-the complete file over the destination. Permission changes use verified
-descriptors. With `syncTempFile`, the file sync precedes rename. With
-`syncParentDir`, the parent directory sync follows it.
+| Option | Default | Effect |
+| --- | --- | --- |
+| `filePath`, `content` | Required | Destination and string or `Uint8Array`. |
+| `dirMode` | `0o700` | Can tighten an existing POSIX parent. Use `"preserve"` to leave it alone. |
+| `mode`, `preserveExistingMode` | `0o600`, false | Opt into inheriting ordinary rwx bits. |
+| `tempPrefix` | `.fs-safe-replace` | Nonempty prefix without separators. The tail stays random. |
+| `renameMaxRetries`, `renameRetryBaseDelayMs` | 0, 50 | Retry `EBUSY` with exponential backoff. |
+| `syncTempFile`, `syncParentDir` | Both false | Sync the stage before rename or copied file after writing. Request best-effort parent sync after publication. |
+| `destinationHardlinks` | Unset | Set `"reject"` to refuse multiple names for a destination file. |
+| `renameIdentity` | `"strict"` | [Content verification](#fuse-windows-exfat-fat32-and-unstable-rename-identity) weakens identity checks. |
+| `allowDrvfsRenameRecovery` | False | Only for [verified DrvFS](#drvfs-hidden-rename-recovery). |
+| `copyFallbackOnPermissionError` | False | Allow [non-atomic copy](#eperm-and-copy-fallback) on `EPERM` or `EEXIST`. |
+| `copyFallbackRestore` | `"none"` | `"restore-original"` requires an explicit `maxRestoreBytes`. |
+| `throwOnCleanupError` | False | Include owned temp cleanup failures. |
+| `beforeRename` | None | [Prepare a backup](#beforerename) after staging. |
+| `assertBeforeMutation`, `onDestinationState` | None | [Check authority and record state](#atomic-write-authority-and-destination-state) synchronously. |
+| `fileSystem` | Node | [Test adapter](#test-injection). |
+
+### Errors and recovery
+
+Success returns `{ method: "rename" | "copy-fallback" }`. A rejection after
+rename can leave a complete replacement. On `path-mismatch` inspect the current
+entry and any state receipts. Never weaken identity policy automatically.
+A failed fallback can leave partial bytes. A callback error can be any value.
+
+### Publication and modes
+
+The normal path applies modes by descriptor. A restrictive umask or differing
+special bits can require correction before publication. With both syncs requested, file
+sync precedes rename and parent sync follows it.
 
 With both file and parent synchronization enabled, native macOS uses the
 [ordered file write and full directory flush](writing.md) for sibling renames.
@@ -29,28 +66,15 @@ own sync calls. A full flush failure can
 surface after rename, including a retained-file flush if the parent cannot be
 synced. Copy fallback still syncs the destination file itself.
 
-On POSIX, non-durable asynchronous writes using Node inspect the staged file's
-complete permission bits with their final identity check and skip a redundant
-mode change when they already match. A restrictive umask or differing special
-bits still require descriptor mode correction before publication.
+POSIX checks the no-follow parent descriptor against exact pre-open identity.
+Failed descriptor access stops the operation. Windows only passes mode to mkdir.
+No pathname chmod fallback runs. `"preserve"` still verifies existing parents,
+including concurrent winners. Exclusively created POSIX directories finish at
+`0700` regardless of umask. Windows uses default mkdir handling.
 
-On POSIX, the parent is opened with no-follow and directory-only flags, checked against its exact pre-open device/inode identity, and mode-adjusted through that descriptor. A replacement symlink is rejected rather than followed. If the directory cannot be opened for descriptor access, the operation fails closed instead of retrying by pathname. Windows does not enforce POSIX directory modes and Node cannot consistently open directory descriptors there, so `dirMode` is passed only to `mkdir`; no pathname `chmod` fallback is attempted.
-
-Pass `dirMode: "preserve"` when the parent is shared or owned by another user.
-A verified existing parent is still opened and identity-checked, but no chmod
-or mode-equality probe is attempted. Each directory the operation exclusively
-creates finishes at `0o700`, independent of umask; a concurrent `mkdir` winner
-is verified as an existing directory and left unchanged. On Windows,
-`"preserve"` uses the default mkdir mode (`0o700`) without POSIX mode enforcement.
-Omitted and numeric values retain their current behavior, including tightening
-an existing parent to `0o700` by default. File `mode` and `preserveExistingMode`
-are independent of this directory policy.
-
-Async replacements to the same destination are serialized inside the current process, so two overlapping `replaceFileAtomic()` calls do not interleave their temp-write/rename phases. Use a sidecar lock when multiple processes may write the same target.
-
-On DrvFS mounts that hide renamed files while any descriptor is open, the
-strict default rejects post-rename `ENOENT`. See the explicit
-[`allowDrvfsRenameRecovery` exception](#drvfs-hidden-rename-recovery).
+Async replacement serializes by destination within one process. Use a
+[sidecar lock](sidecar-lock.md) across processes. Protect parents from
+untrusted mutation. Name checks cannot make rename or unlink conditional.
 
 Relative paths retain their literal suffix so `.` and `..` keep Node's existing
 filesystem semantics. On Windows, an ordinary drive-relative destination such
@@ -59,46 +83,6 @@ directory without normalizing that suffix. The anchored absolute spelling is
 used for staging, locks, callbacks, publication, and cleanup. Any additional
 colon remains visible and is rejected as a filesystem namespace alias before
 I/O; malformed namespace-drive spellings remain rejected.
-
-```ts
-import { replaceFileAtomic } from "@openclaw/fs-safe/atomic";
-
-await replaceFileAtomic({
-  filePath: "/srv/workspace/state.json",
-  content: JSON.stringify(state, null, 2),
-  mode: 0o600,
-  syncTempFile: true,
-  syncParentDir: true,
-});
-```
-
-### Options
-
-```ts
-type ReplaceFileAtomicOptions = {
-  filePath: string;                 // destination
-  content: string | Uint8Array;
-  dirMode?: number | "preserve";    // parent policy (POSIX; default 0o700)
-  mode?: number;                    // new-file mode (default 0o600)
-  preserveExistingMode?: boolean;   // inherit existing regular-file rwx bits; default false
-  tempPrefix?: string;              // default ".fs-safe-replace"
-  renameMaxRetries?: number;        // EBUSY retries; default 0
-  renameRetryBaseDelayMs?: number;  // exponential base; default 50
-  copyFallbackOnPermissionError?: boolean; // default false
-  copyFallbackRestore?: "restore-original" | "none"; // default: "none"
-  maxRestoreBytes?: number;          // required with "restore-original"
-  destinationHardlinks?: "reject"; // default unset (no destination nlink policy)
-  renameIdentity?: "strict" | "verify-content-with-lock"; // default "strict"
-  allowDrvfsRenameRecovery?: boolean; // default false; verified DrvFS only
-  syncTempFile?: boolean;           // fsync(temp) before rename, or the final file after copy fallback; default false
-  syncParentDir?: boolean;          // fsync(parent) after rename, POSIX only; default false
-  throwOnCleanupError?: boolean;    // report temp cleanup failure; default false
-  assertBeforeMutation?: () => void;
-  onDestinationState?: (state: ReplaceFileAtomicDestinationState) => void;
-  beforeRename?: (params: { filePath: string; tempPath: string }) => Promise<void>;
-  fileSystem?: ReplaceFileAtomicFileSystem; // injectable fs for tests
-};
-```
 
 `preserveExistingMode` snapshots only the ordinary rwx bits (`0o777`) from an
 existing non-symlink regular destination. A final symlink fails with
@@ -111,96 +95,24 @@ pinned destination. The snapshot does not make replacement a compare-and-swap
 operation, so the destination parent must still be protected from untrusted
 concurrent namespace mutation.
 
-### DrvFS hidden-rename recovery
-
-`allowDrvfsRenameRecovery: true` permits recovery only after a successful rename
-is followed by `ENOENT`. It is off by default. Omitting it preserves strict
-behavior and adds no filesystem calls. On Linux, enabling it first rules out
-non-9p filesystems using the existing device identity or one native `fstatfs`
-on an already-open parent descriptor. Only negative results are cached by
-exact device number; device reuse can therefore only retain strict behavior,
-never enable recovery. After a negative observation, subsequent writes on that
-filesystem add no filesystem calls. Writers without an existing parent descriptor
-reuse their ordinary recovery-parent acquisition for the first observation.
-Unavailable native probes keep the existing preparation path (except known
-block-device filesystems, which cannot be 9p). Healthy publications still use
-their ordinary verification.
-
-The retained parent's backing filesystem must have statfs magic `0x01021997`
-(9p). Its `/proc/self/fdinfo/<fd>` mount ID must select exactly one entry in
-`/proc/self/mountinfo` with filesystem type `9p` and `aname=drvfs` in the super
-options. This includes the reporter's Docker Desktop Windows-drive bind mount.
-Unavailable, malformed, ambiguous, or different mount evidence never enables
-recovery. No create/unlink sampling, path-name heuristics, or positive mount
-cache is used.
-
-Recovery closes the operation's file descriptors, then reopens the published
-name through guarded helpers. It requires the pre-rename exact bigint device
-and inode, regular-file type, one link, size, mode, owner and group. Parent
-identity/confinement checks remain in force. Byte-backed writes compare content
-as well; callback staging compares a SHA-256 digest captured before rename.
-There are at most five reopen attempts, retrying only `ENOENT` with 20 ms delays.
-A swap, deletion or ownership change fails. A mode that prevents the required
-read also fails; recovery never widens permissions to read the file. Descriptors
-owned by other code can keep the name hidden and exhaust the retry budget.
-
-**Residual risk:** closing the last descriptor gives up continuous inode
-retention. If an inode is deleted and its complete identity is recycled before
-verification, identity alone cannot distinguish it. NTFS file references include
-a 16-bit sequence that wraps after 65,536 reuses of the same record; DrvFS
-admission does not prove the underlying Windows filesystem is NTFS. Content
-comparison narrows this risk but cannot distinguish an identical replacement.
-Scheduling pauses are not bounded by retry counts or delays. Enable this option
-only when accepting that tradeoff for the affected mount.
-
-| API | Where to enable | Content check after recovery |
-| --- | --- | --- |
-| `replaceFileAtomic`, `replaceFileAtomicSync` | options | exact bytes |
-| `writeTextAtomic`, `writeJson`, `writeJsonSync` | options | exact serialized bytes |
-| `Root.write`, `writeJson`, `create`, `createJson` | Root defaults or per-call options | exact bytes for buffered input |
-| `Root.copyIn`, streamed `Root.create` | Root defaults or per-call options | metadata; bytes are not retained |
-| `fileStore`, `fileStoreSync` | store defaults or write options | exact bytes for buffered/JSON writes |
-| `jsonStore`, `fileStore().json()` | JSON-store options or parent store defaults | exact serialized bytes |
-| `writeSiblingTempFile`, sibling `writeExternalFileWithinRoot` | options | pre-rename digest |
-| `stageFileInDirectory` | staging options | exact bytes |
-| `writeSecretFileAtomic`, `createSecretFileAtomic` | options | exact bytes |
-
-The same admission and metadata requirements apply to native and TypeScript
-implementations and synchronous and asynchronous writes. This option is separate
-from `renameIdentity: "verify-content-with-lock"`, which addresses changed inode
-identities on other filesystems; DrvFS recovery never accepts a changed identity.
-
 ### `beforeRename`
 
-Runs after the temp file is fully written and before the rename. Use it to take a backup snapshot, capture the about-to-be-replaced contents, or notify an observer. The helper retains the staged descriptor and exact bigint identity across the hook; replacing, deleting, hardlinking, or changing the temp entry to a non-regular file is rejected before publication:
+The async hook receives `{ filePath, tempPath }` after staging. Failure
+skips rename. The sync hook must finish synchronously. Promises, thenables
+and generator objects give `TypeError` before publication. Rejected promises
+are consumed and generators never advance. Other sync returns are ignored.
 
-```ts
-await replaceFileAtomic({
-  filePath: "/srv/workspace/config.toml",
-  content: rendered,
-  beforeRename: async ({ filePath }) => {
-    await fs.copyFile(filePath, `${filePath}.bak`); // snapshot existing
-  },
-});
-```
+The writer pins the original stage. It requires the same single-link regular
+file after the hook, on each retry, entering fallback and after rename.
+Cleanup preserves observed substitutes. A late mismatch cannot undo publication.
 
-If `beforeRename` throws, the rename is skipped and the owned temp file is removed — the destination is unchanged. Cleanup unlinks only the exact admitted single-link file; a substitute observed at the temp name is preserved and removed from cleanup authority. The same identity is rechecked before every rename retry, when entering copy fallback, and at the final name after rename. A post-rename verification failure reports the race without rolling back or deleting the published name.
-
-JavaScript permits `beforeRename` callbacks and filesystem adapters to throw any value, including
-`undefined`, `null`, `false`, signed zero, `0n`, an empty string, and `NaN`.
-Atomic replacement preserves such operational failures when cleanup and close
-succeed, including rename and post-rename verification failures. Rename retry
-and copy-fallback classification reads the error code once without coercion;
-missing or unreadable codes preserve the original failure. A rejected call has
-no success receipt even if an adapter committed its rename before throwing. With
-`throwOnCleanupError: true`, an additional owned-temp cleanup failure keeps the
-existing cleanup wrapper whose `cause` is the original thrown value. A later
-descriptor-close failure is reported in an `AggregateError`, in operation/cleanup
-then close order. The default `throwOnCleanupError: false` omits only the cleanup
-failure: the temp stays registered for identity-checked process-exit cleanup, the
-descriptor is still closed, and a close failure remains reportable.
-
-Identity checks and pathname rename/unlink remain separate syscalls, not atomic conditional mutations. Use an approved writable parent plus cooperative locking or OS isolation when arbitrary concurrent namespace mutation is in scope.
+Thrown values survive successful cleanup, even falsy ones. Classification reads
+the error code once without coercion. An unavailable code preserves the error.
+An adapter can commit and throw without a success receipt. If temporary cleanup
+also fails, `throwOnCleanupError` keeps the original in `cause`. Otherwise the
+temp remains registered for identity-checked exit cleanup. Both paths still
+close. A subsequent close failure gives `AggregateError` in operation or
+cleanup then close order.
 
 ### Atomic write authority and destination state
 
@@ -257,67 +169,81 @@ revocation. Callback refusal does not delete a published destination or a
 competing file at a staging name. An observer that throws must retain its receipt
 first if recovery needs it.
 
-`beforeRename` remains the hook for preparing backups. Effects performed inside
-that hook remain the caller's responsibility; the authority option guards the
-atomic writer's own effects. Omitting both new callbacks preserves existing
-write, fallback, restoration, result, and cleanup behavior.
+Hook side effects belong to the caller.
 
 ### FUSE, Windows exFAT/FAT32, and unstable rename identity
 
-Strict source-to-destination identity is the default. Some FUSE mounts assign a different inode to the destination during rename even without concurrency. Set `renameIdentity: "verify-content-with-lock"` to accept that boundary only when the re-opened no-follow destination has the exact requested SHA-256 content under an exclusive hashed sidecar lock in the destination parent. The newly accepted descriptor and identity remain pinned through parent sync and final verification. The synchronous helper provides the same policy with the synchronous lock implementation.
+Some FUSE and Windows exFAT or FAT32 volumes change identity across rename,
+even without concurrency. Shorter stage names cannot ensure stability. Both
+file variants support `renameIdentity: "verify-content-with-lock"`. This
+accepts a changed identity only after no-follow reopen and matching SHA-256
+under an exclusive hashed sidecar lock in the parent. The accepted descriptor
+stays pinned through parent sync and final verification.
 
-This is the same explicit weaker contract available on `Root` writes: cooperating writers are serialized, stale locks fail closed, and mismatched content is rejected after publication without rollback. A same-authority actor that ignores the advisory lock can still substitute another file with identical bytes, so do not use this compatibility policy in directories writable by untrusted same-UID processes.
+Stale locks fail closed. Mismatched content rejects without rollback.
+A peer ignoring the lock could substitute identical bytes. Use only in a
+directory you control. Callback staging remains strict.
 
-Windows exFAT/FAT32 volumes can also change file identity during rename, depending
-on the source and destination names. The destination may already contain the
-requested bytes when strict verification reports `path-mismatch`. A short
-temporary name alone does not guarantee stable identity for a longer destination.
-For an application-controlled directory on such a volume, callers can explicitly
-select `renameIdentity: "verify-content-with-lock"` on `replaceFileAtomic` or
-`replaceFileAtomicSync`. Keep strict mode for directories that require the
-stronger identity contract; do not automatically retry every `path-mismatch`
-with the weaker policy. Staging names remain random, including custom prefixes.
+### DrvFS hidden-rename recovery
 
-To verify the built package against an actual volume, run
-`node scripts/atomic-rename-compat-proof.mjs EXISTING_PARENT` after `pnpm build`.
-Use a trusted parent directory that no other process can rename or modify during
-the entire run, including cleanup; do not point the probe at a shared writable
-volume root. Cleanup checks the created directory's identity before recursive
-removal, but the check and removal are not atomic. The probe does not test safety
-against hostile concurrent namespace mutation.
-The probe creates and cleans up its own child directory and emits JSON without
-local paths. It compares default, strict, and locked policies in both async and
-sync calls, checks real rename identities and file contents, injects different-
-and identical-content substitutions, checks lock cleanup, and exercises custom
-prefix isolation and validation. Callback staging remains strict and can still
-report identity drift; the probe records that result separately. Filesystem type
-must be recorded independently; the probe does not infer it from a drive letter.
+Enable `allowDrvfsRenameRecovery` only for `ENOENT` after successful rename.
+Default verification adds no probes. On Linux only negative device evidence
+is cached, so device reuse can only keep strict verification. Healthy writes
+keep ordinary verification.
+
+Recovery requires retained-parent 9p magic `0x01021997` and an unambiguous
+`/proc/self/fdinfo/<fd>` mount ID matching a `9p` mount with `aname=drvfs`
+in `/proc/self/mountinfo`. Missing or uncertain evidence fails closed.
+No pathname heuristics, test mutations or positive cache can enable it.
+
+Recovery closes the operation's file descriptors, then reopens the published
+name through guarded helpers. It requires the pre-rename exact bigint device
+and inode, regular-file type, one link, size, mode, owner and group. Parent
+identity/confinement checks remain in force. Byte-backed writes compare content
+as well; callback staging compares a SHA-256 digest captured before rename.
+There are at most five reopen attempts, retrying only `ENOENT` with 20 ms delays.
+A swap, deletion or ownership change fails. A mode that prevents the required
+read also fails; recovery never widens permissions to read the file. Descriptors
+owned by other code can keep the name hidden and exhaust the retry budget.
+
+**Residual risk:** closing the last descriptor gives up continuous inode
+retention. If an inode is deleted and its complete identity is recycled before
+verification, identity alone cannot distinguish it. NTFS file references include
+a 16-bit sequence that wraps after 65,536 reuses of the same record; DrvFS
+admission does not prove the underlying Windows filesystem is NTFS. Content
+comparison narrows this risk but cannot distinguish an identical replacement.
+Scheduling pauses are not bounded by retry counts or delays. Enable this option
+only when accepting that tradeoff for the affected mount.
+
+| API | Where to enable | Content check after recovery |
+| --- | --- | --- |
+| `replaceFileAtomic`, `replaceFileAtomicSync` | options | exact bytes |
+| `writeTextAtomic`, `writeJson`, `writeJsonSync` | options | exact serialized bytes |
+| `Root.write`, `writeJson`, `create`, `createJson` | Root defaults or per-call options | exact bytes for buffered input |
+| `Root.copyIn`, streamed `Root.create` | Root defaults or per-call options | metadata; bytes are not retained |
+| `fileStore`, `fileStoreSync` | store defaults or write options | exact bytes for buffered/JSON writes |
+| `jsonStore`, `fileStore().json()` | JSON-store options or parent store defaults | exact serialized bytes |
+| `writeSiblingTempFile`, sibling `writeExternalFileWithinRoot` | options | pre-rename digest |
+| `stageFileInDirectory` | staging options | exact bytes |
+| `writeSecretFileAtomic`, `createSecretFileAtomic` | options | exact bytes |
+
+The same admission and metadata requirements apply to native and TypeScript
+implementations and synchronous and asynchronous writes. This option is separate
+from `renameIdentity: "verify-content-with-lock"`, which addresses changed inode
+identities on other filesystems; DrvFS recovery never accepts a changed identity.
 
 ### `EPERM` and copy fallback
 
-On systems where `rename` fails with `EPERM`/`EEXIST`, pass
-`copyFallbackOnPermissionError: true` to fall back to a non-atomic copy
-replacement. The fallback removes the old destination, opens the replacement
-with exclusive/no-follow flags where the platform supports them, and refuses
-known symlink destinations so it does not write through a replaced destination
-link.
-
-Set `destinationHardlinks: "reject"` when an existing regular-file destination
-must not have aliases. The policy reads `nlink` from a pinned destination
-descriptor, not pathname metadata, before rename and rechecks it in the copy
-fallback.
+With fallback enabled and restoration off, the writer removes the existing destination and exclusively
+opens a new one with no-follow where supported. It refuses known symlinks.
+`destinationHardlinks: "reject"` checks the pinned file's link count before
+rename and again in fallback. Both sides require exact bigint observations.
+Windows retries unknown components once on the same path or descriptor.
+Adapters must honor `{ bigint: true }`.
 
 The asynchronous helper closes a successfully admitted hardlink-check pin
 best-effort, including synchronous adapter throws and rejected close promises.
 The synchronous helper reports a close failure after successful admission.
-
-Source and pinned destination admission compare exact bigint device/inode
-observations, so distinct identities that round to the same JavaScript number
-cannot authorize a copy. Unknown Windows identities get one bounded reinspection
-of the same descriptor or path; incomplete or inconsistent observations fail
-closed without reopening. Injected filesystem adapters must honor the
-`{ bigint: true }` stat option. Source admission reuses that exact pair instead
-of immediately repeating it with numeric metadata.
 
 Copy-source close is best-effort. A failed pinned-destination admission also
 preserves its selected failure when close fails. These cleanup rules include
@@ -331,6 +257,8 @@ failure second. A close failure alone is propagated unchanged.
 A compatibility-publication handle that was not adopted also receives one
 best-effort close, preserving the selected verification or previous-handle close
 failure. The retained owner's close failures remain reportable.
+
+### Restoring a failed copy
 
 The default `copyFallbackRestore: "none"` preserves the existing fallback
 contract: a failed copy can leave a partial destination. For state files where
@@ -383,22 +311,10 @@ initial allocation capped at 16 MiB plus the overflow byte. Reads continue
 through short reads and EOF, grow only as data arrives, and enforce the same
 `maxRestoreBytes` budget even if the destination grows after its size was read.
 
-### Sync variant
-
-`replaceFileAtomicSync` accepts the same base options, a synchronous
-`beforeRename` callback, and `ReplaceFileAtomicSyncFileSystem`. Use it inside
-synchronous boot paths or test setup code. It returns the same
-`{ method: "rename" | "copy-fallback" }` receipt as the async variant.
-Promise, thenable, and synchronous or asynchronous generator results from the
-hook reject with `TypeError` before publication; rejected promises are consumed
-and generators are never advanced. Other synchronous return values are ignored.
-The replacement is not published; owned-temp cleanup follows the rules above.
-
 ## `replaceDirectoryAtomic`
 
-Publish one staged directory at a target without overwriting a concurrently
-created entry. Despite the historical name, replacing an existing target is a
-guarded two-rename protocol, not an atomic directory exchange.
+Use an absent target for single-step publication. Replacing an existing tree
+requires two renames. `backupPrefix` defaults to `.fs-safe-dir-backup-`.
 
 ```ts
 import { replaceDirectoryAtomic } from "@openclaw/fs-safe/atomic";
@@ -467,9 +383,6 @@ anchored at entry before namespace-alias admission and resolution.
 `backupPrefix`, when supplied, is sanitized as one path prefix and cannot contain
 path separators or NUL bytes; the generated backup tail is randomized.
 
-Use it when callers must publish a whole staged tree with these recovery
-semantics. For single-file replacement, `replaceFileAtomic` is the right tool.
-
 ## `writeTextAtomic`
 
 Writes UTF-8 text with the same defaults as `writeJson`. The normal path
@@ -490,32 +403,12 @@ await writeTextAtomic("/srv/workspace/rendered.md", rendered, {
 });
 ```
 
-Options:
-
-```ts
-type WriteTextAtomicOptions = {
-  allowDrvfsRenameRecovery?: boolean; // default false
-  mode?: number;             // file mode (default 0o600)
-  dirMode?: number | "preserve"; // parent policy (default 0o777 masked by process umask)
-  trailingNewline?: boolean; // append "\n" if missing; default false
-  durable?: boolean;         // default true; false skips temp/parent fsync
-  beforeRename?: (params: { filePath: string; tempPath: string }) => Promise<void>;
-  tempPrefix?: string;       // default ".fs-safe-replace"
-};
-```
-
-`beforeRename` is awaited after the complete text is staged and before
-publication, with the same [stage identity and refusal cleanup](#beforerename)
-checks as `replaceFileAtomic`. Pass `tempPrefix` to identify staged files; it
-uses the same prefix validation, including rejection of empty prefixes and path
-separators.
-
-`durable: false` keeps the sibling-temp replace/rename behavior but skips the
-temp-file and parent-directory `fsync` calls. Use it only for reconstructible
-metadata where lower latency matters more than crash-durability.
-
-`dirMode: "preserve"` has the same existing-parent and new-directory behavior
-as `replaceFileAtomic`, including its `0o700` creation default.
+| `writeTextAtomic` option | Default |
+| --- | --- |
+| `mode`, `dirMode` | `0o600` and `0o777 & ~process.umask()`. `"preserve"` uses the same rules as file replacement. |
+| `trailingNewline` | False. True adds a newline if missing. |
+| `durable` | True. False skips file and parent syncs for reconstructible data. |
+| `tempPrefix`, `beforeRename`, `allowDrvfsRenameRecovery` | Same defaults and checks as `replaceFileAtomic`. |
 
 ## `movePathWithCopyFallback`
 
@@ -553,6 +446,8 @@ await movePathWithCopyFallback({
   to: "/srv/persistent/blob.bin",
 });
 ```
+
+`sourceHardlinks` defaults to `"allow"`.
 
 Use it when source and destination might live on different filesystems (containers, tmpfs, separate volumes).
 On Windows, ordinary drive-relative `from` and `to` paths are anchored at entry;
@@ -605,22 +500,7 @@ source-directory removal. `assertBeforeRename` remains available for callers
 that only guard publication. When both are set, the rename check runs first,
 then the mutation check, without yielding before dispatch.
 
-```ts
-type MovePathPublicationReceipt = Readonly<{
-  path: string;
-  dev: bigint;
-  ino: bigint;
-}>;
-
-type MovePathWithCopyFallbackOptions = {
-  from: string;
-  sourceHardlinks?: "allow" | "reject";
-  to: string;
-  assertBeforeRename?: () => void;
-  assertBeforeMutation?: () => void;
-  onDestinationPublished?: (receipt: MovePathPublicationReceipt) => void;
-};
-```
+The optional `onDestinationPublished` receives `{ path, dev, ino }`.
 
 Throw to refuse the next mutation. The original error is propagated, including
 errors with `EXDEV` or `EPERM` codes; an authorization failure never starts a
@@ -662,11 +542,8 @@ The caller retains the receipt even if the move later rejects and owns recovery
 from this partial-move state. An observer that throws must retain its receipt
 before throwing if recovery needs it.
 
-These callbacks do not cancel already-dispatched operations or make an external
-lease store atomic with the filesystem. `assertBeforeMutation` guards renames
-and removal of copied source entries; private staging creation, writes, and
-failed-staging cleanup remain owned by the helper. Omitting the new callbacks
-preserves the existing move and source-identity behavior.
+Private staging and failed-stage cleanup belong to the helper. Authority
+cannot cancel already dispatched I/O.
 
 ## Test injection
 
@@ -678,11 +555,12 @@ remove it in `finally`.
 The synchronous adapter type `ReplaceFileAtomicSyncFileSystem` includes an
 optional `fchmodSync` method.
 
-The async interface already requires `open()`, whose `FileHandle` supplies `chmod()`, so injecting `node:fs` or another conforming adapter needs no new async member. The async temp owner consumes its retained handle before awaiting `close()` during publication handoff and terminal settlement: if a custom adapter releases the resource and then rejects, that rejection is reported without calling `close()` on the same retained handle again. If publication verification opened a replacement handle before the previous retained handle failed to close, the replacement receives one best-effort close attempt. On POSIX, `open()` must support no-follow directory descriptors as Node does. A custom synchronous filesystem that passes `mode`, numeric `dirMode`, or `preserveExistingMode` must supply `fchmodSync`; omission fails before any file or directory is created and never falls back to a pathname `chmod`. With `dirMode: "preserve"`, it may omit `fchmodSync` only if every parent already exists and no explicit file mode or file-mode preservation is requested; a missing parent fails before creation. Existing synchronous adapters that request none of those options may omit it; their parent is still opened and identity-checked through a no-follow directory descriptor. Injecting plain `node:fs` supports explicit file and directory modes. Copy fallback applies the file mode through its pinned destination descriptor as well, preserving exact modes despite the process umask.
+Async `open()` must supply `FileHandle.chmod()`. On POSIX support no-follow
+directory descriptors. The owner never retries a failed close. If handoff
+opened a replacement first, it gets one best-effort close.
 
-## See also
-
-- [`root()`](root.md) — when you want method-style writes with the boundary baked in.
-- [JSON files](json.md) — JSON/text helpers built on sibling-temp replacement.
-- [Temp workspaces](temp.md) — for staging-then-swap directory builds.
-- [Errors](errors.md) — code union for failures.
+Custom sync adapters need `fchmodSync` for explicit file modes, numeric POSIX
+directory modes or mode preservation. Missing support fails before creation.
+With `dirMode: "preserve"` omission also requires existing parents. Otherwise
+the parent still undergoes descriptor checks. Plain `node:fs` supports both
+modes. Pinned copy fallback applies exact file modes despite umask.

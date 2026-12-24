@@ -5,43 +5,35 @@ description: "Pin directory identities, fsync publication metadata, and durably 
 
 # Directory durability
 
-`@openclaw/fs-safe/durability` provides the directory side of crash-safe file
-publication. Flushing a file does not guarantee that its containing directory
-entry reached storage; callers that promise durable create, link, rename, or
-unlink operations must also synchronize the affected directory.
+Sync the directory after changing a name. Sync the file first if its contents
+must survive a crash. To create a directory and sync each new edge, use
+`ensureDurableDirectory`.
 
 ```ts
-import {
-  ensureDurableDirectory,
-  pinDirectory,
-} from "@openclaw/fs-safe/durability";
+import { ensureDurableDirectory } from "@openclaw/fs-safe/durability";
 
-const repository = await ensureDurableDirectory({
+const directory = await ensureDurableDirectory({
   directoryPath: "/srv/backups/sqlite",
   mode: 0o700,
 });
-
-const pinned = await pinDirectory(repository, { label: "backup repository" });
-try {
-  await publishSnapshot();
-  const outcome = await pinned.sync();
-  if (outcome.status === "unsupported") {
-    // Decide at the product boundary whether this platform can weaken the promise.
-  }
-} finally {
-  await pinned.close();
+if (directory.parentSync.status === "unsupported") {
+  throw new Error("Directory persistence unavailable");
 }
 ```
 
+| Need | Call | Options and defaults |
+| --- | --- | --- |
+| Sync an existing directory once | `syncDirectory` or `syncDirectorySync` | Path or receipt. `label` defaults to `"directory"`. |
+| Keep the same directory across a mutation | [pinDirectory](#pinned-directories) | Same inputs. Close in `finally`. |
+| Create missing directories | `ensureDurableDirectory` | Required `directoryPath`. Default Node mkdir mode subject to umask. Optional `create` and `expectedExistingIdentity`. |
+| Publish a completed file under a new name | [publishFileExclusive](#exclusive-file-publication) | Required `sourcePath`, `targetPath` and [strategy](#strategies). `onSyncFailure` defaults to `"rollback"`. |
+| Verify contents | [sha256File](#streaming-sha-256) or `sha256FileSync` | Unlimited bytes, no cancellation or substituted ranges by default. |
+
 ## Outcomes and failure semantics
 
-`syncDirectory()` and `PinnedDirectory.sync()` return:
-
-```ts
-type DirectorySyncOutcome =
-  | { status: "synced" }
-  | { status: "unsupported"; code?: string };
-```
+`synced` confirms the directory sync. `parentSync: { status: "not-needed" }`
+means there was no new edge to sync. `unsupported` can carry a platform
+`code`. Decide whether your application can accept it.
 
 POSIX synchronization failures propagate. Windows directory handles do not
 portably support `FlushFileBuffers`; the known unsupported error family is
@@ -76,19 +68,11 @@ Persistent unknown identity fails closed with `path-mismatch`, including on an
 otherwise usable directory. A failed preflight identity check never syncs the
 descriptor; a replacement discovered after sync still rejects the operation.
 
-`DirectoryReceipt.identity` remains a numeric Node `Stats` object for metadata
-compatibility. Its `exactIdentity` companion contains immutable bigint `dev`
-and `ino`, projected from the same observation. Library-created receipts and their identity objects retain a
-private exact snapshot; mutating their public fields cannot change the
-directory authorized by that snapshot. Each returned receipt owns a mutable
-numeric metadata copy. Later admissions retain the original metadata snapshot
-even if advisory fields such as mode or timestamps were edited; changed paths
-or identity components reject. Pass the receipt or its original
-identity object through to later operations to retain this evidence. When copying
-a receipt, preserve `exactIdentity`; pass it to `expectedExistingIdentity`. A copied
-numeric identity without its exact companion is accepted only when both components are
-safe integers and, on Windows, nonzero. Rounded or unknown caller identities
-fail with `path-mismatch` rather than authorizing a different directory.
+Keep the original directory receipt or its `identity` object. A private exact
+snapshot prevents edits to public numeric metadata from changing authority.
+Changed identity or path fails. If copying a receipt preserve immutable
+`exactIdentity`, including for `expectedExistingIdentity`. Bare copied numbers
+must be safe integers and nonzero on Windows.
 
 Caller-supplied receipts may use `DirectoryReceipt<BigIntStats>` with the result
 of `lstat(path, { bigint: true })`. `pinDirectory()`, `syncDirectory()`,
@@ -99,18 +83,19 @@ still expose numeric `Stats`, including working type predicates and Date
 properties. Bigint metadata is projected from the supplied observation, retaining
 fractional timestamps and the private exact device/inode identity.
 
-```ts
-import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
-import { syncDirectorySync, type DirectoryReceipt } from "@openclaw/fs-safe/durability";
+`pinDirectory` keeps a descriptor across your operation.
 
-const directoryPath = "/srv/backups/sqlite";
-const receipt: DirectoryReceipt<BigIntStats> = {
-  path: directoryPath,
-  realPath: realpathSync(directoryPath),
-  identity: lstatSync(directoryPath, { bigint: true }),
-};
-// Keep this receipt across the application's publication operation.
-const outcome = syncDirectorySync(receipt);
+```ts
+import { pinDirectory } from "@openclaw/fs-safe/durability";
+
+const pinned = await pinDirectory(directory);
+try {
+  await publishSnapshot();
+  const outcome = await pinned.sync();
+  if (outcome.status === "unsupported") throw new Error("Directory sync unavailable");
+} finally {
+  await pinned.close();
+}
 ```
 
 Call `close()` in `finally`. Closing is idempotent; using a closed pin fails.
@@ -150,10 +135,10 @@ that may exceed the numeric safe-integer range. An original library receipt's
 
 ## Exclusive file publication
 
-`publishFileExclusive()` materializes one file without clobbering an existing
-target. It pins the source with nonblocking `O_NOFOLLOW`, optionally verifies
-`expectedSourceIdentity`, tries a hardlink first, then synchronizes the target
-parent directory.
+`publishFileExclusive` pins a regular source without following the leaf or
+blocking on FIFOs. It verifies optional `expectedSourceIdentity` and requires
+any `parentReceipt` to match the resolved target's direct parent. Sync staged
+contents first. A link shares the inode, so keep the source immutable.
 
 Pass `expectedSourceIdentity` from `fs.stat(path, { bigint: true })` (or
 `fs.lstat`) for exact Windows file IDs. Unsafe Number components cannot prove
@@ -182,37 +167,9 @@ entry before namespace-alias admission. A caller-supplied `parentReceipt` must
 still name the resolved target parent and is not relaxed by this compatibility
 rule.
 
-For example, a backup archive is complete before publication. If directory
-sync fails, keeping that complete file is more useful than conditionally
-deleting it by pathname:
-
-```ts
-import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { publishFileExclusive } from "@openclaw/fs-safe/durability";
-
-try {
-  const result = await publishFileExclusive({
-    sourcePath: stagedArchive,
-    targetPath: finalArchive,
-    strategy: "link-or-copy",
-    onSyncFailure: "preserve",
-    parentReceipt: backupDirectory,
-  });
-  recordDurableBackup(result.exactIdentity, result.directorySync);
-} catch (error) {
-  if (
-    error instanceof FsSafeError &&
-    error.details?.phase === "directory-sync" &&
-    error.details.cleanup === "preserved"
-  ) {
-    recordCompleteButPossiblyNonDurableBackup(finalArchive, error.details);
-  } else {
-    throw error;
-  }
-}
-```
-
 ### Strategies
+
+Choose the strategy explicitly.
 
 | Strategy | Behavior | Native requirement |
 |---|---|---|
@@ -256,171 +213,14 @@ non-Linux platforms gain no fallback. If `linkat` returns `EPERM`, `EOPNOTSUPP`,
 count limits need not mean the entire filesystem lacks hard-link support.
 `link-required` and `link-or-copy` do not use `renameat2` and are unchanged.
 
-`"link-required"` propagates an unsupported hardlink failure.
-`"link-or-copy"` falls back only for `EACCES`, `EPERM`, `EXDEV`, `ENOTSUP`,
-`EOPNOTSUPP`, or `ENOSYS`; `isHardlinkFallbackError()` exposes that exact
-classifier, including Android/Termux hardlink permission refusals. A genuine
-permission denial still fails the fallback's exclusive target creation; `EEXIST`
-never permits fallback. The fallback copies from the pinned source into a `wx` target,
-fsyncs it, and fences source and target identity and content before reporting
-success. `parentReceipt`, when supplied, must name the target's direct parent.
+### Copy fallback
 
-With a native binding, the copy fallback first attempts a copy-on-write clone
-(`fclonefileat` on macOS, `FICLONE` on Linux), then Linux
-`copy_file_range`, and finally the existing JavaScript byte loop. Every route
-creates the target exclusively, applies mode `0o600` through its owned
-descriptor independently of the process umask, and goes through the same
-post-copy identity and SHA-256 fencing. Hashing uses an async
-native task when available, so large verification reads do not occupy the
-JavaScript event loop.
-
-On a clone-capable filesystem, publication of a large file becomes mostly a
-metadata operation: data blocks are shared copy-on-write until either file is
-modified. Clone support is filesystem- and mount-dependent, so callers must
-not infer durability or physical independence from timing; an unsupported
-clone or `copy_file_range` transparently continues down the fallback chain.
-
-## Recoverable atomic-replace fallback
-
-`replaceFileAtomic()` normally publishes a sibling temp with an atomic rename;
-file and directory synchronization are opt-in. Its permission-error copy fallback
-remains non-atomic even with opt-in `copyFallbackRestore: "restore-original"`.
-Recovery requires an explicit `maxRestoreBytes` budget and inspection of the
-`details.cleanup` receipt. See [Atomic writes](atomic.md#eperm-and-copy-fallback)
-for restoration limits, identity/authority refusals, and retained-inode semantics.
-
-## Streaming SHA-256
-
-`sha256File()` hashes either a pathname string or an already-open Node
-`FileHandle`. A backup verifier can pin the file itself, compare its size, and
-keep ownership of the handle:
-
-```ts
-import { open } from "node:fs/promises";
-import { sha256File } from "@openclaw/fs-safe/durability";
-
-const snapshot = await open(stagedArchive, "r");
-try {
-  const before = await snapshot.stat();
-  const hash = await sha256File(snapshot, { maxBytes: before.size });
-  if (hash.bytes !== before.size || hash.digest !== manifest.sha256) {
-    throw new Error("staged backup does not match its manifest");
-  }
-} finally {
-  await snapshot.close();
-}
-```
-
-The result is `{ bytes, digest }`, where `digest` is lowercase hexadecimal.
-The optional `Sha256FileOptions` argument supports `maxBytes`, `signal`, and `zeroRanges`.
-`maxBytes` accepts a non-negative safe integer (including zero), or
-`Infinity` for no limit, which is also the default. Oversized files reject with
-`FsSafeError("too-large")`; reads stay bounded to at most `maxBytes + 1` bytes,
-even if the file grows after its initial size check. Hashing never silently
-truncates to the limit.
-
-### Zero ranges
-
-`zeroRanges?: readonly ZeroRange[]` explicitly substitutes zeros for caller-selected
-`{ offset, length }` byte ranges without reading them. The digest and comparisons
-cover the substituted zeros, not the on-disk bytes in those ranges. Callers own
-the choice of ranges and must use the same ranges for every digest they compare.
-This is useful for SQLite's 512 lock bytes at offset 1 GiB: Windows byte-range
-locks are mandatory, so reading them while a connection holds an exclusive lock
-can fail with `EBUSY`.
-
-Offsets must be non-negative safe integers, lengths must be positive safe
-integers, and `offset + length` must be a safe integer. Invalid numeric ranges
-throw `RangeError` before file I/O. Ranges are copied, sorted, and merged,
-including adjacent and overlapping entries. Zeros stop at the observed EOF;
-ranges past EOF do not extend a digest or copy. Substituted extents rely on
-checked size metadata, so use this option with regular files whose reported
-size describes their contents. With nonempty ranges, observed size changes
-fail with `FsSafeError("path-mismatch")` before skipping a range
-or reporting success; this does not make concurrent in-place edits a snapshot.
-An absent or empty list preserves ordinary byte-for-byte behavior and native
-fast paths. A nonempty list uses JavaScript hashing or byte copying.
-
-`ZeroRange` is exported as a type from `/durability`, `/advanced`, and `/file-io`.
-`sameFileContentsSync()`, `copyFileDescriptorSync()`, `copyRootFileSync()`, and
-`createRootFileCopyBatchSync().copyFile()` accept the same option. Async
-`copyFileHandle()`, `copyFile()`, and `Root.copyIn()` do not accept it. No internal
-identity, publication, archive, copy, or durability verification opts into
-substituted bytes.
-
-Pass `signal` to cancel. A pre-aborted signal rejects before file I/O or native
-loading. In-flight cancellation is cooperative between reads and rejects with
-the signal's original reason only after the pending read or native task stops.
-Callers may close their handle after awaiting rejection; do not close it while
-the operation is pending. A signal can be shared by successive or concurrent
-hashes. Neither mode provides a snapshot of concurrently modified contents;
-callers requiring stable content must also fence identity and metadata.
-
-The handle overload never closes the caller's descriptor and uses positioned
-reads, so it does not alter the descriptor's current offset. The path overload
-rejects symbolic links and non-regular files, compares lossless bigint identities
-from the pre-open pathname inspection to the opened descriptor and from that
-descriptor to the current pathname, and closes its own handle. All identity
-checks complete before any JavaScript or native hashing. Each inspection allows
-one bounded retry for unknown Windows identity components, retaining known
-components and rejecting known differences immediately. Persistent unknown
-identity fails closed with `path-mismatch`, even for benign files: this trades
-availability for verifiable identity. Retries inspect the same descriptor or
-pathname without reopening the file and repeat the symlink and file-type checks.
-POSIX opens are nonblocking, so a raced FIFO or device is rejected after
-descriptor inspection rather than waiting for a writer.
-
-A pathname hash reports failure to close its owned descriptor after successful
-hashing. If hashing, admission, or cancellation already failed, that original
-failure remains primary even when close also fails. This also applies to
-`sha256FileSync()`; borrowed handles and descriptors remain caller-owned.
-
-With no zero ranges and an active optional binding, hashing runs as an async
-native task and does not occupy the JavaScript event loop with digest updates.
-With native mode
-`off`, or in `auto` when no binding loads, the fallback performs asynchronous
-positioned reads in chunks of up to 256 KiB but updates Node's `Hash` on the JavaScript
-thread. Both paths stream bounded buffers rather than loading the file into memory.
-Without zero ranges, the fallback sizes its scratch buffer to small files and
-grows it if a stale size hint is exceeded, while still probing for actual EOF
-and byte-limit overflow.
-Native mode `require` keeps its usual fail-closed loader semantics.
-On Windows, pathname hashing can read through its privately owned handle
-without reopening it. Hashing a caller-owned handle still uses an independent
-reader to preserve the caller's position.
-
-### Synchronous hashing
-
-`sha256FileSync()` accepts a pathname or a borrowed numeric file descriptor and
-returns the same `{ bytes, digest }` result. It shares `Sha256FileOptions`,
-including the default unlimited byte budget and `too-large` errors for growth
-beyond `maxBytes`. It always reads from offset zero with bounded positional
-`readSync` calls and leaves a borrowed descriptor open at its original position.
-Path inputs use the same regular-file, final-symlink, nonblocking-open, and exact
-bigint admission checks described above, then close their owned descriptor.
-These checks do not provide ancestor confinement or a snapshot of concurrent edits.
-
-```ts
-import { closeSync, openSync } from "node:fs";
-import { sha256FileSync } from "@openclaw/fs-safe/durability";
-
-const fd = openSync(stagedArchive, "r");
-try {
-  const hash = sha256FileSync(fd, { maxBytes: manifest.sizeBytes });
-  if (hash.bytes !== manifest.sizeBytes || hash.digest !== manifest.sha256) {
-    throw new Error("staged backup does not match its manifest");
-  }
-} finally {
-  closeSync(fd);
-}
-```
-
-The synchronous API uses Node's crypto implementation in every native mode,
-including `require`; it never loads a native binding. It blocks the calling
-thread until hashing finishes or throws. A pre-aborted signal fails before I/O,
-and synchronous signal changes are checked between operations with the original
-reason preserved. Timers and other JavaScript callbacks cannot run while the
-hash is executing; use `sha256File()` when responsive cancellation is needed.
+`isHardlinkFallbackError` allows `link-or-copy` to try copying only for
+`EACCES`, `EPERM`, `EXDEV`, `ENOTSUP`, `EOPNOTSUPP` or `ENOSYS`. Real creation
+denials still fail. `EEXIST` never permits fallback. The exclusive copy uses
+the pinned source, sets `0600` by descriptor regardless of umask, syncs the
+file and checks source and target identities and SHA-256. Clones can share
+physical storage. See [native publication](native.md#publication-and-hashing).
 
 ## Publication failure receipts
 
@@ -474,60 +274,129 @@ from the retained target descriptor and grants no continuing pathname authority.
 
 ### Directory-sync failure policy
 
-`onSyncFailure` applies only after target creation and content/identity fencing
-have succeeded but synchronizing the containing directory throws:
+Only a thrown directory sync failure after content and identity checks
+activates `onSyncFailure`. `unsupported` is a successful publication outcome.
+
+| Policy | Result on a thrown sync failure |
+| --- | --- |
+| `"rollback"` | Default. Attempt unlink only for the same created identity. Check `cleanup`. |
+| `"preserve"` | Keep the complete file. The receipt includes `targetCreated: true`, identity and `cleanup: "preserved"`. |
+| Either with `rename-noreplace` | Preserve after successful rename or fallback link. This can be the only remaining name. |
+
+The error includes `directorySync: { status: "failed", code? }`. Neither the
+preserved name nor a rollback deletion has proven persistence. Use the receipt
+to decide recovery. A single publication cannot implement a multi-file commit.
+For atomic replacement recovery see [copy fallback](atomic.md#eperm-and-copy-fallback).
+
+## Streaming SHA-256
+
+`sha256File()` hashes either a pathname string or an already-open Node
+`FileHandle`. A backup verifier can pin the file itself, compare its size, and
+keep ownership of the handle:
 
 ```ts
-type PublishFileExclusiveSyncFailurePolicy = "rollback" | "preserve";
+import { open } from "node:fs/promises";
+import { sha256File } from "@openclaw/fs-safe/durability";
+
+const snapshot = await open(stagedArchive, "r");
+try {
+  const before = await snapshot.stat();
+  const hash = await sha256File(snapshot, { maxBytes: before.size });
+  if (hash.bytes !== before.size || hash.digest !== manifest.sha256) {
+    throw new Error("staged backup does not match its manifest");
+  }
+} finally {
+  await snapshot.close();
+}
 ```
 
-A returned `{ status: "unsupported", code? }` is an explicit successful
-publication outcome, not a thrown sync failure, so this option does not rewrite
-or clean up that target.
+The result is `{ bytes, digest }`, where `digest` is lowercase hexadecimal.
+The optional `Sha256FileOptions` argument supports `maxBytes`, `signal`, and `zeroRanges`.
+`maxBytes` accepts a non-negative safe integer (including zero), or
+`Infinity` for no limit, which is also the default. Oversized files reject with
+`FsSafeError("too-large")`; reads stay bounded to at most `maxBytes + 1` bytes,
+even if the file grows after its initial size check. Hashing never silently
+truncates to the limit.
 
-- `rollback` is the default. fs-safe removes the target only if its current
-  identity still matches the file created by this call. A replacement is never
-  removed. The error reports `cleanup: "removed"`, `"preserved"`, or
-  `"unknown"` and `directorySync: { status: "failed", code? }`.
-- `preserve` never attempts that unlink. The error reports
-  `targetCreated: true`, `cleanup: "preserved"`, the created identity, and the
-  failed directory-sync outcome. The file is complete and fenced, but its
-  directory entry is not proven crash-durable.
+Pass `signal` to cancel. A pre-aborted signal rejects before file I/O or native
+loading. In-flight cancellation is cooperative between reads and rejects with
+the signal's original reason only after the pending read or native task stops.
+Callers may close their handle after awaiting rejection; do not close it while
+the operation is pending. A signal can be shared by successive or concurrent
+hashes. Neither mode provides a snapshot of concurrently modified contents;
+callers requiring stable content must also fence identity and metadata.
 
-Choose `rollback` when the pathname must mean “durably committed” and a failed
-commit should disappear from the live process view. Choose `preserve` when the
-payload itself remains valuable—backup archives are the common case—and the
-caller can record, retry, or independently validate durability. Neither choice
-can make a failed directory sync succeed: rollback deletion is also not proven
-durable, and a preserved name may disappear after a crash. Always use the
-typed receipt rather than inferring ownership from `exists()`.
+The handle overload never closes the caller's descriptor and uses positioned
+reads, so it does not alter the descriptor's current offset. The path overload
+rejects symbolic links and non-regular files, compares lossless bigint identities
+from the pre-open pathname inspection to the opened descriptor and from that
+descriptor to the current pathname, and closes its own handle. All identity
+checks complete before any JavaScript or native hashing. Each inspection allows
+one bounded retry for unknown Windows identity components, retaining known
+components and rejecting known differences immediately. Persistent unknown
+identity fails closed with `path-mismatch`, even for benign files: this trades
+availability for verifiable identity. Retries inspect the same descriptor or
+pathname without reopening the file and repeat the symlink and file-type checks.
+POSIX opens are nonblocking, so a raced FIFO or device is rejected after
+descriptor inspection rather than waiting for a writer.
 
-`rename-noreplace` always preserves its target after a successful rename or fallback link,
-because removing it would discard the source's only remaining name; its typed
-failure receipt makes that explicit regardless of `onSyncFailure`.
+A pathname hash reports failure to close its owned descriptor after successful
+hashing. If hashing, admission, or cancellation already failed, that original
+failure remains primary even when close also fails. This also applies to
+`sha256FileSync()`; borrowed handles and descriptors remain caller-owned.
 
-`"rename-noreplace"` requires the native helper and moves the
-source to the target without replacement, with the Linux `auto` fallback limits
-described above. A collision is reported as `EEXIST` for atomic rename or
-`already-exists` for its Linux fallback, both files remain
-unchanged, and a successful call returns
-`method: "rename-noreplace"` after synchronizing the source and target parent
-directories. Unlike the link/copy strategies, success consumes `sourcePath`.
+Without zero ranges the optional native task handles digest work off-thread.
+Fallback uses positioned reads up to 256 KiB, checks actual EOF even after a
+stale size hint and hashes on the JavaScript thread. Native `require` still
+refuses absent support. Windows uses an independent reader for borrowed
+handles to preserve position.
 
-## Scope
+### Zero ranges
 
-These primitives establish path identity and filesystem synchronization. One
-`publishFileExclusive()` call is one no-clobber file materialization, not a
-retention policy, multi-file transaction, or application commit protocol. They
-do not decide application commit protocols, marker formats, permission policy,
-or whether an unsupported platform is acceptable. Keep those decisions at the
-owning product boundary.
+`zeroRanges?: readonly ZeroRange[]` explicitly substitutes zeros for caller-selected
+`{ offset, length }` byte ranges without reading them. The digest and comparisons
+cover the substituted zeros, not the on-disk bytes in those ranges. Callers own
+the choice of ranges and must use the same ranges for every digest they compare.
+This is useful for SQLite's 512 lock bytes at offset 1 GiB: Windows byte-range
+locks are mandatory, so reading them while a connection holds an exclusive lock
+can fail with `EBUSY`.
 
-## See also
+Offsets must be non-negative safe integers, lengths must be positive safe
+integers, and `offset + length` must be a safe integer. Invalid numeric ranges
+throw `RangeError` before file I/O. Ranges are copied, sorted, and merged,
+including adjacent and overlapping entries. Zeros stop at the observed EOF;
+ranges past EOF do not extend a digest or copy. Substituted extents rely on
+checked size metadata, so use this option with regular files whose reported
+size describes their contents. With nonempty ranges, observed size changes
+fail with `FsSafeError("path-mismatch")` before skipping a range
+or reporting success; this does not make concurrent in-place edits a snapshot.
+An absent or empty list preserves ordinary byte-for-byte behavior and native
+fast paths. A nonempty list uses JavaScript hashing or byte copying.
 
-- [Migrating to 0.5](migrating-to-0.5.md) — choosing a publication policy during upgrade.
-- [Native architecture](native.md) — clone/copy/hash mechanisms and fallback guarantees.
-- [Errors](errors.md) — typed operational failure handling.
+`ZeroRange` is exported as a type from `/durability`, `/advanced`, and `/file-io`.
+`sameFileContentsSync()`, `copyFileDescriptorSync()`, `copyRootFileSync()`, and
+`createRootFileCopyBatchSync().copyFile()` accept the same option. Async
+`copyFileHandle()`, `copyFile()`, and `Root.copyIn()` do not accept it. No internal
+identity, publication, archive, copy, or durability verification opts into
+substituted bytes.
+
+### Synchronous hashing
+
+`sha256FileSync()` accepts a pathname or a borrowed numeric file descriptor and
+returns the same `{ bytes, digest }` result. It shares `Sha256FileOptions`,
+including the default unlimited byte budget and `too-large` errors for growth
+beyond `maxBytes`. It always reads from offset zero with bounded positional
+`readSync` calls and leaves a borrowed descriptor open at its original position.
+Path inputs use the same regular-file, final-symlink, nonblocking-open, and exact
+bigint admission checks described above, then close their owned descriptor.
+These checks do not provide ancestor confinement or a snapshot of concurrent edits.
+
+The synchronous API uses Node's crypto implementation in every native mode,
+including `require`; it never loads a native binding. It blocks the calling
+thread until hashing finishes or throws. A pre-aborted signal fails before I/O,
+and synchronous signal changes are checked between operations with the original
+reason preserved. Timers and other JavaScript callbacks cannot run while the
+hash is executing; use `sha256File()` when responsive cancellation is needed.
 
 ## Existing Windows file retirement
 
