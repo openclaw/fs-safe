@@ -6,6 +6,8 @@ on:
       - ".github/workflows/compiler-qualification.yml"
       - "scripts/compiler*qualification.mjs"
       - "scripts/prepack-build.mjs"
+      - "scripts/bundle-runtime.mjs"
+      - "scripts/built-internals.mjs"
       - "scripts/installed-consumer-check.mjs"
       - "test/compiler-platform-qualification.test.ts"
   workflow_dispatch:

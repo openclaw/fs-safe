@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { root } from "../../dist/root.js";
-import { configureFsSafeNative } from "../../dist/native-config.js";
+import { configureFsSafeNative } from "../../dist/config.js";
 
 configureFsSafeNative({ mode: "require" });
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), "fs-safe-write-fds-"));

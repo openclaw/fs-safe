@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  copyFileSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -68,6 +69,8 @@ try {
   const expected = new Set([
     "CHANGELOG.md",
     "dist/archive-parser.wasm",
+    "dist/watch-io-worker.js",
+    "dist/owner-dacl-batch-worker.js",
     ...WINDOWS_COMMAND_ASSETS.map((name) => `dist/${name}`),
     "docs/assets/readme-banner.jpg",
     "LICENSE",
@@ -112,18 +115,11 @@ try {
     }
   }
 
-  const specifiers = Object.keys(pkg.exports)
-    .filter((subpath) => subpath !== "./package.json")
-    .map((subpath) => (subpath === "." ? pkg.name : `${pkg.name}/${subpath.slice(2)}`));
-  execFileSync(
-    process.execPath,
-    [
-      "--input-type=module",
-      "--eval",
-      `await Promise.all(${JSON.stringify(specifiers)}.map((specifier) => import(specifier)));`,
-    ],
-    { cwd: workdir, stdio: "pipe" },
-  );
+  const smoke = "entry-state-package-smoke.mjs";
+  copyFileSync(join(import.meta.dirname, smoke), join(workdir, smoke));
+  execFileSync(process.execPath, [smoke], {
+    cwd: workdir, stdio: "inherit", env: { ...npmEnv, NODE_ENV: "test", FS_SAFE_NATIVE_MODE: "auto" },
+  });
   const guestSmokeArgs = [join(import.meta.dirname, "guest-package-smoke.mjs"), workdir];
   if (values["guest-cross-device"]) guestSmokeArgs.push("--cross-device");
   execFileSync(process.execPath, guestSmokeArgs, {

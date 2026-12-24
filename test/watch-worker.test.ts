@@ -13,7 +13,7 @@ it.skipIf(!!process.versions.bun || !!process.versions.deno)("keeps compiled wat
     import path from "node:path";
     import { root } from "./dist/root.js";
     import { watch } from "./dist/watch.js";
-    import { rootHandleContext } from "./dist/root-handle-context.js";
+    import { rootHandleContext } from "./dist/internal.js";
     import { createWatchIo, watchGuard, watchAssert, watchStats, watchLookup, enableWatchIoDiagnostics, watchIoMetrics } from "./dist/watch-io.js";
     const directory = await fsp.realpath(await fsp.mkdtemp(path.join(os.tmpdir(), "watch-worker-")));
     let owner;
@@ -104,7 +104,7 @@ it.skipIf(!!process.versions.bun || !!process.versions.deno)("rejects an ancesto
     import os from "node:os";
     import path from "node:path";
     import { root } from "./dist/root.js";
-    import { rootHandleContext } from "./dist/root-handle-context.js";
+    import { rootHandleContext } from "./dist/internal.js";
     import { createWatchIo, watchRootCurrent } from "./dist/watch-io.js";
     const base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "watch-above-root-")));
     await fs.mkdir(path.join(base, "parent", "root"), { recursive: true });
