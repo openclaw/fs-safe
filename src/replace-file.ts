@@ -214,9 +214,8 @@ function* replace(
     yield* prepareDirectoryMode(io, { dirPath: dir, mode: dirMode, mutation, allowDrvfsRenameRecovery });
     tempOwner.start();
     const sync = options.syncTempFile === true;
-    const native = defaultFs && sync && !syncParent && expectedHash === undefined ? darwinFlush() : undefined;
-    const parentSync = native && options.syncParentDir;
-    const flush = parentSync ? native : undefined;
+    const flush = process.platform === "darwin" && defaultFs && sync && !syncParent && expectedHash === undefined &&
+      !options.beforeRename && options.syncParentDir ? darwinFlush() : undefined;
     const stage = yield* writeTempFile(io, {
       tempPath,
       content: options.content,
@@ -250,7 +249,7 @@ function* replace(
     if (syncParent) {
       yield* wait(syncParent(dir));
       didSyncParent = true;
-    } else if (native ? parentSync : options.syncParentDir) {
+    } else if (flush || options.syncParentDir) {
       yield* syncDirectoryBestEffort(io, dir, result.method === "rename" ? flush : undefined, stage);
       didSyncParent = true;
     }

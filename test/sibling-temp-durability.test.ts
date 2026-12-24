@@ -65,10 +65,9 @@ itPosix.each([undefined, 0, 0o600])("retains producer mode or applies explicit m
   const open = fs.open.bind(fs);
   const rename = fs.rename.bind(fs);
   const binding = process.platform === "darwin" ? getNativeBinding() : undefined;
-  const flush = binding?.flushDarwin;
-  if (binding && flush) vi.spyOn(binding, "flushDarwin").mockImplementation((fd, full) => {
+  if (binding?.flushDarwin) vi.spyOn(binding, "flushDarwin").mockImplementation(async fd => {
     operations.push(fsSync.fstatSync(fd).isFile() ? "file-sync" : "parent-sync");
-    return flush(fd, full);
+    return true;
   });
   let retained = -1;
   let stageOpens = 0;
