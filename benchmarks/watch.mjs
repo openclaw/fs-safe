@@ -6,28 +6,6 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 
-export async function registerWatch({ api, workspace, register, contract }) {
-  if (typeof api.watch !== "function") return;
-  const directory = path.join(workspace, "watch-lifecycle");
-  await fs.mkdir(directory);
-  const root = await api.root(directory);
-  const initial = api.watch(root, { mode: "poll", scopes: [], onInvalidate() {} });
-  try { contract("WatchSubscription", initial); await initial.ready; }
-  finally { await initial.close(); }
-  register("watch/poll-lifecycle", async () => {
-    const owner = api.watch(root, { mode: "poll", scopes: [{ path: "", kind: "tree" }], onInvalidate() {} });
-    try {
-      await owner.ready;
-      await owner.setScopes([{ path: "file", kind: "entry" }]);
-      await owner.reconcile();
-      assert.equal(owner.health().state, "ready");
-    } finally { await owner.close(); }
-    await owner[Symbol.asyncDispose]();
-    assert.equal(owner.health().directories, 0);
-  }, { covers: ["watch", "WatchSubscription.setScopes", "WatchSubscription.reconcile", "WatchSubscription.health", "WatchSubscription.close", "WatchSubscription.[Symbol.asyncDispose]"],
-    workloadSemantics: "Guarded polling lifecycle and joined retirement; no event-throughput claim." });
-}
-
 // Standalone steady-state probe; setup/admission is excluded from each sample.
 export async function measureIdleWatch({ api, directories, mode, ticks = 3, intervalMs = 20, trace = false }) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-watch-idle-"));
@@ -109,6 +87,8 @@ export async function measureIdleWatch({ api, directories, mode, ticks = 3, inte
     });
     try { await owner.ready; await done; }
     finally { clearTimeout(timeout); }
+    assert(owner.health().directories >= directories, "Incomplete watch tree");
+    assert.equal(samples.length, ticks);
     return { requestedDirectories: directories, directories: owner.health().directories,
       mode: owner.health().mode, platform: process.platform, node: process.version,
       load: os.loadavg(), cpus: os.availableParallelism(), samples };

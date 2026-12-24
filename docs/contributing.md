@@ -344,10 +344,10 @@ Ratios divide fs-safe time by raw Node time; smaller is faster. The A/A row and 
 
 ### Method benchmarks
 
-`pnpm benchmark:methods` measures the callable library surface against synthetic
-fixtures and fails on uncovered exports or returned methods. See the
-[benchmark guide](https://github.com/openclaw/fs-safe/tree/main/benchmarks) for native/fallback runs, per-call
-timings, exclusions, and comparison methodology. Run `pnpm build` first.
+After `pnpm build`, run `pnpm benchmark:methods` for a focused set of Root,
+lock, tree and archive workloads. See the
+[benchmark guide](https://github.com/openclaw/fs-safe/tree/main/benchmarks)
+for filtering and comparing two builds.
 
 ### Real TAR producers
 

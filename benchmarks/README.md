@@ -35,8 +35,13 @@ for the two revisions, table and samples.
 ## Focused workloads
 
 - `pnpm benchmark:methods --mode off --iterations 1 --samples 1 --warmup 0`
-  runs the CI smoke check. Use `--filter copyTree/ --copy-shape nested --copy-files 1000 --copy-concurrency 1,4`
-  for a larger tree. Use `--json methods.json` to keep microseconds per call.
+  runs CI's checked Root reads and writes, lock acquisition and release,
+  1,000-file walks, tree copies and 100-file TAR, gzip and ZIP extractions.
+  Use `--compare-dist ../base/dist --samples 6 --json methods.json` to alternate
+  two builds and record microseconds per call. Filter with `--filter extractArchive/`
+  or try `--filter copyTree/ --copy-shape nested --copy-files 1000 --copy-concurrency 1,4`.
+- `node benchmarks/clone.mjs SOURCE DESTINATION_PARENT 3 auto` compares worker
+  counts on your own immutable tree. It keeps the copies for inspection.
 - `node benchmarks/plugin-source-capture.mjs ../base/dist/advanced.js`
   copies and hashes 6,000 synthetic plugin files, comparing individual and
   batched copies with the baseline.
