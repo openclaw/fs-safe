@@ -1,66 +1,123 @@
 # Temp workspaces
 
-`@openclaw/fs-safe/temp` is the stable temp surface: private temp **workspaces** with auto-cleanup plus the secure per-user temp root the helpers default to.
+Use `withTempWorkspace` for scratch files that should disappear when a job
+finishes. Supply a private parent. To pick one under the system temp directory,
+call `resolveSecureTempRoot` first.
 
 ```ts
-import {
-  tempWorkspace,
-  withTempWorkspace,
-  tempWorkspaceSync,
-  withTempWorkspaceSync,
-  resolveSecureTempRoot,
-} from "@openclaw/fs-safe/temp";
+import { resolveSecureTempRoot, withTempWorkspace } from "@openclaw/fs-safe/temp";
+
+const rootDir = resolveSecureTempRoot({ fallbackPrefix: "my-app" });
+const bytes = await withTempWorkspace({ rootDir, prefix: "build-" }, async ws => {
+  await ws.writeText("input.txt", "data");
+  return await ws.read("input.txt");
+});
 ```
+
+| Need | Use |
+| --- | --- |
+| Cleanup after success or failure | `withTempWorkspace` or `withTempWorkspaceSync` |
+| Inspect the cleanup result or keep several files across calls | [tempWorkspace](#tempworkspace) or `tempWorkspaceSync` |
+| Give a producer one temporary pathname | [withTempFile](#withtempfile) or [tempFile](#tempfile) from the advanced entry |
+| Publish output under a final name | [Sibling temp writes](#sibling-temp-writes) |
 
 ## Private temp workspaces
 
-A private workspace is a uniquely named directory under a caller-provided temp
-root. The default requested mode is `0o700`. Calling `cleanup()` or leaving an
-`await using` scope moves an unchanged workspace through a private quarantine
-before removal. Descriptor-bounded cleanup prevents recursive traversal of
-substitutions; the compatible JavaScript fallback has the narrower race
-contract documented below.
+| Workspace option | Default | How to choose |
+| --- | --- | --- |
+| `rootDir` | Required | A trusted parent, never shared `/tmp` itself. |
+| `prefix` | Required | Sanitized before adding a unique suffix. |
+| `dirMode` | `0o700` | New workspace only. POSIX rejects group or world write. `"preserve"` uses the default. |
+| `mode` | `0o600` | Mode for file writes. |
+| `cleanupSafety` | `"compatible"` | Choose `"require-bounded"` to refuse pathname-recursive cleanup. Native `require` alone allows compatible fallback here. |
+| `trustedWritableAncestors` | Empty | Only for [externally isolated ancestors](#externally-isolated-ancestors). |
 
-On POSIX, workspace creation verifies the supplied root and its canonical
-ancestors before creating a child. The supplied root must be owned by the
-effective user and must not be group/world writable, even with the sticky bit.
-Use a private per-user directory rather than supplying a shared `/tmp` directly.
-Ancestors must be owned by the effective user or root; group/world-writable
-ancestors must have the sticky bit. Foreign-owned directories and non-sticky writable ancestors reject
-with `not-owned` or `insecure-permissions`; unavailable effective-user identity
-rejects with `permission-unverified`. Existing supplied directories keep their
-permissions. Missing root components are created at `0o700` and initialized
-from their first exact security snapshot; if a restrictive umask changes that
-mode, correction uses a verified directory descriptor.
-An initial mode-descriptor admission error is preserved if closing that rejected
-descriptor also fails; close failures after successful admission remain reportable.
+### Errors and cleanup results
 
-These rules apply equally to effective UID 0: root-owned `0700` or `0755` temp
-roots beneath root-owned sticky `1777` `/tmp` are accepted. Passing `/tmp` itself
-as `rootDir` is rejected because the workspace root must be private. Permission
-and ownership errors name the rejected directory (including an unsafe ancestor),
-the observed mode or owner UID, the expected property, and a recovery path.
-Prefer `resolveSecureTempRoot()` or a dedicated directory owned by the effective
-user with mode `0700`. For a non-sticky writable ancestor, have its administrator
-restore appropriate permissions (`1777` for shared system temp) or move the root
-under trusted ancestry. Do not make shared `/tmp` private or take ownership of
-another user's directory. A caller's preferred root takes precedence over
-`TMPDIR`; changing `TMPDIR` only changes the resolver's fallback location.
+`not-owned` and `insecure-permissions` identify the offending directory, observed
+owner or mode and expected policy. Move the root or have an administrator
+restore safe ancestry. Don't take over another user's directory or make
+shared system temp private. Unknown effective UID gives `permission-unverified`.
+Unavailable required cleanup support gives `helper-unavailable`.
+
+A workspace read reports `not-file` for non-regular targets and distinguishes
+`not-found`, `hardlink` and `symlink`. Operational `read-failed` errors carry
+the Node error in `cause`.
+
+### `tempWorkspace`
+
+Use manual cleanup in `finally` for an audit or retention decision.
+Scoped helpers and disposal ignore the returned status.
+
+```ts
+const workspace = await tempWorkspace({ rootDir: "/var/lib/app/tmp", prefix: "restore-" });
+try {
+  await restoreInto(workspace.dir);
+} finally {
+  const cleanup = await workspace.cleanup();
+  if (cleanup === "identity-mismatch") {
+    alertOperator("restore workspace path was replaced; replacement preserved");
+  } else if (cleanup === "indeterminate") {
+    alertOperator("restore workspace cleanup could not establish safe completion; inspect retained entries");
+  }
+}
+```
+
+| Result | Meaning |
+| --- | --- |
+| `"removed"` | Removed successfully. Later calls return `"missing"` even if the name reappears. |
+| `"missing"` | The workspace was absent. |
+| `"identity-mismatch"` | The public name changed under a stable parent. Cleanup preserved the replacement. |
+| `"indeterminate"` | Ownership or completion is uncertain. Inspect retained artifacts under exclusive authority. |
+
+Other results stay stable. Compatible recursive removal propagates even falsy
+thrown values. The next call returns `"indeterminate"` without retry. A terminal
+descriptor-close error can take precedence. Cleanup never repairs permissions.
+Restrictive modes and inaccessible descendants can prevent either strategy
+from finishing.
+
+### Workspace files
+
+`dir` names the directory and `path(name)` resolves a leaf. `write` accepts text
+or a `Uint8Array`. `writeText` and `writeJson` (optional `trailingNewline`)
+also return the written path. `read` returns a Buffer. Only async workspaces
+have `copyIn(name, absoluteSource)` for guarded atomic import.
+`store` is a private [FileStore](file-store.md) view, or `FileStoreSync` for
+sync callers. The workspace owns cleanup. Use `await using` or sync `using`
+for disposal when you can ignore the status.
+
+Both factories return `exactIdentity` alongside numeric `identity`. Compare the
+bigint receipt. Editing either cannot change cleanup authority.
+
+On Windows, caller-provided workspace roots and workspace leaf names reject
+NTFS alternate-stream and directory-index namespace spellings before directory
+creation or file access. The lower-level temp and sibling helpers apply the
+same admission to supplied roots, sibling directories, and callback-selected
+final paths. Prefixes and `tempFile()` filenames keep their documented
+sanitization behavior; ordinary colon-bearing POSIX roots and leaf names remain
+valid.
+
+### Choosing a root
+
+POSIX verifies the supplied root and all canonical ancestors, including for
+UID 0. The root must belong to the effective user and forbid group and world
+write even with sticky set. For example, root can use its own `0700` or `0755`
+directory under root-owned sticky `1777` system temp. Existing permissions
+stay unchanged. Missing components get `0700`. Corrections after umask use a
+verified descriptor. Initial admission errors survive a simultaneous close
+failure. Close errors after admission propagate.
+
+Ancestors must belong to the effective user or root and need sticky protection
+if group or world writable. The platform exceptions below apply to ancestors
+only. Windows callers must supply trusted ACLs for ancestors, root and children.
+Windows checks identity but neither enforces POSIX modes nor applies chmod.
 
 ### Externally isolated ancestors
 
-When a deployment excludes untrusted writers through external isolation, it
-can pass `trustedWritableAncestors` to allow group/world-write on exact named
-ancestors without sticky protection. For example, an isolated volume mounted
-at `/sandbox` can contain a private temp root:
-
-Untrusted processes, including same-UID model tools, terminal sessions, and
-worker subprocesses, must not be able to rename or recreate the trusted
-ancestry. Otherwise, later workspace reads or writes may target replacement
-directories. Private root/child permissions and `cleanupSafety: "require-bounded"`
-do not prevent redirected I/O. A volume dedicated to one workload is insufficient
-if untrusted processes inside that workload can mutate this ancestry. Isolation
-must hold from admission through the completion of workspace use and cleanup.
+Only use `trustedWritableAncestors` from trusted deployment configuration.
+Exclude every untrusted writer, including same-UID tools and subprocesses,
+from renaming or recreating the ancestry throughout use and cleanup. Private
+modes, a dedicated volume and bounded cleanup cannot prevent redirected I/O.
 
 ```ts
 await withTempWorkspace({
@@ -78,24 +135,11 @@ are rejected. Matching is exact, not recursive or by prefix. The list is copied
 at admission, and omitted or empty lists keep the default policy. All four
 workspace helpers accept the option; it does not configure other fs-safe APIs.
 
-Only the matching ancestor's writable-mode requirement changes. Ownership,
-directory type, path and identity checks, and private root/child permissions
-still apply, even if the private root is listed. Windows ACL requirements are
-unchanged. This option does not establish isolation: the caller must ensure
-that untrusted writers cannot replace directories through the trusted ancestor for
-the workspace's lifetime. Obtain the list from trusted deployment configuration,
-not workspace contents or untrusted requests.
-
-The first ancestor writable-mode check bypassed through this option emits a
-`FS_SAFE_TRUSTED_WRITABLE_ANCESTOR` warning through Node's warning event, once
-per process and without paths. An unused entry or a directory already accepted
-by the strict policy emits no such warning. The warning reports reliance on
-external isolation; it does not verify that isolation or guarantee that the
-remaining workspace admission checks succeed.
-
-See the [isolation reference](temp-isolation-reference.md) for a reproducible
-Linux configuration and adversarial lifetime proof. Its result applies only
-to the tested configuration; other deployments must establish equivalent isolation.
+Only the ancestor write-bit check changes. Ownership, directory type, identity,
+Windows ACL requirements and private root and child rules still apply.
+The first actual bypass emits `FS_SAFE_TRUSTED_WRITABLE_ANCESTOR` once per
+process without paths. The warning proves neither isolation nor final admission.
+See the [tested Linux configuration](temp-isolation-reference.md).
 
 ### Platform and identity checks
 
@@ -110,173 +154,56 @@ multi-user UID offsets). Android reserves those groups for the system or the
 same app identity. Unknown group membership fails closed for system-owned
 group-writable ancestors. World-write still needs sticky protection.
 
-This admits Termux's system-owned `/data` and `/data/data` at `0771` and its
-app-owned `files` ancestor at `0771`, without allowing another app or an
-untrusted writable group to replace the next child. Canonical ancestors are
-rechecked through `/`; symlink/type and identity checks remain in force. The
-supplied temp root and created workspace must still be owned by the effective
-user and reject **all** group/world write, including these Android groups and
-sticky directories. No Android native-addon or Linux user-namespace assumption
-is made by this policy.
+On Linux, non-identity UID and GID maps can admit ancestors with both unmapped
+overflow IDs, including sticky host temp under systemd `PrivateUsers`. This
+trusts unmapped host owners who can rename children. It does not establish
+root ownership. Mapped foreign owners still fail. Admission and replay recheck
+both maps and mapped-owner exclusions. Without evidence the normal policy
+applies. The first use emits `FS_SAFE_UNMAPPED_TEMP_ANCESTOR` without paths.
 
-On Linux, non-identity `/proc/self/uid_map` and `/proc/self/gid_map` evidence
-permits ancestors whose UID and GID equal unmapped kernel overflow IDs,
-provided the same ancestor mode checks pass.
-These owners are classified as **unmapped**, not verified root owners:
-[Linux maps all unmapped owners to overflow IDs](https://man7.org/linux/man-pages/man7/user_namespaces.7.html).
-Supporting systemd user services with `PrivateUsers=true` therefore trusts the
-host directory hierarchy against unmapped host peers who own an ancestor and
-can rename it. Sticky world-writable ancestors remain admitted because host
-`/tmp` and `PrivateTmp` appear unmapped under `PrivateUsers`; refusing them would
-disable the default system-temp layout even with a private per-user leaf root.
-An unmapped host owner of such a sticky ancestor could rename its children,
-but a normal host's `/tmp` is root-owned by construction. Mapped foreign owners
-still reject, and this exception never applies to the supplied root or newly
-created workspace. Both maps and mapped-owner exclusions are checked afresh
-whenever admission relies on unmapped ownership, including identity replay;
-unavailable namespace evidence leaves admission unchanged.
-The first admitted unmapped ancestor emits `FS_SAFE_UNMAPPED_TEMP_ANCESTOR`
-through Node's warning event. The warning contains no caller paths.
+Existing root aliases are canonicalized. Creation rechecks ancestry and parent
+after probing, then verifies child name and no-follow descriptor, type, owner,
+private bits and complete mode before registering cleanup. Linux and macOS
+accept numeric identity only when exact. Malformed or mismatched observations
+fail closed. Mode correction uses the descriptor. Unverified children remain.
 
-Existing canonical-root discovery retains immutable exact identity; parent retention is provisional until,
-after any native probe, creation validates complete ancestry, rechecks the root, and binds the parent descriptor.
-Existing aliases and missing-component roots keep guarded admission. Async creation, default `0o700`, and
-ineligible sync modes dispatch `mkdtemp` (initial mode `0o700`) immediately after admission, without another yield or probe.
+Sync creation on Linux, Android and macOS can try up to 64 exclusive random
+names for nondefault owner-rwx modes without special bits or group/world write.
+Async creation can also try 64 exclusive names relative to a readable retained
+parent when the binding supports it. Otherwise it uses `mkdtemp` at `0700`,
+as does ordinary sync creation. Collisions are never adopted or deleted.
+Umask and inherited ACLs can affect initial permissions. POSIX mode alone
+cannot establish ACL privacy. Node's pathname creation calls cannot atomically
+return a descriptor. Exclude hostile peers before the first observation too.
 
-Linux/macOS sync creation can use exclusive `mkdir` with a six-character random suffix when an explicit
-mode other than `0o700` grants owner `rwx`, no special bits, and no group/world write. Each of at most
-64 attempts generates a candidate, replays admitted ancestry and descriptor receipts, then creates immediately.
-Colliding entries are never inspected, adopted, corrected, registered, or deleted. Observed complete mode bits
-are authoritative: umask, inherited ACLs, or special bits can change the requested mode. POSIX modes do not
-establish ACL privacy, and this optimization does not promise identical Linux/macOS syscalls or ACL behavior.
+### Cleanup guarantees
 
-The direct sync path opens the child without following its final component and captures one exact descriptor
-observation after parent replay. Creation checks identity, type, owner, private bits, and complete `0o7777` mode.
-Matching `dirMode` avoids an extra mode descriptor and chmod; mismatches use descriptor-bound correction.
-Immediate sync correction consumes the initial observation, checks the fresh child name, and replays the parent;
-later admission uses fresh descriptor/name checks. Permission failures propagate. POSIX `dirMode` cannot grant
-group/world write and affects only the new workspace, never existing supplied directories.
+Manual, disposal and exit cleanup share one owner, registered before store
+construction. Even a store failure leaves exit cleanup available. Earlier
+failures close retained descriptors. Later binding or mode changes cannot
+revoke retained authority. If cleanup-parent admission and close both fail,
+creation throws `AggregateError` without fallback or another close.
 
-Before registering cleanup, final adoption retains a no-follow child descriptor, rechecks complete ancestry
-and retained cleanup-parent authority, then verifies the original child's descriptor and current name for exact
-identity, owner, private bits, and requested mode. Linux/macOS replay retained identities through round-trip-safe
-nonnegative numeric `dev`/`ino` projections when exact (otherwise BigInt); malformed or mismatched numeric
-observations fail closed without an exact retry. Observed parent/child replacements reject before ownership
-registration; unverifiable artifacts remain for caller-directed recovery.
+Cleanup moves the verified workspace to a fresh
+`.fs-safe-workspace-cleanup-<uuid>` sibling and checks it again. It never
+recurses through the public name. On a collision, uncertain rename, changed
+parent, quarantine mismatch, mount crossing or detected substitution, leave
+remaining artifacts alone until you exclude competing writers and verify
+ownership. Cleanup does not restore the public name.
 
-On Windows, POSIX mode/UID metadata does not establish ACL privacy, and these
-factories neither claim nor initialize a POSIX `dirMode`; every requested value
-uses the identity-only path without opening a mode descriptor or applying chmod.
-Callers must supply a root with trusted ACLs that protect its children and
-ancestors; exact pathname identity checks still apply. `cleanupSafety` controls
-removal capability, not Windows ACL admission.
+Compatible cleanup works without native support. Its JavaScript fallback
+can race a same-privilege peer replacing the quarantine after verification.
+On Windows it removes junctions and directory links as leaves. Even async
+workspaces can do a bounded synchronous empty-directory removal. Timestamps
+cannot establish emptiness or ownership.
 
-Root aliases already present at entry retain their historical support and are
-canonicalized. Callers remain responsible for choosing trusted root paths and
-excluding hostile peers with the same filesystem authority. Node's pathname
-`mkdir`/`mkdtemp` calls do not atomically return a creation descriptor: identity
-checks detect observed substitutions but cannot prove provenance against every
-same-privilege replacement before the first observation. Descriptor chmod
-cannot be redirected to a subsequently substituted pathname. Native bounded
-cleanup does not upgrade the creation operation to an atomic namespace boundary.
-
-### `tempWorkspace`
-
-The compact factory. Returns:
-
-```ts
-type TempWorkspace = {
-  dir: string;
-  identity: TempPathIdentityReceipt;
-  exactIdentity?: ExactFileIdentity;
-  store: FileStore;
-  path(fileName: string): string;
-  write(fileName: string, data: string | Uint8Array): Promise<string>;
-  writeText(fileName: string, data: string): Promise<string>;
-  writeJson(fileName: string, data: unknown, options?: { trailingNewline?: boolean }): Promise<string>;
-  copyIn(fileName: string, sourcePath: string): Promise<string>;
-  read(fileName: string): Promise<Buffer>;
-  cleanup(): Promise<"removed" | "missing" | "identity-mismatch" | "indeterminate">;
-  [Symbol.asyncDispose](): Promise<void>;
-};
-```
-
-```ts
-import { tempWorkspace } from "@openclaw/fs-safe/temp";
-
-await using workspace = await tempWorkspace({ rootDir: "/tmp/my-app", prefix: "build-" });
-const inputPath = await workspace.write("input.txt", "data");
-await runBuild(workspace.dir, inputPath);
-```
-
-`write` writes at `mode` (default `0o600`); `writeText` and `writeJson` are convenience wrappers for the common scratch-file shapes; `copyIn` ingests an absolute source path through the same atomic-rename machinery as `Root.copyIn`. `read` is a small accessor that reads back any file you wrote into the workspace.
-Both the async and sync `read` methods throw `FsSafeError("not-file")` when the
-named leaf is a directory or another non-regular target, and preserve the
-`not-found`, `hardlink`, or `symlink` code for those stable target states.
-Operational filesystem read failures use `read-failed` with the Node error in
-`cause`.
-
-`store` is a `fileStore({ rootDir: workspace.dir, private: true })` handle. Use
-it when you want the richer store surface, including `writeStream`, `exists`,
-`remove`, `readJsonIfExists`, or `store.json<T>(rel)`:
-
-```ts
-await using workspace = await tempWorkspace({ rootDir: "/tmp/my-app", prefix: "build-" });
-const state = workspace.store.json<State>("state.json");
-await state.write({ ready: true });
-```
-
-The workspace owns cleanup; the store is only a view over the workspace
-directory.
-
-**Compatibility and security:** workspace creation remains available in native
-`auto`, `off`, and unavailable-native environments. The default
-`cleanupSafety: "compatible"` preserves the JavaScript cleanup behavior from
-0.6: it verifies the workspace identity, moves the public name to a fresh
-`.fs-safe-workspace-cleanup-<uuid>` sibling, verifies that quarantine, and then
-uses guarded pathname-recursive removal. On Windows, shared async/sync traversal
-inspects entries without following links and unlinks junctions and directory
-symlinks as leaves; it never delegates a whole tree to recursive `fs.rm`.
-This fallback never recursively
-removes the public workspace name, but it is not atomic conditional deletion: a
-same-privilege peer that discovers and replaces the private quarantine after
-verification can still redirect the final pathname removal.
-If admitting a cleanup parent fails and closing its descriptor also fails,
-creation rejects with both failures in an `AggregateError`. This does not select
-compatible fallback or retry the indeterminate descriptor close.
-
-Set `cleanupSafety: "require-bounded"` when that concurrent attacker is in scope.
-Creation then requires native no-replace directory rename, native owned-tree
-removal, and a readable retained parent descriptor **before** child creation.
-On POSIX, the final requested `dirMode` must also include owner read
-and search (`(dirMode & 0o500) === 0o500`). An unavailable capability throws
-`FsSafeError("helper-unavailable")` without creating a child or calling a scoped
-callback. The child descriptor is opened
-while the new directory still has its private creation mode, before an explicit
-`dirMode` can lower access. Retaining a read descriptor does not bypass the
-POSIX final-mode requirement: enumeration reopens the directory relative to
-that descriptor. Compatible mode accepts these restrictive modes but selects
-the JavaScript fallback and does not retain native traversal authority for the
-child, even if the caller later restores its permissions. Windows cleanup
-does not use this POSIX mode gate. A search-only descriptor remains valid identity
-evidence but is never native traversal authority: compatible cleanup selects
-the JavaScript fallback, while `require-bounded` rejects and leaves the
-unregistered child in place for caller-directed recovery. The compatible
-default retains its fallback even if native mode is `require`;
-select `require-bounded` to make cleanup capability mandatory for this API.
-
-On Linux, bounded cleanup requires a successful runtime probe of the exact
-`openat2` child-directory flags, including `RESOLVE_NO_XDEV`, against the retained
-parent descriptor. If the kernel or seccomp policy denies that capability,
-compatible mode uses the guarded JavaScript fallback; `require-bounded` rejects
-before child creation. For eligible modes, the probe runs once at creation,
-without filesystem mutation.
-
-Cleanup does not repair POSIX workspace or descendant permissions. In compatible
-mode, a restrictive workspace mode or caller-created unreadable descendants
-can prevent recursive removal; native bounded cleanup can also encounter later
-permission changes or inaccessible descendants. These remain operational
-cleanup failures, with the propagation and recovery behavior described below.
+Bounded cleanup requires native no-replace quarantine, owned-tree removal
+and a readable retained parent before child creation or callback entry.
+On Linux a runtime probe must allow `openat2` with `RESOLVE_NO_XDEV`.
+POSIX requires owner read and search in final `dirMode`. Compatible mode
+falls back if these are missing, even if you restore permissions later.
+Search-only descriptors prove identity but cannot support traversal.
+Required mode then refuses and leaves any unregistered child for recovery.
 
 Bounded cleanup checks the parent and public workspace identity, quarantines
 the direct child without replacement, and verifies the quarantine against the
@@ -285,17 +212,6 @@ identity before opening it, rejects mount crossings, and traverses descendants
 only through opened directory handles; symlinks/reparse entries are removed as
 leaves and never traversed. Windows marks the exact opened objects for deletion by handle.
 
-Empty quarantines can be removed without directory enumeration: the native
-helper can attempt a descriptor-relative empty-directory removal, and the
-compatible POSIX JavaScript path can attempt `rmdir`. Unchanged creation timestamps
-select this attempt as a performance hint, never as emptiness or ownership proof;
-all fresh identity checks still run. Changed timestamps and nonempty directories
-continue through the same guarded recursive removal. The native empty attempt is bounded
-and synchronous, including for async workspaces; recursive native cleanup stays
-asynchronous. Older bindings and Windows compatible cleanup retain their
-existing recursive route; Windows can defer directory timestamp changes, so
-the empty-attempt hint does not select a faster compatible path there.
-
 POSIX has no unlink-by-fd or expected-inode unlink for directory entries. After
 the final identity check, each `unlinkat` can still be raced; the possible side
 effect is bounded to one substituted non-directory leaf or one empty directory
@@ -303,105 +219,10 @@ entry per raced syscall. A substituted nonempty directory is never recursively
 traversed and is preserved as `"indeterminate"`, but a leaf replacement removed
 in that irreducible final gap cannot be distinguished after the syscall.
 
-The workspace captures its identity, binding, and descriptors until cleanup.
-Later native mode changes or loader resets do not revoke that authority.
-Manual, disposal, and process-exit cleanup share one serialized owner,
-registered before store construction; a construction failure after registration
-remains exit-cleanable. Earlier creation failures close retained descriptors
-without deleting an unverified child.
-
-If the quarantine does not match the creation descriptor, cleanup leaves it in
-place without restoring the public name or recursively deleting it and returns
-`"indeterminate"`. A collision, uncertain rename outcome, changed parent,
-mount/device crossing, changed reparse state, or detected concurrent mutation also
-preserves the remaining artifact. Recover `.fs-safe-workspace-cleanup-<uuid>` entries only
-after excluding competing mutators and re-establishing ownership.
-
-A missing workspace returns `"missing"`. A replacement observed at the public
-name before quarantine returns `"identity-mismatch"` when the parent is stable;
-an ambiguous parent returns `"indeterminate"`. After successful removal,
-repeated cleanup returns `"missing"` without touching a recreated public name.
-Other statuses remain stable. Compatible recursive-removal failures propagate
-the original thrown value, including falsy values. Uncertain quarantine and
-retained-parent checks instead return
-`"indeterminate"`. After a propagated removal failure, later cleanup returns
-`"indeterminate"` without retrying. Disposal and scoped helpers ignore returned
-statuses, while manual cleanup exposes the result. A terminal descriptor-close
-failure retains its existing precedence if it also fails during settlement.
-
-When cleanup is part of a retention or audit decision, inspect the receipt
-instead of treating cleanup as fire-and-forget:
-
-```ts
-const workspace = await tempWorkspace({ rootDir: "/var/lib/app/tmp", prefix: "restore-" });
-try {
-  await restoreInto(workspace.dir);
-} finally {
-  const cleanup = await workspace.cleanup();
-  if (cleanup === "identity-mismatch") {
-    alertOperator("restore workspace path was replaced; replacement preserved");
-  } else if (cleanup === "indeterminate") {
-    alertOperator("restore workspace cleanup could not establish safe completion; inspect retained entries");
-  }
-}
-```
-
-The sync variant `tempWorkspaceSync` exposes the same surface with sync return
-types and a `FileStoreSync` at `workspace.store`.
-
-### `withTempWorkspace`
-
-The recommended shape. Attempts cleanup on every exit path:
-
-```ts
-import { withTempWorkspace } from "@openclaw/fs-safe/temp";
-
-const result = await withTempWorkspace({ rootDir: "/tmp/my-app", prefix: "build-" }, async (workspace) => {
-  await workspace.write("input.txt", "data");
-  return await runBuild(workspace.dir);
-});
-```
-
-The callback receives the same workspace shape as `tempWorkspace()`. Cleanup is wired to run after the callback resolves or rejects.
-
-### Manual lifetime
-
-Manage the lifetime with `try/finally` and inspect the cleanup result, as in the
-[receipt-inspecting example above](#tempworkspace).
-
-### Sync variants
-
-`tempWorkspaceSync` and `withTempWorkspaceSync` are the synchronous siblings. Useful for setup code in tests or boot paths that have not entered async land yet.
-
-### Options
-
-```ts
-type TempWorkspaceOptions = {
-  rootDir: string;          // parent directory for workspaces
-  prefix: string;           // dir prefix (sanitized)
-  dirMode?: number | "preserve"; // new workspace mode; preserve means default 0o700
-  mode?: number;            // file write mode; default 0o600
-  trustedWritableAncestors?: readonly string[]; // only with external isolation
-  cleanupSafety?: "compatible" | "require-bounded"; // default compatible
-};
-```
-
-On Windows, caller-provided workspace roots and workspace leaf names reject
-NTFS alternate-stream and directory-index namespace spellings before directory
-creation or file access. The lower-level temp and sibling helpers apply the
-same admission to supplied roots, sibling directories, and callback-selected
-final paths. Prefixes and `tempFile()` filenames keep their documented
-sanitization behavior; ordinary colon-bearing POSIX roots and leaf names remain
-valid.
-
 ## Advanced temp primitives
 
-When you don't need the stable workspace abstraction, the lower-level temp-file
-and sibling-temp helpers live behind `@openclaw/fs-safe/advanced`. They are
-composition primitives for stores and atomic writers, not the primary API.
-`tempWorkspace()` carries the stable lifetime contract for application code;
-`tempFile()` is a one-shot building block whose options may move as store and
-archive internals evolve.
+Import these lower-level helpers from `@openclaw/fs-safe/advanced`. Prefer the
+stable workspace API when you need a long-lived interface.
 
 ### `tempFile`
 
@@ -417,30 +238,13 @@ try {
 }
 ```
 
-Options:
-
-```ts
-type TempFileOptions = {
-  rootDir?: string;
-  prefix: string;
-  fileName?: string;
-  onCleanupError?: (error: unknown) => void;
-  trustedWritableAncestors?: readonly string[]; // only with external isolation
-  cleanupSafety?: "compatible" | "require-bounded"; // default compatible
-};
-```
-
-Returns:
-
-```ts
-type TempFile = {
-  path: string;                            // absolute path; safe to write to
-  dir: string;                             // the enclosing private workspace dir
-  file(fileName?: string): string;          // resolve another file in the same dir
-  cleanup(): Promise<void>;                 // removes the original private workspace dir
-  [Symbol.asyncDispose](): Promise<void>;   // alias of cleanup()
-};
-```
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `prefix` | Required | Sanitized directory prefix. |
+| `rootDir` | Secure root with prefix `fs-safe` | Supply an existing parent. |
+| `fileName` | `download.bin` | Sets `path`. Use `file(name)` for another name in `dir`. |
+| `cleanupSafety` | `"compatible"` | `"require-bounded"` applies workspace ancestry and cleanup checks. |
+| `onCleanupError` | Suppress operational cleanup errors | Reports thrown operational errors only. An identity mismatch or uncertain outcome can silently leave artifacts. Use `tempWorkspace` for a cleanup receipt. |
 
 `tempFile()` and its `file()` method preserve safe Unicode filenames, including
 CJK text, accents, and emoji. They select a basename, replace unsafe punctuation,
@@ -455,17 +259,10 @@ path prefixes to callers. Bounded cleanup retains its existing root
 canonicalization. Path admission, identity checks, and cleanup requirements
 still apply.
 
-The default `cleanupSafety: "compatible"` retains the historical temp-file
-behavior without loading or probing the native helper. Cleanup captures the
-directory identity at creation time and preserves a replacement observed by
-its pre-removal identity check. That check and pathname-recursive removal are
-separate operations, however: a same-privilege peer can substitute a directory
-in the final gap and redirect recursive traversal. Process-exit cleanup has the
-same compatible contract. On Windows, compatible cleanup walks entries with
-`lstat` and removes junctions and directory symlinks as links, including
-dangling links, rather than passing recursion to the host runtime. This avoids
-runtime-specific recursive `fs.rm` behavior; it does not make pathname checks
-atomic against concurrent replacement.
+Compatible cleanup never probes native support. It checks directory identity
+and preserves observed replacements, but a swap just before recursive removal
+can redirect traversal, including at process exit. Windows treats junctions
+and directory symlinks, even dangling ones, as leaves.
 
 If evaluating the initial filename fails in compatible mode, construction
 rejects with that error after attempting to remove the directory. If removal
@@ -477,16 +274,9 @@ the new directory to `0o700` through its retained descriptor; Windows keeps
 identity checks without treating POSIX modes as ACL privacy. Unverified
 creation artifacts are preserved for caller-directed recovery.
 
-Set `cleanupSafety: "require-bounded"` to require the retained-parent,
-no-replace quarantine, and descriptor-bounded owned-tree removal described for
-[private temp workspaces](#private-temp-workspaces). Admission, including the
-runtime probe, completes before `mkdtemp`; unavailable support throws
-`FsSafeError("helper-unavailable")` before a child is created. Manual, disposal,
-scoped, and process-exit cleanup then share one owner, and no pathname-recursive
-fallback is used. `cleanup()` still resolves `Promise<void>`: operational
-cleanup errors are passed to `onCleanupError` when supplied and otherwise
-suppressed for compatibility. The bounded POSIX final-entry unlink limit still
-applies.
+Required mode probes before creation and throws `helper-unavailable` for
+missing support. Manual, scoped, disposal and exit cleanup share the
+[bounded workspace rules](#cleanup-guarantees), including the POSIX unlink race.
 
 ### `withTempFile`
 
@@ -503,7 +293,19 @@ await withTempFile({ fileName: "out.zip", prefix: "pack-" }, async (filePath) =>
 
 ## Sibling temp writes
 
-When you want to write to a temp file in **the same directory** as a future destination — useful when you need atomic placement but don't want to use `replaceFileAtomic`'s full machinery.
+Use `writeSiblingTempFile` when the producer chooses a name in the same
+directory. Choose `writeViaSiblingTempPath` for a concrete scratch path and a
+Root-checked copy to a known target. For direct replacement see [atomic](atomic.md).
+
+| `writeSiblingTempFile` option | Default | Effect |
+| --- | --- | --- |
+| `dir`, `writeTemp`, `resolveFinalPath` | Required | Finish and close output before returning a result. Resolve a distinct direct child. |
+| `tempPrefix` | `.fs-safe-stream` | Prefix for the random sibling. |
+| `dirMode`, `chmodDir` | `0o700`, true | Use `"preserve"` to leave existing permissions alone. |
+| `mode` | Producer mode | Best-effort file chmod, including explicit zero. |
+| `syncTempFile`, `syncParentDir` | Both false | Sync before rename and request parent sync afterwards, independently. |
+| `allowDrvfsRenameRecovery` | False | Read the [DrvFS limits](atomic.md#drvfs-hidden-rename-recovery) before opting in. |
+| `producerIsolation` | Direct sibling | `"private-directory"` owns the scratch directory before the producer runs. |
 
 ### `writeSiblingTempFile`
 
@@ -544,28 +346,13 @@ The helper joins that validated component to the guarded or owned directory and
 verifies that the result is a direct child. An invalid completion rejects with
 `invalid-path` without calling the producer or its pre-write hook.
 
-The helper retains one descriptor through requested mode application, opt-in
-file synchronization, rename, and publication verification. It opens read-only
-unless file synchronization is requested, so closed read-only producer output
-remains publishable under the historical default. Omitting
-`mode` preserves the callback-produced mode without chmod; explicit modes,
-including `0`, are applied through that descriptor. File-mode errors are
-tolerated for compatibility with the helper's historical best-effort behavior.
-No chmod, content read, or reopen follows
-the staged or published pathname. `resolveFinalPath(result)` must resolve to a
-distinct direct child of the same directory. Final-path writes are serialized
-within the process, and the retained descriptor and current name must still
-have the admitted exact bigint identity and exactly one link before rename and
-after publication. A verification failure after rename does not roll back or
-delete the final name.
-
-`syncTempFile` and `syncParentDir` retain their historical `false` defaults.
-Explicit `syncTempFile: true` synchronizes the descriptor before rename;
-file-sync errors propagate except for the existing `EPERM` compatibility case.
-Explicit `syncParentDir: true` requests best-effort parent sync after rename.
-Omitting either option or passing `false` skips that sync, never the identity
-checks. Parent synchronization can be unsupported or fail without rejecting
-the write, so success is not a strict crash-durability receipt.
+A single descriptor pins the file through mode changes, sync, rename and
+verification. Without file sync the helper can publish closed read-only output.
+No path-based chmod, byte read or reopen follows. Final-path writes serialize
+within this process. The name and descriptor must match exactly with one link
+before and after rename. A late failure leaves the published file.
+File sync propagates errors except `EPERM`. Parent sync is best effort.
+Success cannot establish crash durability.
 
 Without producer isolation, cleanup only unlinks an admitted file while the
 parent, pathname identity, and single-link regular-file checks still agree.
@@ -584,35 +371,17 @@ owned workspace cleanup, including partial output, subject to directory
 identity checks and I/O failures. The callback must still finish and close its
 writer before returning.
 
-After the callback succeeds, an available native helper uses guarded
-no-replace `Root.move`. Native-off operation admits the completed regular file
-with a retained descriptor. On Windows, that branch first requests write-only
-access so admission does not request completed-file data reads; access or provider
-rejections fall back to the historical read-only or read/write open before admission.
-It then creates the randomized sibling with an atomic
-no-clobber hard link and verifies the expected two-link transition. On Windows,
-it opens and verifies a sibling descriptor before closing the source descriptor,
-keeping the file pinned while allowing the private name to disappear on runtimes
-with legacy deletion behavior. It removes the private name before continuing.
-If legacy deletion clears the completed file's read-only attribute, the helper
-restores it through the retained sibling descriptor and verifies its mode and
-identity before publication. Restoration failures reject the operation.
-An escaping symlink fails with `path-alias`, and
-a filesystem without either handoff reports `helper-unavailable`. The retained
-descriptor carries file admission, requested modes, sync options, and final
-rename with their existing contracts; `resolveFinalPath(result)` still names a
-direct child of `dir`.
+### Isolated handoff
 
-The isolated path retains exact bigint identities for both the parent and the
-workspace and rechecks them before moving output to the sibling path. An
-observed replacement is rejected. This internal use of [`withTempFile`](#withtempfile)
-does not expose `cleanupSafety` and uses compatible cleanup: moving or replacing
-the parent or workspace can leave artifacts, and a workspace substituted in
-the final check-to-recursive-removal gap can redirect traversal. It does not
-promise cleanup through a retained directory after a rename, bounded cleanup,
-stronger permissions, or additional crash durability. Omitting producer
-isolation preserves the direct sibling callback path and unadmitted
-partial-file retention.
+The native path uses no-replace `Root.move`. Native-off uses an exclusive
+hardlink, checks the two-link transition and removes the private name.
+An escaping link gives `path-alias`. Without either handoff expect
+`helper-unavailable`. Parent and workspace identities must still match.
+
+On Windows the fallback requests write-only access first, then read-only
+or read/write if refused. It pins the sibling before releasing the private
+name. If legacy deletion clears readonly, restoration and mode and identity
+verification must succeed before publication.
 
 On POSIX, admission uses no-follow and nonblocking open flags, so a FIFO swap
 does not block the helper. Windows retains Node's guarded pathname-open behavior
@@ -624,15 +393,12 @@ fail, the existing `AggregateError` retains both failures. These helpers remain 
 mode `off`; they do not acquire the native-required retained-directory contract
 of [`stageFileInDirectory`](staged-file.md).
 
-Identity checks and pathname rename/unlink are separate syscalls, not atomic
-conditional mutations. A hostile process can still replace a leaf or parent in
-the final syscall gap or mutate an open file's contents. Use an approved writable
-directory and cooperative locking or OS isolation; a moved parent can leave an
-unpublished original temp behind. Replacements observed before the final
-namespace mutation are preserved, but that observation is not an atomic
-condition on the later unlink or rename. Private producer isolation also has
-the compatible recursive-cleanup gap described above. Arbitrary concurrent
-namespace changes cannot be prevented by these helpers.
+Both strategies have a final race between checking a name and renaming or
+unlinking it. A moved parent can strand output. An open file's bytes can
+change. Use cooperative locking or OS isolation. Isolated producers and
+`writeViaSiblingTempPath` use compatible `tempFile` cleanup with the same
+recursive removal race. Neither offers bounded cleanup, stronger permissions
+or extra crash durability.
 
 By default the helper attempts to set `dir` to `dirMode` (default `0o700`)
 through the shared verified POSIX directory-descriptor helper. Only the actual
@@ -646,15 +412,9 @@ Prefer `dirMode: "preserve"` to keep the existing parent verified without any
 chmod and finalize every directory created by the operation at `0o700` on POSIX.
 This explicit policy also applies with `chmodDir: false`. Concurrent mkdir
 winners are verified as existing directories. Windows uses mkdir's default
-handling. For `tempWorkspace`, `tempWorkspaceSync`, and their scoped wrappers,
-`"preserve"` means the new workspace's default `0o700` mode; existing supplied
-roots are already left untouched by these factories.
+handling.
 
 ### `writeViaSiblingTempPath`
-
-A higher-level convenience for callback-based producers. The callback writes to
-a private temp path, then the helper copies the result into `targetPath` through
-the root boundary:
 
 ```ts
 import { writeViaSiblingTempPath } from "@openclaw/fs-safe/advanced";
@@ -668,18 +428,10 @@ await writeViaSiblingTempPath({
 });
 ```
 
-If `replaceFileAtomic` does what you need, prefer that. Use
-`writeViaSiblingTempPath` when the producer needs a concrete temp pathname but
-the final destination still needs root-boundary checks.
-
 The root, target, callback, fallback filename, and temp prefix are read once
 before setup. Later changes to the parameters do not affect the in-flight
 operation; `writeTemp` retains the original parameters object as its receiver.
 
-Its private workspace uses `tempFile()`'s compatible identity-aware cleanup.
-It preserves replacements observed before removal, but retains the final
-pathname-recursive-removal gap described above; this helper does not expose
-`cleanupSafety: "require-bounded"`.
 The callback staging component is capped at 255 bytes as written and under NFC and NFD by
 shortening only an overlong embedded destination tail, while preserving an
 extension when possible. Short callback paths and the final target stay
@@ -692,7 +444,10 @@ pathname above.
 
 ## Secure temp root
 
-The `resolveSecureTempRoot()` helper picks a per-user directory under the system temp dir, creates it at mode `0o700` if missing, and returns the absolute path. The other helpers in this module call it by default; you can call it directly if you need to materialize the root yourself.
+`resolveSecureTempRoot` tries `preferredDir` before the system temp fallback.
+Changing `TMPDIR` affects only the fallback. Set `skipPreferredOnWindows: true`
+to bypass a preference on Windows. Supply `fallbackPrefix` as one portable
+path segment. Invalid values throw.
 
 ```ts
 import { resolveSecureTempRoot } from "@openclaw/fs-safe/temp";
@@ -716,35 +471,10 @@ module graph, keeping the import closure small for browser-aware builds that
 shim or exclude Node built-ins. The resolver remains a Node filesystem API; the
 narrow entry does not make it runnable in a browser.
 
-### Options
+### Resolver errors and permissions
 
-```ts
-type ResolveSecureTempRootOptions = {
-  fallbackPrefix: string;             // one portable path segment; invalid values throw
-  preferredDir?: string;              // preferred secure temp root
-  skipPreferredOnWindows?: boolean;
-  unsafeFallbackLabel?: string;       // text used in thrown errors
-  warningPrefix?: string;             // default "[fs-safe]"
-  warn?: (message: string) => void;    // default console.warn
-
-  // Platform/test adapters; production callers normally omit these.
-  platform?: NodeJS.Platform;
-  getuid?: () => number | undefined;
-  tmpdir?: () => string;
-  accessSync?: (path: string, mode?: number) => void;
-  descriptor?: SecureTempRootDescriptorAdapter; // complete bundle; see below
-  lstatSync?: (path: string) => {
-    isDirectory(): boolean;
-    isSymbolicLink(): boolean;
-    mode?: number | bigint;
-    uid?: number | bigint;
-  };
-  mkdirSync?: (
-    path: string,
-    options: { recursive: boolean; mode?: number },
-  ) => void;
-};
-```
+`warn` defaults to `console.warn` with `warningPrefix` set to `"[fs-safe]"`.
+`unsafeFallbackLabel` customizes error text.
 
 When `process.getuid()` is available, the fallback is
 `<tmpdir>/<fallbackPrefix>-<uid>`. Without a UID (including Windows), it is
@@ -786,6 +516,12 @@ checks and performs no POSIX chmod, regardless of an injected `platform` value.
 Failures keep the ordinary `Error` contract; available underlying repair and
 close failures are retained in `cause`, including paired errors.
 
+### Resolver adapters
+
+`ResolveSecureTempRootOptions` accepts platform, UID, temp directory and
+filesystem hooks (`platform`, `getuid`, `tmpdir`, `accessSync`, `lstatSync`,
+`mkdirSync` and `descriptor`).
+
 The optional descriptor adapter is a complete authority bundle:
 
 ```ts
@@ -814,71 +550,3 @@ the returned path is not a retained capability. Pathname access and identity
 checks remain separate syscalls, and another process can replace the path after
 the final check. Applications still need a trusted namespace or OS isolation
 when other processes can mutate it.
-
-## Common patterns
-
-### Build something, atomically place it
-
-```ts
-import { replaceDirectoryAtomic } from "@openclaw/fs-safe/atomic";
-
-await withTempWorkspace({ rootDir: "/srv/site/tmp", prefix: "build-" }, async (ws) => {
-  await runCompiler({ outDir: ws.dir });
-  await replaceDirectoryAtomic({
-    stagedDir: ws.dir,
-    targetDir: "/srv/site/public",
-  });
-});
-```
-
-### Stream a download to a sibling temp, then commit
-
-```ts
-import { writeSiblingTempFile } from "@openclaw/fs-safe/advanced";
-import fs from "node:fs/promises";
-
-const r = await writeSiblingTempFile({
-  dir: "/srv/cache",
-  producerIsolation: "private-directory",
-  writeTemp: async (tempPath) => {
-    const handle = await fs.open(tempPath, "w");
-    try {
-      await pipeline(downloadStream, handle.createWriteStream());
-    } finally {
-      await handle.close();
-    }
-    return "blob.bin";
-  },
-  resolveFinalPath: (fileName) => path.join("/srv/cache", fileName),
-});
-
-console.log(`downloaded ${r.filePath}`);
-```
-
-### Per-call private scratch in a test
-
-```ts
-import { withTempWorkspace } from "@openclaw/fs-safe/temp";
-
-it("processes a fixture", async () => {
-  await withTempWorkspace({ rootDir: "/tmp/my-tests", prefix: "test-" }, async (ws) => {
-    await fs.writeFile(path.join(ws.dir, "input.txt"), fixture);
-    const out = await processFile(path.join(ws.dir, "input.txt"));
-    expect(out).toEqual(expected);
-  });
-});
-```
-
-## See also
-
-- [Atomic writes](atomic.md) — `replaceDirectoryAtomic` for whole-directory swaps.
-- [`root()`](root.md) — `fs.copyIn(rel, sourceAbs)` for moving files from a temp into a `Root`.
-- [File lock](sidecar-lock.md) — when many processes share a temp tree.
-
-## Exact workspace receipts
-
-`tempWorkspace()` and `tempWorkspaceSync()` return `exactIdentity` alongside
-their unchanged legacy `identity`. Preserve the bigint companion for identity
-comparisons. `tempFile().identity` already uses bigint `dev` and `ino` and needs
-no conversion. Cleanup retains its own exact authority; editing or discarding a
-public receipt does not rebind cleanup to another file or directory.
