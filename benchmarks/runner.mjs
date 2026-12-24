@@ -8,16 +8,6 @@ import { compareNodeBaselineCases } from "./node-baseline-cases.mjs";
 import { median } from "./node-baseline-report.mjs";
 import { finalizeBenchmarkRun } from "./runner-cleanup.mjs";
 
-const sourceFields = {
-  "measured-build-id": "buildId",
-  "measured-source-role": "sourceRole",
-  "measured-source-commit": "sourceCommit",
-  "measured-source-tree": "sourceTree",
-  "filename-source-blob": "filenameSourceBlob",
-  "filename-source-hash": "filenameSourceHash",
-  "expected-filename-fallback-profile": "expectedFilenameFallbackProfile",
-};
-
 const args = {
   iterations: 100, samples: 5, warmup: 5, mode: "off", filter: "",
   "copy-shape": "mixed", "copy-files": 64, "copy-file-bytes": 4096,
@@ -28,7 +18,6 @@ for (let i = 2; i < process.argv.length; i++) {
   const allowed = [
     "iterations", "samples", "warmup", "mode", "json", "filter", "dist", "compare-dist",
     "copy-shape", "copy-files", "copy-file-bytes", "copy-concurrency",
-    ...Object.keys(sourceFields),
   ];
   if (!allowed.includes(key)) throw new Error(`Unknown argument: ${key}`);
   const value = process.argv[++i];
@@ -54,21 +43,6 @@ const modules = ["index", "advanced", "file-lock", "archive", "copy"];
 const build = await loadBuild(dist, args.mode, modules);
 const baseline = args["compare-dist"] && await loadBuild(path.resolve(args["compare-dist"]), args.mode, modules);
 if (baseline) assert.equal(build.nativeLoaded, baseline.nativeLoaded, "Native modes differ between builds");
-let measuredDistribution;
-if (Object.keys(sourceFields).some(key => args[key] !== undefined)) {
-  const source = Object.fromEntries(Object.entries(sourceFields).map(([flag, field]) => [field, args[flag]]));
-  assert.match(source.buildId, /^[a-z][a-z0-9-]{0,63}$/u);
-  assert(["candidate", "baseline"].includes(source.sourceRole));
-  for (const id of [source.sourceCommit, source.sourceTree, source.filenameSourceBlob]) assert.match(id, /^[0-9a-f]{40}$/u);
-  assert.match(source.filenameSourceHash, /^[0-9a-f]{64}$/u);
-  const fallback = "../nested/fallback?.json";
-  const output = build.api.sanitizeUntrustedFileName("<>", fallback);
-  assert(output === fallback || output === "fallback.json", "Unexpected filename fallback");
-  const observedFilenameFallbackProfile = output === fallback ? "legacy" : "sanitized";
-  assert.equal(source.expectedFilenameFallbackProfile, observedFilenameFallbackProfile,
-    "Observed filename fallback profile does not match the planned source profile");
-  measuredDistribution = { binding: "method-audit-plan-v1", ...source, distHash: build.distSha256, observedFilenameFallbackProfile };
-}
 const workspace = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "fs-safe-methods-")));
 const failures = [];
 const results = [];
@@ -122,7 +96,7 @@ if (args.json) {
     metadata: {
       node: process.version, platform: process.platform, arch: process.arch, cpu: os.cpus()[0]?.model,
       mode: args.mode, native: build.nativeLoaded, nativeHash: build.nativeSha256,
-      distHash: build.distSha256, measuredDistribution,
+      distHash: build.distSha256,
       comparison: baseline ? { distHash: baseline.distSha256, nativeHash: baseline.nativeSha256 } : null,
       samples: args.samples, date: new Date().toISOString(),
       sampleSemantics: "Each sample is the mean microseconds per call over result.iterations.",
