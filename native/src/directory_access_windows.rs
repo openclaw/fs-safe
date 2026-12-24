@@ -5,14 +5,14 @@ use std::ptr::null_mut;
 use napi::{Env, Result};
 use napi_derive::napi;
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
-use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT, SetSecurityInfo};
+use windows_sys::Wdk::Storage::FileSystem::NtSetSecurityObject;
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
     GetAce, GetLengthSid, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, IsValidAcl,
-    IsValidSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+    IsValidSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     PSID, SCOPE_SECURITY_INFORMATION, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ,
     SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_AUTO_INHERIT_REQ, SE_SACL_PROTECTED,
-    UNPROTECTED_DACL_SECURITY_INFORMATION,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -24,7 +24,7 @@ use windows_sys::Win32::System::SystemServices::{
 };
 
 use crate::windows::{OwnedHandle, ReparsePolicy, handle_attributes, handle_file_identity,
-    mark_handle_for_deletion, nt_open_relative_with_policy, root_handle, set_rename_information,
+    mark_handle_for_deletion, nt_error, nt_open_relative_with_policy, root_handle, set_rename_information,
     transfer_owned_handle_to_runtime, win_error};
 use crate::windows_security::is_local_directory_handle;
 use crate::{NativeResult, into_napi, native_error};
@@ -56,10 +56,7 @@ struct Access {
 }
 
 struct Inspected {
-    _descriptor: Descriptor,
-    owner: PSID,
-    group: PSID,
-    dacl: *mut ACL,
+    descriptor: Descriptor,
     access: Access,
 }
 
@@ -158,7 +155,7 @@ fn snapshot(handle: HANDLE) -> NativeResult<Inspected> {
     };
     let access = Access { owner: sid_bytes(owner)?, group: sid_bytes(group)?, dacl: acl_bytes(dacl)?,
         access_sacl, control: control & ACCESS_CONTROL };
-    Ok(Inspected { _descriptor: descriptor, owner, group, dacl, access })
+    Ok(Inspected { descriptor, access })
 }
 
 fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResult<bool> {
@@ -177,16 +174,12 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
     let group = expected.access.group != current.access.group;
     let access = WRITE_DAC | if owner || group { WRITE_OWNER } else { 0 };
     let writable = open_directory(target_fd, access)?;
-    let mut information = DACL_SECURITY_INFORMATION | if expected.access.control & SE_DACL_PROTECTED != 0 {
-        PROTECTED_DACL_SECURITY_INFORMATION
-    } else { UNPROTECTED_DACL_SECURITY_INFORMATION };
+    let mut information = DACL_SECURITY_INFORMATION;
     if owner { information |= OWNER_SECURITY_INFORMATION; }
     if group { information |= GROUP_SECURITY_INFORMATION; }
-    let status = unsafe { SetSecurityInfo(writable.0, SE_FILE_OBJECT, information,
-        if owner { expected.owner } else { null_mut() }, if group { expected.group } else { null_mut() },
-        expected.dacl, null_mut()) };
-    if status != 0 {
-        return Err(win_error(status, "preserve directory access policy"));
+    let status = unsafe { NtSetSecurityObject(writable.0, information, expected.descriptor.0) };
+    if status < 0 {
+        return Err(nt_error(status, "preserve directory access policy"));
     }
     if snapshot(source.0)?.access != expected.access || snapshot(target.0)?.access != expected.access {
         return Err(native_error("permission-unverified", "directory access did not remain equivalent"));

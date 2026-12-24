@@ -303,6 +303,26 @@ describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS dire
     ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
   }
 
+  it("preserves inherited entries when the destination parent grants different access", async () => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-parents-");
+    const scoped = await root(directory);
+    const before = path.join(directory, "before");
+    const after = path.join(directory, "after");
+    fs.mkdirSync(before);
+    fs.mkdirSync(after);
+    const icacls = (pathname: string, ...args: string[]) => execFileSync(resolveWindowsSystemCommand("icacls.exe"), [pathname, ...args], { windowsHide: true, timeout: 30_000 });
+    icacls(before, "/grant", "*S-1-2-0:(OI)(CI)(RX)");
+    icacls(after, "/grant", "*S-1-5-6:(OI)(CI)(RX)");
+    const source = path.join(before, "source");
+    const target = path.join(after, "target");
+    fs.mkdirSync(source);
+    const expected = await descriptor(source);
+    await scoped.mkdir("after/target", { accessFrom: accessFrom("before/source") });
+    expect(await descriptor(target)).toBe(expected);
+    expect(await descriptor(source)).toBe(expected);
+    await scoped.mkdir("after/target", { accessFrom: accessFrom("before/source") });
+  }, 45_000);
+
   it("retains publication and cleanup rights when the source denies deletion", async () => {
     const directory = await tempRoot("fs-safe-directory-ntfs-delete-");
     const scoped = await root(directory);

@@ -374,7 +374,7 @@ pub(crate) fn win_error(code: u32, operation: &str) -> crate::NativeError {
     error
 }
 
-fn nt_error(status: i32, operation: &str) -> crate::NativeError {
+pub(crate) fn nt_error(status: i32, operation: &str) -> crate::NativeError {
     // SAFETY: converting an NTSTATUS does not dereference application memory.
     win_error(unsafe { RtlNtStatusToDosError(status) }, operation)
 }
