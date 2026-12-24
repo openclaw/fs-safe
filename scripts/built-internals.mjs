@@ -7,3 +7,7 @@ export { resolveTarMeterLimits } from "../dist/esm/archive-limits.js";
 export { rootHandleContext } from "../dist/esm/root-handle-context.js";
 export { NativeWatchBackend } from "../dist/esm/watch-native.js";
 export { watchStreamPaths } from "../dist/esm/watch-stream.js";
+export * from "../dist/esm/native.js";
+export * from "../dist/esm/watch-io.js";
+export * from "../dist/esm/permission-exec.js";
+export * from "../dist/esm/windows-security-command.js";

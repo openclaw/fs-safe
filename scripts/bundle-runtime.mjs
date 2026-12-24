@@ -1,58 +1,42 @@
 import assert from "node:assert/strict";
 import { readFileSync, rmSync } from "node:fs";
 import { basename } from "node:path";
-import { parse } from "acorn";
 import { rolldown } from "rolldown";
 
 const pkg = JSON.parse(readFileSync("package.json", "utf8"));
 const entries = Object.values(pkg.exports).flatMap(target =>
   target.default ? [basename(target.default, ".js")] : []);
 const workers = ["watch-io-worker", "owner-dacl-batch-worker"];
-const privateEntries = ["native", "native-config", "watch-io", "permission-exec", "windows-security-command"];
-const input = Object.fromEntries([...entries, ...workers, ...privateEntries].map(name => [name, `dist/esm/${name}.js`]));
+const input = Object.fromEntries([...entries, ...workers, "native-config"].map(name => [name, `dist/esm/${name}.js`]));
 input.internal = "scripts/built-internals.mjs";
 
-// Probes observe or fingerprint the implementation itself, including V8's script URL.
-const observed = ["root-impl.js", "file-hash.js", "realpath.js", "path-prefix.js",
-  "temp-target.js", "sidecar-lock-retained.js", "secure-file-windows.js"];
+// OpenClaw rewrites the first four files. Probes identify other implementations by URL.
+const observed = [
+  "native.js", "watch-io.js", "permission-exec.js", "windows-security-command.js",
+  "root-impl.js", "realpath.js", "path-prefix.js",
+  "temp-target.js", "sidecar-lock-retained.js", "secure-file-windows.js",
+];
 
 function group(...roots) {
   return { name: roots[0], test: id => roots.includes(basename(id, ".js")) };
 }
 
-// Each group claims its static dependencies. Keep config independent of native initialization
-// and partition focused APIs before coalescing the remaining small shared chunks.
+// Earlier groups claim dependencies first. The three small entry points must not
+// capture native initialization, and the two process launchers need distinct URLs.
 const groups = [
-  group("errors"), group("native-config", "lock-config"), group("config"), group("file-identity"),
-  group("native", "test-hooks", "create-owned-file"), group("realpath"), group("path"),
-  group("regular-file"), group("permission-exec"), group("directory-guard", "root-path"),
-  group("permissions-public"), group("secure-file-windows"),
+  group("errors"), group("config"), group("file-identity"),
+  group("native", "test-hooks", "create-owned-file"),
+  group("realpath"), group("regular-file"),
+  group("permission-exec"), group("windows-security-command"), group("secure-file-windows"),
   group("root-directory-list", "root-handle-context", "mutation-authority", "pinned-operation"),
-  group("copy"), group("temp-cleanup", "root-file", "directory-mode-node"),
-  group("durability"), group("file-io"),
-  { name: "shared", entriesAware: true, entriesAwareMergeThreshold: 8192, minShareCount: 2 },
+  group("file-io"),
 ];
-
-// Rolldown otherwise drops ordinary comments. Only mark tokens, never strings or templates.
-function preserveComments(code, id) {
-  if (id.startsWith("\0")) return;
-  const comments = [];
-  parse(code, { ecmaVersion: "latest", sourceType: "module", onComment: comments });
-  let result = "", offset = 0;
-  for (const { start, end, type, value } of comments) {
-    if (type !== "Line" || value.startsWith("!")) continue;
-    result += code.slice(offset, start) + `/**${value.replaceAll("*/", "* /")} */`;
-    offset = end;
-  }
-  return result + code.slice(offset);
-}
 
 const bundle = await rolldown({
   input,
   platform: "node",
   external: ["jszip"],
   preserveEntrySignatures: "strict",
-  plugins: [{ name: "preserve-comments", transform: preserveComments }],
 });
 try {
   const { output } = await bundle.write({

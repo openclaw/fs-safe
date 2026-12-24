@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
@@ -58,6 +59,23 @@ function collectExportTargets(value) {
   return Object.values(value).flatMap(collectExportTargets);
 }
 
+// OpenClaw's sealed worker transforms these expressions by exact path and text.
+function checkWorkerTransforms(paths, installed) {
+  const sources = [...paths].filter(file => file.startsWith("dist/") && file.endsWith(".js"))
+    .map(file => [file, readFileSync(join(installed, file), "utf8")]);
+  for (const [owner, expression] of [
+    ["dist/native.js", 'getModuleRequire()("../package.json")'],
+    ["dist/native.js", "runNativeInitialization(() => getModuleRequire()(nativePackageForTarget(target)))"],
+    ["dist/watch-io.js", 'new URL("./watch-io-worker.js", import.meta.url)'],
+    ["dist/windows-security-command.js", "./owner-dacl-batch-worker.js"],
+  ]) {
+    const matches = sources.flatMap(([file, code]) => code.split(expression).slice(1).map(() => file));
+    assert.deepEqual(matches, [owner], `worker transform must match once in ${owner}: ${expression}`);
+  }
+  const launchers = sources.filter(([, code]) => code.includes("node:child_process")).map(([file]) => file);
+  assert.deepEqual(launchers.sort(), ["dist/permission-exec.js", "dist/windows-security-command.js"]);
+}
+
 try {
   const pkg = JSON.parse(readFileSync("package.json", "utf8"));
   const output = runNpm(["pack", "--json", "--ignore-scripts", "--pack-destination", workdir], {
@@ -106,9 +124,11 @@ try {
     encoding: "utf8",
     stdio: "pipe",
   });
-  validateArchiveWasm(readFileSync(join(workdir, "node_modules", "@openclaw", "fs-safe", "dist", "archive-parser.wasm")));
+  const installedPackage = join(workdir, "node_modules", "@openclaw", "fs-safe");
+  checkWorkerTransforms(paths, installedPackage);
+  validateArchiveWasm(readFileSync(join(installedPackage, "dist", "archive-parser.wasm")));
   for (const name of WINDOWS_COMMAND_ASSETS) {
-    const installed = join(workdir, "node_modules", "@openclaw", "fs-safe", "dist", name);
+    const installed = join(installedPackage, "dist", name);
     verifyWindowsHelper(readFileSync(installed));
     if (!readFileSync(installed).equals(readFileSync(new URL(`../src/${name}`, import.meta.url)))) {
       throw new Error(`packaged Windows command asset differs from its source: ${name}`);
