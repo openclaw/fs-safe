@@ -258,4 +258,25 @@ checks. Windows native scans use short-lived handles to verify physical paths.
 All routes check Root and ancestor identity. The cost of listing follows
 changed directories. Metadata probes still scale with watched entries.
 
-See [watch stress tests](testing.md#watch-stress-campaign) for transport and cache validation.
+See [watch stress tests](testing.md#watch-stress-campaign) for transport scenarios.
+
+## Seeded consumer-cache stress test
+
+After `pnpm build` and `pnpm native:build`, compare a cache refreshed by
+invalidations with a guarded walk and an independent model. Event mode needs
+a working native binding. It never falls back to polling.
+
+```sh
+node scripts/watch-stress/model-runner.mjs --seeds 2000 --mode both --output watch-model-results.json
+```
+
+Replay a minimized failure with the saved filename and the same `--settle`
+delay. For example, if event seed 7 failed with the default delay, run
+
+```sh
+node scripts/watch-stress/model-runner.mjs --replay watch-model-results.json.events-7.failure.json
+```
+
+For a transition failure, rerun the reported seed and mode with
+`--seed 7 --seeds 1 --mode events --transitions`. Keep `--native-only`
+if the original run tested event delivery without reconciliation.
