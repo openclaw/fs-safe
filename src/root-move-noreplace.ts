@@ -29,7 +29,7 @@ import { PATH_ALIAS_POLICIES } from "./path-policy.js";
 import { createSuppressedError } from "./suppressed-error.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { getFsSafeTestHooks } from "./test-hooks.js";
-import { fallbackError, nativeMoveNoReplace } from "./native-move-fallback.js";
+import { nativeMoveNoReplace } from "./native-move-fallback.js";
 
 function nativeParentRelativePath(rootReal: string, parentPath: string): string {
   const relative = path.relative(rootReal, parentPath);
@@ -87,7 +87,7 @@ export function admitMoveSourceStat<T extends Stats | BigIntStats>(stat: T): T {
 
 export async function movePathNative(
   root: RootContext,
-  params: Pick<RootMoveOptions, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks" | "resumeNfs"> & { requireNative: boolean },
+  params: Pick<RootMoveOptions, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks"> & { requireNative: boolean },
   paths: {
     sourcePath: string;
     sourceParentPath: string;
@@ -102,7 +102,7 @@ export async function movePathNative(
   },
   overwrite = false,
 ): Promise<void> {
-  if (!overwrite && !params.resumeNfs) try {
+  if (!overwrite) try {
     fsSync.lstatSync(paths.targetPath);
     throw new FsSafeError("already-exists", "destination exists");
   } catch (error) {
@@ -111,8 +111,7 @@ export async function movePathNative(
     // Advisory fast rejection only. renameNoReplace owns the collision decision.
   }
   const binding = requireNativeBinding("openBeneath", overwrite ? "renameReplaceWithIdentity" : "renameNoReplace");
-  if ((params.resumeNfs && typeof binding.resumeNfsMove !== "function") ||
-    typeof (overwrite ? binding.renameReplaceWithIdentity : binding.renameNoReplace) !== "function") {
+  if (typeof (overwrite ? binding.renameReplaceWithIdentity : binding.renameNoReplace) !== "function") {
     throw new FsSafeError("helper-unavailable", "native move is unavailable");
   }
   const rootAdmission = openExactNativeRootAdmissionSync(binding, {
@@ -168,11 +167,11 @@ export async function movePathNative(
       if (admission !== rootParent) assertSyncDirectoryGuard(admission.guard);
     }
     // Linux auto fallback needs an exact source even without an authority callback.
-    const sourceStat = !params.resumeNfs && (overwrite || params.assertBeforeMutation || ((process.platform === "linux" || process.platform === "android") && !params.requireNative))
+    const sourceStat = overwrite || params.assertBeforeMutation || ((process.platform === "linux" || process.platform === "android") && !params.requireNative)
       ? inspectFileIdentitySync(
         () => admitMoveSourceStat(fsSync.lstatSync(admittedSourcePath, { bigint: true })), paths.expectedSourceIdentity)
       : undefined;
-    if (!sourceStat && !params.resumeNfs) admitMoveSourceStat(fsSync.lstatSync(admittedSourcePath));
+    if (!sourceStat) admitMoveSourceStat(fsSync.lstatSync(admittedSourcePath));
     assertFinalSymlinkRejected(admittedTargetPath, params.mutationSymlinks !== undefined);
     params.assertBeforeMutation?.();
     if (params.assertBeforeMutation || params.mutationSymlinks === "reject") {
@@ -215,15 +214,7 @@ export async function movePathNative(
     }
     try {
       assertFinalSymlinkRejected(admittedTargetPath, params.mutationSymlinks !== undefined);
-      if (params.resumeNfs) {
-        try {
-          binding.resumeNfsMove!(sourceParent.fd, path.basename(paths.sourcePath),
-            targetParent.fd, path.basename(paths.targetPath),
-            params.resumeNfs.source, params.resumeNfs.mountId);
-        } catch (error) {
-          throw fallbackError(error, "move");
-        }
-      } else if (paths.retainedDirectoryAccessStage !== undefined) {
+      if (paths.retainedDirectoryAccessStage !== undefined) {
         binding.settleDirectoryAccessStage!(paths.retainedDirectoryAccessStage, sourceParent.fd,
           path.basename(paths.sourcePath), targetParent.fd, path.basename(paths.targetPath));
       } else if (overwrite) binding.renameReplaceWithIdentity!(sourceParent.fd, path.basename(paths.sourcePath),

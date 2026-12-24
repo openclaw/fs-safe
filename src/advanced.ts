@@ -3,7 +3,6 @@ export { copyRootFileSync, createRootFileCopyBatchSync, type RootFileCopyBatchSy
 // public subpaths; prefer root/json/store/temp/archive unless you are building a
 // higher-level primitive.
 export { createAsyncLock } from "./async-lock.js";
-export { getNfsMountIdentity } from "./root-mkdir-access.js";
 export {
   createDirectory, createDirectorySync, createFileSync,
   type CreateDirectoryOptions, type CreateFileOptions, type OwnedFileDescriptorSync,

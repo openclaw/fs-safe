@@ -213,43 +213,6 @@ No-replace publication protects an existing destination name; it does not
 provide a namespace lock or source-identity compare-and-swap. A detected identity change after publication
 is reported as an error, and the destination is preserved for inspection.
 
-### Confirmed Linux NFS migrations
-
-`getNfsMountIdentity(fd)` from `@openclaw/fs-safe/advanced` checks an open directory
-and returns the current boot and unique kernel mount identity for Linux NFS.
-It returns `undefined` on other filesystems and platforms. A Linux kernel with
-unique mount IDs and trustworthy procfs is required for NFS.
-
-Use `accessFrom.nfs: { mountId, authoritativeAccess: true, ownerOnlyCreation: true }` only after verifying
-that the client sees authoritative owner and group IDs, and that the server
-uses only file mode permissions or exposes every access rule through the
-supported POSIX ACL, NFSv4 ACL, and SELinux attributes. Verify that the server
-honors owner-only directory creation even with inherited ACLs. Servers that can
-grant other principals access during creation, such as NFSv4 ACL passthrough,
-require a different migration path. On NFSv4 servers that translate POSIX ACLs,
-a source can have a group-class mask with permissions unused by any entry.
-Set `posixAclMode: true` only after verifying that the server uses POSIX ACL
-mode updates: changing the group mode bits changes only the ACL mask, leaving
-the underlying access grants intact. This lets the helper restore unused mask
-bits after verifying the installed ACL. Other NFSv4 servers can omit this option.
-The caller must exclude all other writers on every client through the entire migration and every retry.
-The NFS operation validates the mount again, creates the final directory with
-exclusive owner-only access, installs the source policy, and verifies both
-directories. Existing entries are compared without changing them. An interruption
-during access installation can leave an incomplete empty directory. Retain
-the source and inspect the named destination before retrying an access mismatch.
-
-`move(from, to, { resumeNfs: { mountId, source: { dev, ino }, exclusiveAccess: true } })`
-moves a regular file through a no-replace hardlink and unlink on the same confirmed
-NFS mount. Record the exact bigint source identity before the first call. Retry
-with the same names, mount ID and recorded identity. The helper recognizes the
-single original, the exact two-name pair, or the verified single destination.
-A foreign destination, another link, or changed identity prevents further
-mutation. An open reader can keep a hidden NFS link alive after source removal.
-Close the reader and retry the same operation. A remount or host restart invalidates
-the mount identity and requires the caller to re-establish its access contract.
-
-
 ### Live mutation authority
 
 All mutation methods accept `assertBeforeMutation?: () => void`. Use it when a

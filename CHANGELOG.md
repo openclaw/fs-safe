@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preserve directory access on local Windows NTFS and explicitly confirmed Linux NFS mounts. Resume interrupted regular-file moves on confirmed NFS mounts using the original file identity.
+- Preserve directory access on local Windows NTFS.
 
 - Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
 - Avoid blocking the event loop on the source directory flush during `publishFileExclusive` with `rename-noreplace`.

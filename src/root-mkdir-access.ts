@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
 import { ownFileDescriptorSync } from "./create-owned-file.js";
-import { createNearestExistingDirectoryGuard, inspectDirectoryIdentitySync } from "./directory-guard.js";
+import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
 import type { ExactFileIdentity } from "./exact-identity.js";
 import { captureNativeFdClose } from "./native-binding.js";
@@ -61,13 +61,6 @@ function preserveAccess<T>(operation: () => T): T {
   }
 }
 
-export function getNfsMountIdentity(fd: number): string | undefined {
-  if (process.platform !== "linux") return undefined;
-  const binding = getNativeBinding("nfsMountIdentity");
-  if (!binding) throw new FsSafeError("helper-unavailable", "NFS mount identification requires a supported native helper");
-  return preserveAccess(() => binding.nfsMountIdentity!(fd)) ?? undefined;
-}
-
 export async function mkdirWithAccessFrom(
   root: RootContext,
   operations: Pick<Root, "mkdir">,
@@ -85,25 +78,17 @@ export async function mkdirWithAccessFrom(
     throw new TypeError("accessFrom ownership must be exact or caller-observed");
   }
   const observed = accessFrom.ownership === "caller-observed";
-  const nfs = accessFrom.nfs;
-  const mountId = nfs?.mountId;
-  const posixAclMode = nfs?.posixAclMode === true;
-  if (nfs !== undefined && (observed || nfs.authoritativeAccess !== true || nfs.ownerOnlyCreation !== true || typeof mountId !== "string" || !mountId)) {
-    throw new TypeError("accessFrom NFS requires exact ownership, a mount ID, authoritativeAccess, and ownerOnlyCreation");
-  }
   validatePinnedRelativePath(relativePath);
   validatePinnedRelativePath(sourceRelative);
   const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "renameNoReplace", "rootRemovalStat", "rootRemovalUnlink");
   if (!binding || (observed && typeof binding.preserveObservedDirectoryAccess !== "function") ||
-    (mountId !== undefined && (typeof binding.preserveNfsDirectoryAccess !== "function" || typeof binding.nfsMountIdentity !== "function")) ||
     (process.platform === "win32" && (typeof binding.openDirectoryAccessStage !== "function" ||
       typeof binding.settleDirectoryAccessStage !== "function" || typeof binding.closeOwnedFd !== "function"))) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
-  const accessEquals = (sourceFd: number, targetFd: number) => mountId !== undefined
-    ? binding.preserveNfsDirectoryAccess!(sourceFd, targetFd, mountId, true, posixAclMode)
-    : observed ? binding.preserveObservedDirectoryAccess!(sourceFd, targetFd, true)
-      : binding.directoryAccessEquals!(sourceFd, targetFd);
+  const accessEquals = (sourceFd: number, targetFd: number) => observed
+    ? binding.preserveObservedDirectoryAccess!(sourceFd, targetFd, true)
+    : binding.directoryAccessEquals!(sourceFd, targetFd);
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
   const sourcePath = (await resolvePathInRoot(root, sourceRelative, { rejectSymlinks: true, resolveCanonical: true })).resolved;
   using source = openDirectory(root, sourcePath);
@@ -130,46 +115,24 @@ export async function mkdirWithAccessFrom(
   };
   if (checkExisting()) return;
   const parentPath = path.dirname(targetPath);
-  const assertMount = (fd: number) => {
-    if (mountId !== undefined && preserveAccess(() => binding.nfsMountIdentity!(fd)) !== mountId) {
-      throw new FsSafeError("permission-unverified", "NFS destination mount identity differs from source");
-    }
-  };
-  if (mountId !== undefined) {
-    preserveAccess(() => accessEquals(source.fd, source.fd));
-    const ancestor = await createNearestExistingDirectoryGuard(root.rootReal, parentPath, { bigint: true });
-    using existing = openDirectory(root, ancestor.dir);
-    assertRoute(root, ancestor.dir, ancestor.stat);
-    assertMount(existing.fd);
-  }
   if (parentPath !== root.rootReal) await operations.mkdir(`./${path.relative(root.rootReal, parentPath)}`, mutation);
   const parentIdentity = inspectDirectoryIdentitySync(parentPath);
-  const stagePath = mountId === undefined ? path.join(parentPath, `.fs-safe-directory-${randomUUID()}`) : targetPath;
+  const stagePath = path.join(parentPath, `.fs-safe-directory-${randomUUID()}`);
   await resolveGuardedWritePathInRoot(root, {
     ...mutation, relativePath: `./${path.relative(root.rootReal, stagePath)}`, protectDeniedAncestors: true,
   });
   const assertCleanupParent = () => {
     options.assertBeforeMutation?.();
     assertRoute(root, parentPath, parentIdentity);
-    if (mountId !== undefined) {
-      using parent = openDirectory(root, parentPath);
-      assertMount(parent.fd);
-    }
   };
   const assertParent = () => {
     assertCleanupParent();
     assertSource();
   };
-  let stage: Awaited<ReturnType<typeof createDirectoryWithReceipt>>;
-  try {
-    stage = await createDirectoryWithReceipt(stagePath, {
-      ...(process.platform === "win32" ? { private: true } : { mode: 0o700 }),
-      assertBeforeMutation: assertParent,
-    }, { expectedParentIdentity: parentIdentity });
-  } catch (error) {
-    if (mountId !== undefined && (hasNodeErrorCode(error, "already-exists") || hasNodeErrorCode(error, "EEXIST")) && checkExisting()) return;
-    throw error;
-  }
+  const stage = await createDirectoryWithReceipt(stagePath, {
+    ...(process.platform === "win32" ? { private: true } : { mode: 0o700 }),
+    assertBeforeMutation: assertParent,
+  }, { expectedParentIdentity: parentIdentity });
   let failure: { error: unknown } | undefined;
   let preparedFd: number | undefined;
   let retainedStage: ReturnType<typeof ownFileDescriptorSync> | undefined;
@@ -200,16 +163,11 @@ export async function mkdirWithAccessFrom(
       inspectDirectoryIdentitySync(parentPath, parentIdentity);
       retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd, parent.fd, path.basename(stagePath))), close);
     }
-    preserveAccess(() => mountId !== undefined
-      ? binding.preserveNfsDirectoryAccess!(source.fd, held.fd, mountId, false, posixAclMode)
-      : observed ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)
-        : binding.copyDirectoryAccess!(source.fd, retainedStage?.fd ?? held.fd));
+    preserveAccess(() => observed
+      ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)
+      : binding.copyDirectoryAccess!(source.fd, retainedStage?.fd ?? held.fd));
     preparedFd = held.fd;
     assertStage();
-    if (mountId !== undefined) {
-      if (!checkExisting()) throw new FsSafeError("path-mismatch", "created NFS directory disappeared");
-      return;
-    }
     let published = false;
     try {
       await movePathNative(root, {

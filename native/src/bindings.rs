@@ -18,8 +18,6 @@ mod clone_metadata;
 mod directory_observation;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod directory_access;
-#[cfg(target_os = "linux")]
-mod nfs_directory_access;
 #[cfg(windows)]
 mod directory_access_windows;
 mod root_verification;
@@ -398,23 +396,6 @@ pub fn move_no_replace_fallback(
 ) -> Result<()> {
     into_napi(env, exact_file_identity(&dev, &ino).and_then(|expected|
         move_noreplace::move_fallback(source_fd, &source, target_fd, &target, expected)))
-}
-
-#[cfg(target_os = "linux")]
-#[napi(object)]
-pub struct NfsMoveSource {
-    pub dev: BigInt,
-    pub ino: BigInt,
-}
-
-#[cfg(target_os = "linux")]
-#[napi(js_name = "resumeNfsMove")]
-pub fn resume_nfs_move(
-    env: Env, source_fd: i32, source: String, target_fd: i32, target: String,
-    identity: NfsMoveSource, mount_id: String,
-) -> Result<()> {
-    into_napi(env, exact_file_identity(&identity.dev, &identity.ino).and_then(|expected|
-        move_noreplace::resume_nfs(source_fd, &source, target_fd, &target, expected, &mount_id)))
 }
 
 #[napi(js_name = "renameNoReplaceWithIdentity")]

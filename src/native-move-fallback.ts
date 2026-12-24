@@ -6,7 +6,7 @@ import {
   cachedNoReplaceUnavailable, noReplaceUnavailable, rememberNoReplaceUnavailable,
 } from "./native-noreplace.js";
 
-export function fallbackError(error: unknown, operation: string): unknown {
+function fallbackError(error: unknown, operation: string): unknown {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   const message = error instanceof Error ? error.message : "native no-replace move fallback failed";
   if (code === "EEXIST") {
