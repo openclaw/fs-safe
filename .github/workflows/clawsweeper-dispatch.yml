@@ -23,7 +23,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    if: ${{ !(endsWith(github.actor, '[bot]') && (github.event.action == 'labeled' || github.event.action == 'unlabeled')) }}
+    if: ${{ github.repository == 'openclaw/fs-safe' && github.event.repository.visibility == 'public' && !(endsWith(github.actor, '[bot]') && (github.event.action == 'labeled' || github.event.action == 'unlabeled')) }}
     env:
       SUPERSEDES_IN_PROGRESS: ${{ (github.event.action == 'edited' || github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && 'true' || 'false' }}
     steps:
@@ -65,7 +65,8 @@ jobs:
           COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
           set -euo pipefail
-          if [[ "$COMMENT_BODY" == *"<!-- clawsweeper-maintainer-opt-in:"* ]]; then
+          if [[ "$COMMENT_BODY" == *"<!-- clawsweeper-maintainer-opt-in:"* ]] ||
+            grep -Eiq '<!--[[:space:]]*clawsweeper-proof-nudge([[:space:]]|-->)' <<< "$COMMENT_BODY"; then
             echo "is_command=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -75,7 +76,8 @@ jobs:
             echo "is_command=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Dispatch exact ClawSweeper review
+      - name: Prepare exact ClawSweeper review
+        id: review_payload
         if: ${{ steps.trust.outputs.allowed == 'true' && github.event_name != 'issue_comment' }}
         env:
           TARGET_REPO: ${{ github.repository }}
@@ -84,7 +86,6 @@ jobs:
           ITEM_KIND: ${{ github.event_name == 'pull_request_target' && 'pull_request' || 'issue' }}
           SOURCE_EVENT: ${{ github.event_name }}
           SOURCE_ACTION: ${{ github.event.action }}
-          TARGET_DISPATCH_URL: https://clawsweeper.openclaw.ai/github/target-dispatch
         run: |
           set -euo pipefail
           source_identity_json="$(node <<'NODE'
@@ -198,40 +199,10 @@ jobs:
             --argjson source_identity "$source_identity_json" \
             --argjson supersedes_in_progress "$SUPERSEDES_IN_PROGRESS" \
             '{target_repo:$target_repo,target_branch:$target_branch,item_number:$item_number,item_kind:$item_kind,source_event:$source_event,source_action:$source_action,supersedes_in_progress:$supersedes_in_progress} + $source_identity')"
-          # The App webhook remains an independent delivery route.
-          if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] &&
-            [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] &&
-            oidc_token="$(curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
-              --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              --get --data-urlencode "audience=$TARGET_DISPATCH_URL" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er '.value | strings | select(length > 0)')" &&
-            [ -n "$oidc_token" ]; then
-            echo "::add-mask::$oidc_token"
-            direct_body="$RUNNER_TEMP/clawsweeper-direct-intake.json"
-            if direct_status="$(curl --silent --show-error --connect-timeout 5 --max-time 20 \
-              --request POST \
-              --header "authorization: Bearer $oidc_token" \
-              --header "content-type: application/json" \
-              --data "$client_payload" \
-              --output "$direct_body" \
-              --write-out '%{http_code}' \
-              "$TARGET_DISPATCH_URL")" &&
-              [[ "$direct_status" == 2[0-9][0-9] ]]; then
-              echo "Queued ClawSweeper intake directly: $(jq -c . "$direct_body" 2>/dev/null || echo '{}')"
-              exit 0
-            fi
-            # Only non-transient 4xx is a deliberate refusal; the App webhook covers it.
-            # Timeouts, throttling, and verifier/Worker failures must stay re-runnable.
-            if [[ "${direct_status:-}" == 4[0-9][0-9] && "$direct_status" != 408 && "$direct_status" != 429 ]]; then
-              echo "::warning::ClawSweeper intake declined this event (HTTP $direct_status); the App webhook route still applies."
-              exit 0
-            fi
-            echo "::error::ClawSweeper intake unavailable (HTTP ${direct_status:-none}); re-run this job after the Worker recovers."
-          else
-            echo "::error::ClawSweeper OIDC token unavailable; the dispatch job needs id-token: write."
-          fi
-          exit 1
-      - name: Dispatch ClawSweeper comment
+          printf 'client_payload=%s\n' "$client_payload" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare ClawSweeper comment
+        id: comment_payload
         if: >-
           ${{
             steps.trust.outputs.allowed == 'true' &&
@@ -243,7 +214,6 @@ jobs:
           ITEM_NUMBER: ${{ github.event.issue.number }}
           COMMENT_ID: ${{ github.event.comment.id }}
           SOURCE_ACTION: ${{ github.event.action }}
-          TARGET_DISPATCH_URL: https://clawsweeper.openclaw.ai/github/target-dispatch
         run: |
           set -euo pipefail
           client_payload="$(jq -nc \
@@ -252,6 +222,15 @@ jobs:
             --argjson comment_id "$COMMENT_ID" \
             --arg source_action "$SOURCE_ACTION" \
             '{target_repo:$target_repo,item_number:$item_number,comment_id:$comment_id,source_event:"issue_comment",source_action:$source_action}')"
+          printf 'client_payload=%s\n' "$client_payload" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch ClawSweeper event
+        if: ${{ steps.review_payload.outcome == 'success' || steps.comment_payload.outcome == 'success' }}
+        env:
+          CLIENT_PAYLOAD: ${{ steps.review_payload.outputs.client_payload || steps.comment_payload.outputs.client_payload }}
+          TARGET_DISPATCH_URL: https://clawsweeper.openclaw.ai/github/target-dispatch
+        run: |
+          set -euo pipefail
           # The App webhook remains an independent delivery route.
           if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] &&
             [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] &&
@@ -266,7 +245,7 @@ jobs:
               --request POST \
               --header "authorization: Bearer $oidc_token" \
               --header "content-type: application/json" \
-              --data "$client_payload" \
+              --data "$CLIENT_PAYLOAD" \
               --output "$direct_body" \
               --write-out '%{http_code}' \
               "$TARGET_DISPATCH_URL")" &&
@@ -274,10 +253,9 @@ jobs:
               echo "Queued ClawSweeper intake directly: $(jq -c . "$direct_body" 2>/dev/null || echo '{}')"
               exit 0
             fi
-            # Only non-transient 4xx is a deliberate refusal; the App webhook covers it.
-            # Timeouts, throttling, and verifier/Worker failures must stay re-runnable.
-            if [[ "${direct_status:-}" == 4[0-9][0-9] && "$direct_status" != 408 && "$direct_status" != 429 ]]; then
-              echo "::warning::ClawSweeper intake declined this event (HTTP $direct_status); the App webhook route still applies."
+            if [[ "${direct_status:-}" == 422 ]] &&
+              jq -e '.error == "private_target_unsupported"' "$direct_body" >/dev/null; then
+              echo "::notice::ClawSweeper intake declined an unsupported private target."
               exit 0
             fi
             echo "::error::ClawSweeper intake unavailable (HTTP ${direct_status:-none}); re-run this job after the Worker recovers."

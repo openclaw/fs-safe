@@ -62,16 +62,15 @@ function startFixture(
   return { child, result, stop };
 }
 
-function exactReviewBlock(workflow: string) {
-  const start = workflow.indexOf("      - name: Dispatch exact ClawSweeper review");
-  const end = workflow.indexOf("      - name: Dispatch ClawSweeper comment");
+function workflowStep(workflow: string, name: string) {
+  const start = workflow.indexOf(`      - name: ${name}\n`);
   expect(start).toBeGreaterThanOrEqual(0);
-  expect(end).toBeGreaterThan(start);
-  return workflow.slice(start, end);
+  const end = workflow.indexOf("\n      - name: ", start + 1);
+  return workflow.slice(start, end === -1 ? undefined : end);
 }
 
-function exactReviewRun(workflow: string) {
-  const match = exactReviewBlock(workflow).match(/\n        run: \|\r?\n([\s\S]*)$/u);
+function stepRun(workflow: string, name: string) {
+  const match = workflowStep(workflow, name).match(/\n        run: \|\r?\n([\s\S]*)$/u);
   expect(match).not.toBeNull();
   return (match?.[1] ?? "")
     .split(/\r?\n/u)
@@ -80,7 +79,17 @@ function exactReviewRun(workflow: string) {
     .trimEnd();
 }
 
-async function executeExactReview(run: string, event: object, environment: Record<string, string>) {
+function dispatchRun(workflow: string, prepare: string) {
+  return [
+    stepRun(workflow, prepare),
+    `CLIENT_PAYLOAD="$(sed -n 's/^client_payload=//p' "$GITHUB_OUTPUT")"`,
+    stepRun(workflow, "Dispatch ClawSweeper event"),
+  ].join("\n");
+}
+
+async function executeExactReview(
+  run: string, event: object, environment: Record<string, string>, expectedStatus = 0,
+) {
   const directory = mkdtempSync(join(tmpdir(), "fs-safe-clawsweeper-dispatch-"));
   const eventPath = join(directory, "event.json");
   const capturePath = join(directory, "dispatch.json");
@@ -108,8 +117,8 @@ async function executeExactReview(run: string, event: object, environment: Recor
         '  assert.equal(value("--request"), "POST");',
         '  assert.equal(value("--header"), "authorization: Bearer proof-oidc-token");',
         '  fs.writeFileSync(process.env.DISPATCH_CAPTURE, value("--data"));',
-        '  fs.writeFileSync(value("--output"), "{}");',
-        '  process.stdout.write("202");',
+        '  fs.writeFileSync(value("--output"), process.env.PROOF_HTTP_BODY || "{}");',
+        '  process.stdout.write(process.env.PROOF_HTTP_STATUS || "202");',
         "}",
       ].join("\n"),
       "utf8",
@@ -126,12 +135,13 @@ async function executeExactReview(run: string, event: object, environment: Recor
       TARGET_DISPATCH_URL: "https://queue.example.invalid/github/target-dispatch",
       RUNNER_TEMP: directory,
       GITHUB_EVENT_PATH: eventPath,
+      GITHUB_OUTPUT: join(directory, "output"),
       PATH: `${directory}:${process.env.PATH ?? ""}`,
       SUPERSEDES_IN_PROGRESS: "false",
     }).result;
     expect(result.timedOut, `dispatch fixture timed out after ${fixtureTimeoutMs}ms (${result.status}/${result.signal}): ${result.stdout}\n${result.stderr}`).toBe(false);
     expect(result.error).toBeUndefined();
-    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(expectedStatus);
     return JSON.parse(readFileSync(capturePath, "utf8")) as Record<string, unknown>;
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -141,7 +151,7 @@ async function executeExactReview(run: string, event: object, environment: Recor
 describe("ClawSweeper dispatch workflow", () => {
   it("carries trusted branch authority and canonical PR ingress identity", async () => {
     const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
-    const exactReview = exactReviewBlock(workflow);
+    const exactReview = workflowStep(workflow, "Prepare exact ClawSweeper review");
 
     expect(exactReview).toContain(
       "if: ${{ steps.trust.outputs.allowed == 'true' && github.event_name != 'issue_comment' }}",
@@ -171,13 +181,16 @@ describe("ClawSweeper dispatch workflow", () => {
     expect(workflow).not.toContain("CLAWSWEEPER_APP_PRIVATE_KEY");
     expect(workflow).not.toContain("create-github-app-token");
     expect(workflow).toContain("id-token: write");
+    expect(workflow).toContain("github.repository == 'openclaw/fs-safe' && github.event.repository.visibility == 'public'");
+    expect(workflow).toContain("clawsweeper-proof-nudge");
+    expect(workflow.match(/audience=\$TARGET_DISPATCH_URL/gu)).toHaveLength(1);
     expect(workflow).toContain("steps.trust.outputs.allowed == 'true' &&\n            github.event_name == 'issue_comment'");
     expect(exactReview).not.toContain('target_branch || "main"');
   });
 
   behaviorIt("serializes PR identity and leaves issue dispatches unpaired", async () => {
     const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
-    const run = exactReviewRun(workflow);
+    const run = dispatchRun(workflow, "Prepare exact ClawSweeper review");
     const pullRequest = {
       head: { sha: "B".repeat(40) },
       updated_at: "2026-08-10T22:00:00Z",
@@ -248,6 +261,31 @@ describe("ClawSweeper dispatch workflow", () => {
       queue_claim: {},
     });
   }, 2 * fixtureTimeoutMs + 1_000);
+
+  behaviorIt("dispatches comments and rejects authentication, routing and transient failures", async () => {
+    const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
+    const run = dispatchRun(workflow, "Prepare ClawSweeper comment");
+    const environment = {
+      TARGET_REPO: "openclaw/fs-safe", ITEM_NUMBER: "446", COMMENT_ID: "773", SOURCE_ACTION: "created",
+    };
+    const payload = await executeExactReview(run, {}, environment);
+    expect(payload).toEqual({
+      target_repo: "openclaw/fs-safe", item_number: 446, comment_id: 773,
+      source_event: "issue_comment", source_action: "created",
+    });
+    for (const [httpStatus, error, expectedStatus] of [
+      ["401", "unauthorized", 1],
+      ["404", "not_found", 1],
+      ["422", "private_target_unsupported", 0],
+      ["422", "invalid_payload", 1],
+      ["429", "rate_limited", 1],
+      ["503", "unavailable", 1],
+    ] as const) {
+      await executeExactReview(run, {}, {
+        ...environment, PROOF_HTTP_STATUS: httpStatus, PROOF_HTTP_BODY: JSON.stringify({ error }),
+      }, expectedStatus);
+    }
+  }, 7 * fixtureTimeoutMs + 1_000);
 
   behaviorIt("kills descendants holding pipes after the shell exits and reports a timeout", async () => {
     const directory = mkdtempSync(join(tmpdir(), "fs-safe-dispatch-watchdog-"));
