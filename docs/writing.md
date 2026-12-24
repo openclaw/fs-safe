@@ -57,18 +57,22 @@ Buffered writes and creates ignore extra `maxBytes`. Extra `atomic` and
 
 ## Errors and recovery
 
-Catch [FsSafeError codes](errors.md#code-reference) selectively. For example,
-treat a seed collision as success only if an existing directory is also OK.
+Catch [FsSafeError codes](errors.md#code-reference) selectively. This seed
+can tolerate partial visibility and an existing file or directory.
 
 ```ts
 import { FsSafeError } from "@openclaw/fs-safe";
 
 try {
-  await fs.createJson("config/seed.json", { enabled: true }, { atomic: true });
+  await fs.createJson("config/seed.json", { enabled: true });
 } catch (error) {
   if (!(error instanceof FsSafeError && error.code === "already-exists")) throw error;
 }
 ```
+
+For [atomic creation](#atomic-buffered-creation), inspect the publication
+and cleanup details even on `already-exists`. A JavaScript hard link can
+succeed and still report `EEXIST`, leaving both names in place.
 
 | Failure | What to check |
 | --- | --- |

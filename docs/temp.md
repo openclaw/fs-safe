@@ -29,7 +29,7 @@ const bytes = await withTempWorkspace({ rootDir, prefix: "build-" }, async ws =>
 | `prefix` | Required | Sanitized before adding a unique suffix. |
 | `dirMode` | `0o700` | New workspace only. POSIX rejects group or world write. `"preserve"` uses the default. |
 | `mode` | `0o600` | Mode for file writes. |
-| `cleanupSafety` | `"compatible"` | Choose `"require-bounded"` to refuse pathname-recursive cleanup. Native `require` alone allows compatible fallback here. |
+| `cleanupSafety` | `"compatible"` | Choose `"require-bounded"` to refuse pathname-recursive cleanup. Native `require` alone does not enforce bounded cleanup. |
 | `trustedWritableAncestors` | Empty | Only for [externally isolated ancestors](#externally-isolated-ancestors). |
 
 ### Errors and cleanup results
@@ -39,6 +39,9 @@ owner or mode and expected policy. Move the root or have an administrator
 restore safe ancestry. Don't take over another user's directory or make
 shared system temp private. Unknown effective UID gives `permission-unverified`.
 Unavailable required cleanup support gives `helper-unavailable`.
+If native cleanup was selected but the filesystem cannot quarantine without
+replacement, native `require` reports `helper-unavailable` and leaves the
+workspace in place even with `"compatible"`.
 
 A workspace read reports `not-file` for non-regular targets and distinguishes
 `not-found`, `hardlink` and `symlink`. Operational `read-failed` errors carry

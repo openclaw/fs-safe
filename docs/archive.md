@@ -203,8 +203,9 @@ finalization; the [deferred sync pass](#durability) belongs to `extractArchive()
 
 A monotonic deadline covers queued work and the last check before success.
 Non-mutating work can time out promptly. A synchronous callback can delay
-the timer and its own exception survives. No later mutation may start after
-expiry. Active mutations, rollback work and syncs settle before rejection.
+the timer and its own exception survives. No new destination mutation starts
+after expiry. Active destination mutations, rollback and related syncs settle
+before timeout rejection. Private staging cleanup can finish later.
 
 Native gzip, zstd, and bzip2 readers check cancellation before refilling
 compressed input and before each decoded read, including buffered output. These checks
