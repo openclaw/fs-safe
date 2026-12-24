@@ -15,7 +15,7 @@ await fs.append("logs/runs.txt", "finished\n");
 
 | Goal | Call | Visibility |
 | --- | --- | --- |
-| Replace text, bytes or JSON | `write`, `writeJson` | Old or complete new file. |
+| Replace text, bytes or JSON | `write`, `writeJson` | Old or complete new file by default. `overwrite: false` can expose partial bytes on JavaScript. |
 | Claim a new name | `create`, `createJson` | Buffered JavaScript creation can expose partial bytes. Use [atomic creation](#atomic-buffered-creation) to stage first. |
 | Publish an async byte source once | [Streamed creation](#streamed-creation) | Always staged. JavaScript may briefly expose an empty placeholder. |
 | Import a file | `copyIn` | Staged, even with `overwrite: false`. |
@@ -45,7 +45,7 @@ can also be set on `root()`.
 | --- | --- | --- |
 | JSON | `space`, `replacer`, `trailingNewline` | Native `JSON.stringify` defaults plus a final newline. Set `trailingNewline: false` to omit it. |
 | Buffered `create` and `createJson` | `atomic` | Off. Only these calls accept this switch. |
-| All creates and `mkdir` | `private` | Off. See [private creation](creation.md). |
+| `create`, `createJson` and `mkdir` | `private` | Off. See [private creation](creation.md). |
 | Streamed create and `copyIn` | `maxBytes`, `signal` | No byte cap unless set on the Root or call. Supply a signal per call for cancellation. |
 | `append` | `prependNewlineIfNeeded` | Off. Add a separator only between nonempty parts that lack one. |
 | `openWritable` | `writeMode` | Default `"replace"` truncates after admission, before the handle returns. `"update"` keeps bytes and `"append"` adds to the end. |
@@ -53,7 +53,7 @@ can also be set on `root()`.
 
 Buffered writes and creates ignore extra `maxBytes`. Extra `atomic` and
 `private` properties do nothing on `write` or `writeJson`. Setting
-`overwrite: false` on either selects ordinary create-only behavior.
+`overwrite: false` on either selects ordinary create-only behavior. Use `create` or `createJson` with `atomic: true` to stage first.
 
 ## Errors and recovery
 
@@ -147,8 +147,8 @@ from the call, Root, then `true`. Explicit `undefined` keeps the Root setting.
 permissions or checks. Only use it for reconstructible data. A crash can lose
 the change. Neither `move` nor `openWritable` uses this option.
 
-All creates also accept `durable: "file"` to require file sync even on `EPERM`
-or with Root sync disabled. Boolean modes can tolerate `EPERM`. Directory sync
+Only `create` (buffered or streamed) and `createJson` accept `durable: "file"`.
+This requires file sync even on `EPERM` or with Root sync disabled. Boolean modes can tolerate `EPERM`. Directory sync
 remains best effort. A failed required sync before staged publication prevents
 it. A later failure can leave a complete file.
 

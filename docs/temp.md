@@ -23,7 +23,7 @@ const bytes = await withTempWorkspace({ rootDir, prefix: "build-" }, async ws =>
 
 ## Private temp workspaces
 
-| Workspace option | Default | How to choose |
+| `TempWorkspaceOptions` field | Default | How to choose |
 | --- | --- | --- |
 | `rootDir` | Required | A trusted parent, never shared `/tmp` itself. |
 | `prefix` | Required | Sanitized before adding a unique suffix. |
