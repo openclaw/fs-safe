@@ -34,7 +34,7 @@ await replaceFileAtomic({
 | `renameMaxRetries`, `renameRetryBaseDelayMs` | 0, 50 | Retry `EBUSY` with exponential backoff. |
 | `syncTempFile`, `syncParentDir` | Both false | Sync the stage before rename or copied file after writing. Request best-effort parent sync after publication. |
 | `destinationHardlinks` | Unset | Set `"reject"` to refuse multiple names for a destination file. |
-| `renameIdentity` | `"strict"` | [Content verification](#fuse-windows-exfat-fat32-and-unstable-rename-identity) weakens identity checks. |
+| `renameIdentity` | `"strict"` | Content verification weakens identity checks. See the unstable rename identity section below. |
 | `allowDrvfsRenameRecovery` | False | Only for [verified DrvFS](#drvfs-hidden-rename-recovery). |
 | `copyFallbackOnPermissionError` | False | Allow [non-atomic copy](#eperm-and-copy-fallback) on `EPERM` or `EEXIST`. |
 | `copyFallbackRestore` | `"none"` | `"restore-original"` requires an explicit `maxRestoreBytes`. |
@@ -68,9 +68,11 @@ synced. Copy fallback still syncs the destination file itself.
 
 POSIX checks the no-follow parent descriptor against exact pre-open identity.
 Failed descriptor access stops the operation. Windows only passes mode to mkdir.
-No pathname chmod fallback runs. `"preserve"` still verifies existing parents,
-including concurrent winners. Exclusively created POSIX directories finish at
-`0700` regardless of umask. Windows uses default mkdir handling.
+No pathname chmod fallback runs. With `dirMode: "preserve"`, the writer
+verifies existing parents, including concurrent winners, without changing
+their modes. It sets each POSIX directory it creates exclusively to `0700`
+regardless of umask. Windows uses `0700` for mkdir without POSIX enforcement.
+A numeric mode applies to the immediate POSIX parent, new or existing.
 
 Async replacement serializes by destination within one process. Use a
 [sidecar lock](sidecar-lock.md) across processes. Protect parents from

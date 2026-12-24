@@ -293,28 +293,49 @@ receipt. Raw and sync acquisitions retain descriptor, read and pathname checks.
 
 ## Stale policy: `shouldReclaim`
 
-A parseable `createdAt` string wins even under clock skew. Otherwise use
-captured modification time. Age must exceed `staleMs`. A custom callback
-receives `lockPath`, `normalizedTargetPath`, `payload`, `staleMs`, `nowMs` and
-`heldByThisProcess` (this manager holds the lock). True classifies stale.
-Validate unknown payloads. PID checks require a shared PID namespace. Reuse
-can delay recovery and `EPERM` never proves exit.
+By default, age must exceed `staleMs`. A valid `createdAt` string wins even
+under clock skew. Otherwise the policy uses the captured modification time.
+A custom callback replaces this test. Validate the unknown payload before
+reading its fields. The callback receives `lockPath`,
+`normalizedTargetPath`, `payload`, `staleMs`, `nowMs` and `heldByThisProcess`
+(this manager holds the lock). Returning true classifies the lock as stale.
 
-For example, this dedicated lock domain treats an unexpected record format
-as a reason to stop for inspection. It never removes that record.
+This example assumes a shared PID namespace. It reports an invalid PID as
+`file_lock_stale` for inspection. Neither bad data nor age proves exit.
+Never use this callback as removal approval. PID reuse can delay recovery
+and `EPERM` never proves exit.
 
 ```ts
-import { withFileLock } from "@openclaw/fs-safe/file-lock";
+import { kill } from "node:process";
+import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 
-await withFileLock("index.json", {
-  timeoutMs: 2_000,
+const handle = await acquireFileLock(targetPath, {
+  staleMs: 60_000,
   staleRecovery: "fail-closed",
-  payload: () => ({ format: 1, pid: process.pid }),
-  shouldReclaim: ({ payload }) =>
-    !payload || typeof payload !== "object" || !("format" in payload) || payload.format !== 1,
-}, async () => {
-  console.log("Index lock held");
+  payload: () => ({ pid: process.pid }),
+  shouldReclaim: ({ payload }) => {
+    if (!payload || typeof payload !== "object" || !("pid" in payload)) return true;
+    const pid = payload.pid;
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return true;
+    try {
+      kill(pid, 0);
+      return false;                     // process still alive — keep waiting
+    } catch (error) {
+      return error !== null && typeof error === "object" &&
+        "code" in error && error.code === "ESRCH"; // only a missing process is stale
+    }
+  },
 });
+```
+
+Once acquisition succeeds, release the handle even if the protected work fails.
+
+```ts
+try {
+  await work();
+} finally {
+  await handle.release();
+}
 ```
 
 ## Stale recovery: guarded `remove-if-unchanged`
