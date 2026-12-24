@@ -36,21 +36,21 @@ await extractArchive({
 | `entryUmask` | 0 | Remove bits from final modes, including existing destination subdirectories. |
 | `durable` | False | Request [file and directory sync](#durability). |
 | `limits` | Below | Override individual budgets. |
-| `tarGzip`, `logger` | Unused | The type accepts both. Extraction detects gzip from bytes and emits no logger callbacks. |
+| `tarGzip`, `logger` | Unused | The type accepts both, including an `ArchiveLogger`. Extraction detects gzip from bytes and emits no logger callbacks. |
 
 ### Limits
 
 Finite nonnegative values round down. Zero stays zero. Negative and nonfinite
 values select defaults.
 
-| `limits` field | Default | Counts |
-| --- | --- | --- |
-| `maxArchiveBytes` | 256 MiB | Original input |
-| `maxEntries` | 50,000 | All logical entries, even stripped or filtered ones |
-| `maxExtractedBytes` | 512 MiB | Total accepted payload after stripping and filtering |
-| `maxEntryBytes` | 256 MiB | One accepted payload |
-| `maxMetaEntryBytes` | 1 MiB | One PAX or GNU metadata body before buffering |
-| `maxEntryPathComponents` | 256 | Output depth after stripping, before parent creation |
+| `ArchiveExtractLimits` field | Default | Counts | Exported constant |
+| --- | --- | --- | --- |
+| `maxArchiveBytes` | 256 MiB | Original input | `DEFAULT_MAX_ARCHIVE_BYTES_ZIP` |
+| `maxEntries` | 50,000 | All logical entries, even stripped or filtered ones | `DEFAULT_MAX_ENTRIES` |
+| `maxExtractedBytes` | 512 MiB | Total accepted payload after stripping and filtering | `DEFAULT_MAX_EXTRACTED_BYTES` |
+| `maxEntryBytes` | 256 MiB | One accepted payload | `DEFAULT_MAX_ENTRY_BYTES` |
+| `maxMetaEntryBytes` | 1 MiB | One PAX or GNU metadata body before buffering | `DEFAULT_MAX_META_ENTRY_BYTES` |
+| `maxEntryPathComponents` | 256 | Output depth after stripping, before parent creation | `DEFAULT_MAX_ENTRY_PATH_COMPONENTS` |
 
 TAR also limits the full decoded stream and manifest, including omitted
 members. See [raw TAR framing](#raw-tar-framing).
@@ -99,7 +99,7 @@ checks that output's depth and collisions with earlier names, including
 case, NFC and stripping collisions. A later entry can still reject the archive.
 Keep filters free of irreversible side effects.
 
-The filter receives `{ path, kind, size }` in physical order, including numeric
+The filter receives `{ path, kind, size }` with `kind` of type `ArchiveEntryKind` in physical order, including numeric
 ZIP names. It sees the **canonical path before stripping** and the declared
 size. For example, `./pkg//state\cache/value` becomes `pkg/state/cache/value`
 even when stripping `pkg`. To omit a directory, skip its children too.
