@@ -17,6 +17,35 @@ beforeEach(() => configureFsSafeNative({ mode: "require" }));
 afterEach(() => { vi.restoreAllMocks(); configureFsSafeNative({ mode: "auto" }); __resetNativeLoaderForTest(); });
 
 describe.skipIf(!native)("failed retained-sidecar admission", () => {
+  it.each(process.platform === "win32" ? [false, true] : [false])(
+    "parses ownership on release only for fallback (force unsupported volume: %s)", async forceUnsupported => {
+      const directory = await tempRoot("sidecar-release-parser-");
+      let fallback = false;
+      if (process.platform === "win32") {
+        __setNativeLoaderForTest(() => ({ ...native!, retainWindowsSidecar(...args) {
+          const result = forceUnsupported ? {
+            admission: { status: "unsupported", phase: "admission", disposition: "not-attempted",
+              namespace: "not-observed", resources: "closed", persistence: "not-proven", errors: [] } as const,
+            settle() { throw new Error("unsupported admission already closed its handles"); },
+          } : native!.retainWindowsSidecar!(...args);
+          fallback = result.admission.status === "unsupported";
+          return result;
+        } }));
+      }
+      const parsePayload = vi.fn((raw: string) => JSON.parse(raw));
+      const manager = createFileLockManager(directory);
+      const lock = await manager.acquire(path.join(directory, "state"), {
+        lockRoot: await root(directory), payload: () => ({ owner: "ours" }), parsePayload,
+      });
+      const raw = fs.readFileSync(lock.lockPath, "utf8");
+      await lock.release();
+      if (forceUnsupported) expect(fallback).toBe(true);
+      expect(parsePayload).toHaveBeenCalledTimes(fallback ? 1 : 0);
+      if (fallback) expect(parsePayload).toHaveBeenCalledWith(raw);
+      expect(fs.readdirSync(directory)).toEqual([]);
+    },
+  );
+
   const kinds = ["unchanged", "removed-name", "same-byte-replacement", "changed-owner",
     ...(process.platform === "win32" ? [] : ["moved-root"])];
   const points = process.platform === "win32" ? ["binding-throw", "failed-admission"] : ["parent-open", "file-open"];
