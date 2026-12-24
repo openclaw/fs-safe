@@ -191,7 +191,7 @@ describe("ClawSweeper dispatch workflow", () => {
     expect(exactReview).not.toContain('target_branch || "main"');
   });
 
-  it("leaves pull requests to non-default branches to the independent App webhook", () => {
+  it("keeps direct intake for pull requests targeting any base branch", () => {
     const admission = workflow.match(/^    if: \$\{\{ (.+) \}\}$/mu)?.[1];
     expect(admission).toBeDefined();
     const allows = (eventName: string, base: string) => runInNewContext(admission!, {
@@ -205,7 +205,8 @@ describe("ClawSweeper dispatch workflow", () => {
       endsWith: (value: string, suffix: string) => value.endsWith(suffix),
     });
     expect(allows("pull_request_target", "trunk")).toBe(true);
-    expect(allows("pull_request_target", "feature")).toBe(false);
+    expect(allows("pull_request_target", "feature")).toBe(true);
+    expect(allows("pull_request_target", "Trunk")).toBe(true);
     expect(allows("issues", "")).toBe(true);
     expect(allows("issue_comment", "")).toBe(true);
   });
@@ -232,6 +233,7 @@ describe("ClawSweeper dispatch workflow", () => {
     const run = dispatchRun(workflow, "Prepare exact ClawSweeper review");
     const pullRequest = {
       head: { sha: "B".repeat(40) },
+      base: { ref: "feature", sha: "C".repeat(40) },
       updated_at: "2026-08-10T22:00:00Z",
       body: "proof body",
     };
@@ -273,6 +275,7 @@ describe("ClawSweeper dispatch workflow", () => {
       ingress_fingerprint: fingerprint,
       queue_claim: {
         source_head_sha: "b".repeat(40),
+        source_base_sha: "c".repeat(40),
         source_updated_at: pullRequest.updated_at,
       },
     });
