@@ -93,21 +93,7 @@ const HASH_BINDINGS = Object.freeze({
   pinnedWriteSource: "src/pinned-write.ts",
   rootImplementationSource: "src/root-impl.ts",
   publicIndexSource: "src/index.ts",
-  mutationAdmissionBuilt: "dist/pinned-mutation-admission.js",
-  mutationObservationBuilt: "dist/pinned-mutation-observation.js",
-  sharedRouteBuilt: "dist/pinned-mutation-shared-route.js",
-  guardedMkdirBuilt: "dist/guarded-mkdir.js",
-  rootDirectoryCreationBuilt: "dist/root-directory-creation.js",
-  rootWriteAdmissionBuilt: "dist/root-write-admission.js",
-  rootWriteCompleteParentBuilt: "dist/root-write-complete-parent.js",
-  rootWriteCompatibilityBuilt: "dist/root-write-compatibility.js",
-  rootWriteLockBindingBuilt: "dist/root-write-lock-binding.js",
-  rootPathExistingBuilt: "dist/root-path-existing.js",
-  stagedDirectoryBuilt: "dist/staged-directory.js",
-  nativePolicyDirectoryObservationBuilt: "dist/native-policy-directory-observation.js",
-  nativePinnedWriteBuilt: "dist/native-pinned-write.js",
-  pinnedWriteBuilt: "dist/pinned-write.js",
-  rootImplementationBuilt: "dist/root-impl.js",
+  runtimeBuilt: "dist",
   publicIndexBuilt: "dist/index.js",
   nativeUnixSource: "native/src/unix.rs",
   nativeWindowsSource: "native/src/windows.rs",
@@ -123,13 +109,9 @@ const HASH_BINDINGS = Object.freeze({
   publicTestHooksSource: "src/test-hooks.ts",
   publicTestHooksBuilt: "dist/test-hooks.js",
   nativeStageSource: "src/native-staged-file.ts",
-  nativeStageBuilt: "dist/native-staged-file.js",
   nativeOperationsSource: "src/native-operations.ts",
-  nativeOperationsBuilt: "dist/native-operations.js",
   writeHandleSource: "src/write-file-handle.ts",
-  writeHandleBuilt: "dist/write-file-handle.js",
   stageCleanupSource: "src/replace-file-temp-owner.ts",
-  stageCleanupBuilt: "dist/replace-file-temp-owner.js",
   optimizedMutationTests: "test/root-shared-js-mutation-policy.test.ts",
   completeParentTests: "test/root-shared-js-complete-parent.test.ts",
   missingParentTests: "test/root-shared-js-missing-parent.test.ts",
@@ -750,6 +732,20 @@ function git(repository, args) {
 }
 
 async function hashFile(repository, relativePath, maximumBytes = MAX_SOURCE_BYTES) {
+  if (relativePath === "dist") {
+    const names = await bounded(fs.readdir(path.join(repository, "dist")), IO_TIMEOUT_MS, "HASH_LIST_TIMEOUT");
+    const files = names.filter(name => name.endsWith(".js")).sort();
+    invariant(files.length > 0 && files.length <= 512, "HASH_MODULE_COUNT");
+    let bytes = 0;
+    const hash = createHash("sha256");
+    for (const file of files) {
+      const result = await hashFile(repository, `dist/${file}`);
+      bytes += result.bytes;
+      invariant(bytes <= maximumBytes, "HASH_MODULE_SIZE");
+      hash.update(file).update("\0").update(result.sha256);
+    }
+    return { bytes, sha256: hash.digest("hex") };
+  }
   const pathname = path.resolve(repository, relativePath);
   invariant(path.relative(repository, pathname).split(path.sep)[0] !== "..", "HASH_TARGET_OUTSIDE");
   const pathBefore = await bounded(fs.lstat(pathname, { bigint: true }), IO_TIMEOUT_MS, "HASH_LSTAT_TIMEOUT");

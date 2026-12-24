@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { creationCompiledFiles } from "./consumer-creation-contract.mjs";
 import { configureFsSafeNative } from "@openclaw/fs-safe/config";
 import { probePathSuffixAliasesSync } from "@openclaw/fs-safe/advanced";
 import { sha256File } from "@openclaw/fs-safe/durability";
@@ -20,29 +21,6 @@ const rootDirectory = path.dirname(rootManifest);
 const rootRequire = createRequire(rootManifest);
 const consumer = fs.realpathSync.native(process.cwd());
 const rows = [];
-const compiledModuleNames = [
-  "advanced.js",
-  "byte-budget.js",
-  "config.js",
-  "device-path.js",
-  "directory-guard.js",
-  "durability.js",
-  "errors.js",
-  "file-hash.js",
-  "file-identity.js",
-  "file-observation.js",
-  "local-file-access.js",
-  "native-config.js",
-  "native.js",
-  "path-suffix-aliases.js",
-  "path.js",
-  "read-open-flags.js",
-  "realpath.js",
-  "root-errors.js",
-  "safe-path-segment.js",
-  "strict-file-identity.js",
-  "string-coerce.js",
-];
 
 function hash(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
@@ -102,13 +80,8 @@ function directObservation(directory, left, right) {
   }
 }
 
-const expectedCompiledNames = Object.keys(expected.suffixCompiledSha256).toSorted();
-assert.deepEqual(expectedCompiledNames, compiledModuleNames.toSorted());
-const compiledModules = Object.fromEntries(compiledModuleNames.map((name) => [
-  name,
-  hash(path.join(rootDirectory, "dist", name)),
-]));
-assert.deepEqual(compiledModules, expected.suffixCompiledSha256);
+const compiledModules = creationCompiledFiles(path.join(rootDirectory, "dist"));
+assert.deepEqual(compiledModules, expected.creation.compiledFiles);
 const probeSha256 = hash(new URL(import.meta.url));
 const metadataHelperSha256 = hash(new URL("./consumer-proof-metadata.mjs", import.meta.url));
 assert.equal(probeSha256, expected.suffixProbeSha256);

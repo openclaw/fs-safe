@@ -16,10 +16,10 @@ const { values } = parseArgs({ options: {
 assert.equal(process.platform, "win32", "This proof requires Windows");
 const root = path.resolve(values["package-root"]);
 const load = name => import(pathToFileURL(path.join(root, "dist", name)).href);
-const { configureFsSafeNative } = await load("native-config.js");
+const { configureFsSafeNative } = await load("config.js");
 configureFsSafeNative({ mode: "require" });
 const { getNativeBinding } = await load("native.js");
-const { inspectPathPermissions } = await load("permissions.js");
+const { inspectPathPermissions } = await load("permissions-public.js");
 const { readSecureFile } = await load("secure-file.js");
 const native = getNativeBinding("readOwnerAndDacl", "createPrivateDirectory");
 const require = createRequire(path.join(root, "dist", "native.js"));

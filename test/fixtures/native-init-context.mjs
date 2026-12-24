@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, openSync } from "node:fs";
 import { createRequire } from "node:module";
-import { configureFsSafeNative } from "../../dist/native-config.js";
+import { configureFsSafeNative } from "../../dist/config.js";
 import { requireNativeBinding } from "../../dist/native.js";
 
 const require = createRequire(import.meta.url);

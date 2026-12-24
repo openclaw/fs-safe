@@ -14,7 +14,7 @@ it.skipIf(Boolean(process.versions.bun))("keeps async hash admission free of met
   // Coverage and test-runner activity create unrelated promises in this process.
   const resources = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", `
     import { createHook } from "node:async_hooks";
-    import { sha256File } from "./dist/file-hash.js";
+    import { sha256File } from "./dist/durability.js";
     import { configureFsSafeNative } from "./dist/config.js";
     configureFsSafeNative({ mode: "off" });
     await sha256File(process.argv[1]);
