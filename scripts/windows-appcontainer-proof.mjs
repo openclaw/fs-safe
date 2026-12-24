@@ -61,7 +61,7 @@ try {
   if (!diagnosticsOnly) {
     // Loading the fixture's addon here would pin its DLL until this parent exits,
     // preventing cleanup on Windows. Children use the isolated identical copy.
-    const { configureFsSafeNative } = await import(pathToFileURL(path.join(repo, 'dist/native-config.js')));
+    const { configureFsSafeNative } = await import(pathToFileURL(path.join(repo, 'dist/config.js')));
     const { inspectWindowsAcl } = await import(pathToFileURL(path.join(repo, 'dist/advanced.js')));
     // The same Windows user outside either container must see its ACE as foreign.
     for (const mode of ['require', 'off']) {

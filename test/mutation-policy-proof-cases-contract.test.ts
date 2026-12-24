@@ -72,9 +72,8 @@ describe("hosted mutation proof completeness contract", () => {
     expect(helper).not.toMatch(/if\s*\(\s*(?:calls|state\.calls|authorityCalls)\s*===?\s*\d/u);
     expect(harness).toContain('caseName.startsWith("pinned-policy-") ? { NODE_ENV: "test" }');
     for (const label of ["proofCases", "publicTestHooksSource", "publicTestHooksBuilt",
-      "nativeStageSource", "nativeStageBuilt", "writeHandleSource", "writeHandleBuilt",
-      "nativeOperationsSource", "nativeOperationsBuilt",
-      "stageCleanupSource", "stageCleanupBuilt", "proofCaseContractTests"]) {
+      "nativeStageSource", "writeHandleSource", "nativeOperationsSource", "stageCleanupSource",
+      "runtimeBuilt", "proofCaseContractTests"]) {
       expect(expectedFinalReceiptContract().hashLabels).toContain(label);
     }
     for (const file of ["scripts/mutation-policy-proof-cases.mjs",

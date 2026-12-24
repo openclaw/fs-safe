@@ -6,11 +6,10 @@ import path from "node:path";
 import { isMainThread, parentPort } from "node:worker_threads";
 import { configureFsSafeNative } from "../../dist/config.js";
 import { __resetNativeLoaderForTest, __setNativeLoaderForTest, getNativeBinding } from "../../dist/native.js";
-import { createNativeExclusiveFile } from "../../dist/native-operations.js";
-import { sha256File } from "../../dist/file-hash.js";
+import { createNativeExclusiveFile, getPinnedWriteNativeBinding, runPinnedWriteNative } from "../../dist/internal.js";
+import { sha256File } from "../../dist/durability.js";
 import { copyTree, probeTreeClone } from "../../dist/copy.js";
 import { root } from "../../dist/root.js";
-import { getPinnedWriteNativeBinding, runPinnedWriteNative } from "../../dist/native-pinned-write.js";
 
 export async function partialBindingProof() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "fs-safe-partial-native-"));

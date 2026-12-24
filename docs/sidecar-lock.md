@@ -381,6 +381,9 @@ retry. Managers lacking guard state do not block later domains. Older handlers
 that cannot honor retention cause `helper-unavailable`. Restart with updated
 copies. Reset stops monitoring forgotten holders, including in-flight callbacks.
 
+To check exit cleanup across package versions after building, run
+`pnpm test test/sidecar-lock-process-exit.test.ts --maxWorkers=2`.
+
 ## Synchronous locks
 
 `acquireFileLockSync` and `withFileLockSync` share one process-wide sync

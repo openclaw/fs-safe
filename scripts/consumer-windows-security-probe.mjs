@@ -5,6 +5,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { creationCompiledFiles } from "./consumer-creation-contract.mjs";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import { createPrivateDirectory, readOwnerAndDacl } from "@openclaw/fs-safe/permissions";
 import { readSecureFile } from "@openclaw/fs-safe/secure-file";
@@ -58,21 +59,8 @@ const subpaths = Object.fromEntries([
   assert.equal(resolved, fs.realpathSync.native(path.join(rootDirectory, "dist", compiled)));
   return [name, path.relative(consumer, resolved)];
 }));
-const compiledNames = [
-  "bounded-read.js", "byte-budget.js", "config.js", "device-path.js", "effective-uid.js",
-  "error-detail.js", "errors.js", "file-observation.js", "local-file-access.js", "lock-config.js",
-  "native-binding.js", "native-config.js", "native-fallback-warning.js", "native.js", "owner-dacl.js",
-  "path.js", "permission-exec.js", "permissions-public.js", "permissions-windows.js", "permissions.js",
-  "private-directory.js", "read-open-flags.js", "realpath.js", "safe-path-segment.js", "secure-file-windows.js",
-  "secure-file.js", "strict-file-identity.js", "string-coerce.js", "timing.js", "windows-command.js",
-  "windows-owner.js", "windows-path-alias.js", "windows-security-command.js", "windows-security-facts.js",
-];
-assert.deepEqual(Object.keys(expected.windowsSecurity.compiledSha256).sort(), compiledNames.toSorted());
-const compiledModules = Object.fromEntries(Object.keys(expected.windowsSecurity.compiledSha256).map((name) => {
-  assert.match(name, /^[a-z0-9-]+\.js$/);
-  return [name, hash(inside(path.join(rootDirectory, "dist", name)))];
-}));
-assert.deepEqual(compiledModules, expected.windowsSecurity.compiledSha256);
+const compiledModules = creationCompiledFiles(inside(path.join(rootDirectory, "dist")));
+assert.deepEqual(compiledModules, expected.creation.compiledFiles);
 const scriptAssetNames = ["windows-security-helper.exe"];
 assert.deepEqual(Object.keys(expected.windowsSecurity.assetsSha256).sort(), scriptAssetNames);
 const scriptAssets = Object.fromEntries(scriptAssetNames.map((name) =>

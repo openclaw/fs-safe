@@ -44,6 +44,8 @@ it("rejects package proof that rewrites the selected compiler output", async () 
   expect(() => preservePackage(root, () => { throw new Error("package failed"); })).toThrow("package failed");
 });
 
+const compilerArgs = ["-p", "tsconfig.json", "--outDir", "dist/esm", "--declarationDir", "dist"];
+
 async function fixture(failure = "") {
   const root = await tempRoot("build owner with spaces-");
   fs.mkdirSync(path.join(root, "scripts"));
@@ -55,7 +57,7 @@ async function fixture(failure = "") {
 fs.appendFileSync("calls", JSON.stringify({stage:"${stage}",args:process.argv.slice(2)})+"\\n");
 if ("${failure}" === "${stage}") process.exit(7);\n`;
   fs.writeFileSync(path.join(root, "node_modules/typescript/compiler.cjs"), record("compiler"));
-  for (const [file, stage] of [["build-windows-helper", "helper"], ["build-archive-wasm", "wasm"]]) {
+  for (const [file, stage] of [["bundle-runtime", "bundle"], ["build-windows-helper", "helper"], ["build-archive-wasm", "wasm"]]) {
     fs.writeFileSync(path.join(root, `scripts/${file}.mjs`),
       'import { createRequire } from "node:module"; const require=createRequire(import.meta.url);\n' + record(stage));
   }
@@ -68,7 +70,8 @@ it("keeps default compiler and helper behavior while isolating the WASM CLI", as
   const f = await fixture();
   expect(f.invoke().status).toBe(0);
   expect(f.calls()).toEqual([
-    { stage: "compiler", args: ["-p", "tsconfig.json"] },
+    { stage: "compiler", args: compilerArgs },
+    { stage: "bundle", args: [] },
     { stage: "helper", args: ["--if-available"] },
     { stage: "wasm", args: [] },
   ]);
@@ -80,7 +83,7 @@ it("requires a real helper build in qualification instead of the staged fallback
   expect(f.calls().at(-1)).toEqual({ stage: "helper", args: [] });
 });
 
-for (const stage of ["compiler", "helper", "wasm"]) {
+for (const stage of ["compiler", "bundle", "helper", "wasm"]) {
   it(`fails when the ${stage} fails and does not run later stages`, async () => {
     const f = await fixture(stage);
     expect(f.invoke().status).toBe(7);
@@ -102,6 +105,9 @@ itPosix("passes a native compiler path containing spaces without forwarding owne
   fs.writeFileSync(compiler, '#!/usr/bin/env node\nrequire("node:fs").writeFileSync("native-args",JSON.stringify(process.argv.slice(2)));\n',
     { mode: 0o700 });
   expect(f.invoke(["--compiler", compiler, "--require-toolchains"]).status).toBe(0);
-  expect(JSON.parse(fs.readFileSync(path.join(f.root, "native-args"), "utf8"))).toEqual(["-p", "tsconfig.json"]);
-  expect(f.calls()).toEqual([{ stage: "helper", args: [] }, { stage: "wasm", args: [] }]);
+  expect(JSON.parse(fs.readFileSync(path.join(f.root, "native-args"), "utf8"))).toEqual(compilerArgs);
+  expect(f.calls()).toEqual([
+    { stage: "bundle", args: ["--compiler", compiler, "--require-toolchains"] },
+    { stage: "helper", args: [] }, { stage: "wasm", args: [] },
+  ]);
 });

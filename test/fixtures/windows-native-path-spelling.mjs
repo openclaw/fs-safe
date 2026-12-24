@@ -4,8 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Worker, isMainThread, parentPort } from "node:worker_threads";
 import { configureFsSafeNative } from "../../dist/config.js";
-import { readOwnerAndDacl } from "../../dist/permissions-public.js";
-import { inspectPathPermissions } from "../../dist/permissions.js";
+import { inspectPathPermissions, readOwnerAndDacl } from "../../dist/permissions-public.js";
 import { root } from "../../dist/root.js";
 
 assert.equal(process.platform, "win32");
