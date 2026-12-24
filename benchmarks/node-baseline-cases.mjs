@@ -13,6 +13,7 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
   const p = (name) => path.join(workspace, name);
   const data = Buffer.from('{"ok":true,"count":42}\n');
   const json = JSON.parse(data);
+  const previous = Buffer.alloc(data.length);
   fs.writeFileSync(p("input"), data);
   fs.mkdirSync(p("private"), { mode: 0o700 });
   fs.writeFileSync(p("private/state"), data, { mode: 0o600 });
@@ -37,7 +38,7 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
       fs.renameSync(p(to), p(`move-retired/${moveSequence++}`));
     }
     fs.writeFileSync(p(from), data);
-    if (overwrite) fs.writeFileSync(p(to), data);
+    if (overwrite) fs.writeFileSync(p(to), previous);
     else fs.rmSync(p(to), { force: true });
   };
   const readCaveat = "Node reads a trusted path; fs-safe additionally validates confinement and file identity.";
@@ -69,7 +70,7 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
       try { fs.writeFileSync(fd, data); if (durable) fs.fsyncSync(fd); }
       finally { fs.closeSync(fd); }
     };
-    const before = () => fs.writeFileSync(p("output"), data);
+    const before = () => fs.writeFileSync(p("output"), previous);
     add(`write-${durable}`, () => root.write("output", data, { durable }), write, caveat,
       { before, verify: content("output") });
     add(`write-sync-${durable}`, () => api.replaceFileAtomicSync({ filePath: p("output"), content: data, syncTempFile: durable, syncParentDir: durable }),
@@ -89,7 +90,7 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
     { before: () => fs.writeFileSync(p("append"), data), verify: content("append", Buffer.concat([data, data])) });
   add("copyIn", () => root.copyIn("copy", p("input"), { durable: false }), () => fsp.copyFile(p("input"), p("copy")),
     "Existing destination; Node copyFile versus guarded staged copy with identity checks. Durability disabled.",
-    { before: () => fs.writeFileSync(p("copy"), data), verify: content("copy") });
+    { before: () => fs.writeFileSync(p("copy"), previous), verify: content("copy") });
   for (const [name, source, options] of [
     ["root-source", { root, relativePath: "input" }, { durable: false }],
     ["preserve-metadata", p("input"), { durable: false, preserveMetadata: true, preserveSourceMode: true }],
@@ -99,7 +100,7 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
   ]) {
     add(`copyIn-${name}`, () => root.copyIn("copy", source, options), () => fsp.copyFile(p("input"), p("copy")),
       `Root.copyIn ${name}; Node copies a trusted path without source admission, publication or metadata/durability guarantees.`,
-      { before: () => options.overwrite === false ? fs.rmSync(p("copy"), { force: true }) : fs.writeFileSync(p("copy"), data),
+      { before: () => options.overwrite === false ? fs.rmSync(p("copy"), { force: true }) : fs.writeFileSync(p("copy"), previous),
         verify: content("copy") });
   }
   add("copyRootFileSync", () => api.copyRootFileSync({ source: { rootPath: workspace, absolutePath: p("input") },
@@ -140,6 +141,14 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
       verify: () => assert(fs.statSync(p("new-tree/a/b")).isDirectory()),
       after: () => fs.rmSync(p("new-tree"), { recursive: true }),
     });
+  // These successful calls have no observable side effect. Check refusal once before timing.
+  if ("mkdir-existing".includes(filter)) await assert.rejects(() => root.mkdir("input"));
+  if ("mkdir-ensureRoot".includes(filter)) {
+    fs.mkdirSync(p("stale"));
+    const stale = await api.root(p("stale"));
+    fs.rmdirSync(p("stale"));
+    await assert.rejects(() => stale.ensureRoot());
+  }
   add("mkdir-existing", () => root.mkdir("private"), () => fsp.mkdir(p("private"), { recursive: true }),
     "Existing directory; identity and confinement revalidation versus recursive Node mkdir.",
     { verify: () => assert(fs.statSync(p("private")).isDirectory()) });
@@ -176,11 +185,14 @@ export async function nodeBaselineCases(api, workspace, filter = "") {
   }
   add("json-store-read", () => store.read(), async () => JSON.parse(await fsp.readFile(p("private/state"), "utf8")),
     "Private existing JSON file; fs-safe additionally checks permissions and file identity.", { verify: verifyJson });
-  add("json-store-update", () => store.update((value) => value), async () => {
+  const increment = value => ({ ...value, count: value.count + 1 });
+  add("json-store-update", () => store.update(increment), async () => {
     const value = JSON.parse(await fsp.readFile(p("private/state"), "utf8"));
-    await fsp.writeFile(p("private/state"), JSON.stringify(value));
-  }, "No-op value update; Node read/parse/stringify/truncate versus process-serialized atomic JSON update without sidecar locking. Durability disabled.",
-  { verify: () => verifyJson(JSON.parse(fs.readFileSync(p("private/state"), "utf8"))) });
+    await fsp.writeFile(p("private/state"), JSON.stringify(increment(value)));
+  }, "Increment a counter with a read and write. The store serializes and publishes atomically without durability or sidecar locking.", {
+    before: () => fs.writeFileSync(p("private/state"), data),
+    verify: () => assert.deepEqual(JSON.parse(fs.readFileSync(p("private/state"), "utf8")), increment(json)),
+  });
   const lockOptions = { payload: () => ({ pid: process.pid }), timeoutMs: 1000 };
   for (const sync of [false, true]) {
     const suffix = sync ? "-sync" : "";
@@ -255,9 +267,9 @@ export function compareNodeBaselineCases(candidate, baseline) {
       ...row,
       raw: original.safe,
       before: implementation => select(implementation).before?.("safe"),
-      verify: (output, implementation, input) => select(implementation).verify?.(output, "safe", input),
+      verify: (output, implementation, input) => select(implementation).verify(output, "safe", input),
       after: (output, implementation, input) => select(implementation).after?.(output, "safe", input),
-      caveat: "Both arms use fs-safe; baseline and candidate have separate equivalent fixtures. " + row.caveat,
+      caveat: "Both arms use fs-safe; baseline and candidate have separate equivalent fixtures. " + (row.caveat ?? ""),
     };
   });
 }

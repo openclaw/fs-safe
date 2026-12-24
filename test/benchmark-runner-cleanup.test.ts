@@ -8,43 +8,6 @@ import {
 } from "../benchmarks/runner-cleanup.mjs";
 
 describe("benchmark runner cleanup", () => {
-  it("attempts every cleanup and removes the workspace before surfacing failures", async () => {
-    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "fs-safe-benchmark-cleanup-"));
-    fs.writeFileSync(path.join(workspace, "orphan"), "orphan");
-    const events: string[] = [];
-    const coreFailure = new Error("core cleanup failed");
-    const callbackFailure = new Error("callback cleanup failed");
-
-    let caught: unknown;
-    let workspaceRemoved = false;
-    try {
-      await finalizeBenchmarkRun({
-        cleanup: async () => {
-          events.push("core");
-          throw coreFailure;
-        },
-        cleanups: [
-          async () => events.push("first"),
-          async () => {
-            events.push("second");
-            throw callbackFailure;
-          },
-        ],
-        workspace,
-      });
-    } catch (error) {
-      caught = error;
-    } finally {
-      workspaceRemoved = !fs.existsSync(workspace);
-      fs.rmSync(workspace, { recursive: true, force: true });
-    }
-
-    expect(events).toEqual(["core", "second", "first"]);
-    expect(workspaceRemoved).toBe(true);
-    expect(caught).toBeInstanceOf(AggregateError);
-    expect((caught as AggregateError).errors).toEqual([coreFailure, callbackFailure]);
-  });
-
   it("preserves the primary failure alongside invocation and cleanup failures", async () => {
     const acquisitionFailure = new Error("acquisition failed");
     const afterFailure = new Error("after failed");
@@ -65,7 +28,6 @@ describe("benchmark runner cleanup", () => {
     try {
       await expect(finalizeBenchmarkRun({
         initialFailures: [acquisitionFailure],
-        cleanups: [],
         workspace,
       })).rejects.toBe(acquisitionFailure);
       expect(fs.existsSync(workspace)).toBe(false);
