@@ -6,7 +6,6 @@ on:
       baseline:
         description: Full baseline commit SHA
         required: true
-        default: 2921851bf7c511d830edf7272e92b3f245258cc6
 
 permissions:
   contents: read
@@ -50,11 +49,12 @@ jobs:
           pnpm native:build
       - name: Repeated idle measurements
         run: |
-          for pass in a b; do
-            for native in off require; do
-              for mode in poll auto; do
-                FS_SAFE_NATIVE_MODE="$native" node benchmarks/watch.mjs --dist="$RUNNER_TEMP/watch-baseline/dist" --mode="$mode" --ticks=3 > "results/before-$pass-$native-$mode.jsonl"
-                FS_SAFE_NATIVE_MODE="$native" node benchmarks/watch.mjs --mode="$mode" --ticks=3 > "results/after-$pass-$native-$mode.jsonl"
+          for native in off require; do
+            for mode in poll auto; do
+              for run in before-a after-a after-b before-b; do
+                dist=dist
+                if [[ "$run" == before-* ]]; then dist="$RUNNER_TEMP/watch-baseline/dist"; fi
+                FS_SAFE_NATIVE_MODE="$native" node benchmarks/watch.mjs --dist="$dist" --mode="$mode" --ticks=3 > "results/$run-$native-$mode.jsonl"
               done
             done
           done
