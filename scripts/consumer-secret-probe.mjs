@@ -5,6 +5,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { creationCompiledFiles } from "./consumer-creation-contract.mjs";
 import { configureFsSafeNative } from "@openclaw/fs-safe/config";
 import { createSecretFileAtomic, writeSecretFileAtomic } from "@openclaw/fs-safe/secret";
 import { fileStore } from "@openclaw/fs-safe/store";
@@ -167,9 +168,7 @@ try {
   console.log(JSON.stringify({
     platform: process.platform, arch: process.arch, node: process.version, mode,
     module: path.relative(process.cwd(), modulePath), moduleSha256: hash(modulePath),
-    compiledModules: Object.fromEntries([
-      "secret-file.js", "directory-guard.js", "root-context.js", "native-pinned-write.js", "pinned-write.js", "sidecar-lock-acquire.js",
-    ].map((name) => [name, hash(path.join(path.dirname(rootManifest), "dist", name))])),
+    compiledModules: creationCompiledFiles(path.join(path.dirname(rootManifest), "dist")),
     binary: path.relative(process.cwd(), binary), binarySha256: hash(binary), nativeLoaded: loaded,
     probeSha256: hash(new URL(import.meta.url)), metadataHelperSha256: hash(new URL("./consumer-proof-metadata.mjs", import.meta.url)),
     metadataProjection: false, separateProcessMutations: true, rows,

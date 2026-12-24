@@ -22,7 +22,11 @@ even on other platforms.
 pnpm build
 ```
 
-This compiles TypeScript and builds the portable Rust TAR parser and its
+TypeScript emits declarations and JavaScript. Rolldown bundles the JavaScript
+into unminified ESM entries and shared chunks in `dist/`. Tests and the package
+use the same build. Keep URL-loaded workers beside the chunks that start them.
+
+The build also compiles the portable Rust TAR parser and its
 bzip2/zstd codecs for `wasm32-unknown-unknown`. Contributors need Rust (the
 native crate's declared minimum or newer), `rustup target add
 wasm32-unknown-unknown`, and LLVM's WebAssembly-capable `clang` and `llvm-ar`.
@@ -340,10 +344,10 @@ Ratios divide fs-safe time by raw Node time; smaller is faster. The A/A row and 
 
 ### Method benchmarks
 
-`pnpm benchmark:methods` measures the callable library surface against synthetic
-fixtures and fails on uncovered exports or returned methods. See the
-[benchmark guide](https://github.com/openclaw/fs-safe/tree/main/benchmarks) for native/fallback runs, per-call
-timings, exclusions, and comparison methodology. Run `pnpm build` first.
+After `pnpm build`, run `pnpm benchmark:methods` for a focused set of Root,
+lock, tree and archive workloads. See the
+[benchmark guide](https://github.com/openclaw/fs-safe/tree/main/benchmarks)
+for filtering and comparing two builds.
 
 ### Real TAR producers
 

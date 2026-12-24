@@ -1,133 +1,32 @@
 # Writing
 
-Replacement writes
-(`write`, `writeJson`, and `copyIn`) publish with a sibling-temp commit so no
-half-written replacement appears at the destination. Create-only writes
-(`create`, `createJson`, and `write` with `overwrite: false`) use sibling-temp
-staging with an atomic no-replace rename only on backends that provide one —
-the native binding, which `require` mode guarantees and `auto` mode uses when
-the binding loads. Ordinary buffered creation in the pure-JavaScript fallback
-claims the final name exclusively with `O_EXCL` and writes content in place, so
-a concurrent observer can see the new file before its content is complete.
-Buffered `create` and `createJson` accept `atomic: true` to stage complete content
-on this fallback too. Streamed creation already stages before publication.
-`append` and `openWritable` intentionally modify an opened file in place;
-`move`, `remove`, and `mkdir` mutate directory entries rather than file bytes.
-Each verb applies the boundary checks appropriate to its operation.
-
-```ts
-await fs.write("state.json", body);
-await fs.create("seed.json", initial);   // throws if exists
-await fs.writeJson("config.json", state);
-await fs.append("logs/today.log", line);
-await fs.copyIn("inbox/upload.bin", "/tmp/upload.bin");
-await fs.move("notes/draft.md", "notes/published.md");
-await fs.remove("logs/yesterday.log");
-await fs.mkdir("snapshots/2026/05");
-```
-
-## What replacement writes do
-
-1. Resolve the relative target against the canonical root and reject anything that escapes (`outside-workspace`).
-2. If `mkdir: true`, create missing parent directories relative to a pinned parent fd in the native path, or with per-component identity guards in the JavaScript fallback. When `denyMutations` or an explicit `mutationSymlinks` policy is present, each missing POSIX-native component is authorized before creation and its opened descriptor is authorized again before descent.
-3. Pin or guard the parent directory for the selected mechanism. Native operations use a parent fd and reapply configured mutation policy to the actual canonical destination selected by that descriptor; the pinned JavaScript fallback verifies directory identity before and after mutation and performs the same policy revalidation before its pathname dispatch. The JavaScript check cannot make the intervening pathname syscall atomic, so a same-privilege peer that can replace the parent may cause an out-of-root side effect before detection. Use OS isolation against hostile peers and review the guarantees of native `require` mode. See the [security model](security-model.md#symlinks-write-side).
-4. Write data to a sibling temp file in the same directory.
-5. Atomically rename the temp file over the destination.
-6. Stat the resulting fd and verify identity.
-
-Private sibling temporary names are independent of the destination basename,
-so staging does not add a suffix to an otherwise valid long filename.
-
-Write paths reject `path-alias` when symlinks and parent components select a
-different target before and after lexical normalization, such as `link/../file`
-where `link` points into a deeper directory. This avoids silently modifying the
-wrong file. Resolve an intended alias explicitly with `Root.resolve()` before
-passing its canonical path to a mutation.
-
-A failure before the final rename leaves the destination at its previous
-contents. A successful rename publishes the complete replacement. Buffered
-Windows replacement writes also keep a missing destination absent while staging;
-they do not reserve an empty file at the final name. An ordinary writable file created
-concurrently may be replaced under `overwrite: true`. Immediately before rename,
-the writer rechecks the selected destination's type and link count, admits a raced
-file's access, and verifies retained file/parent identities and mutation policy.
-
-The old-or-new guarantee does not apply to `append()` or `openWritable()`, which
-write in place, or to lower-level atomic helpers when their explicitly
-non-atomic permission-error copy fallback is enabled.
-
-Post-publication verification can still reject after a complete replacement has
-been committed. Rejection does not promise that a successful rename was rolled
-back; the published file or a raced replacement may remain at the destination.
-
-Failed-write cleanup compares exact parent and file identities, including large
-Windows file indexes. Replaced paths and paths whose ownership cannot be verified
-are preserved.
-
-### Windows link modes
-
-With `mutationSymlinks` omitted, Windows buffered replacement `write()` and
-`writeJson()` calls (`overwrite` omitted or `true`) currently differ by
-implementation. The native pinned path rejects a final file
-symlink with `path-alias`. The legacy JavaScript path can follow an unchanged
-contained final link and replace its admitted target, preserving the link itself.
-It reauthorizes the original link's target before staging and publication when
-mutation policy is present, and retains its file/parent identity checks.
-The legacy path is used by native mode `off`, by `auto` without a binding,
-and by the explicit `renameIdentity: "verify-content-with-lock"` policy.
-
-An omitted mutation policy also leaves parent-junction behavior implementation
-dependent: native Windows parent admission refuses reparse traversal and can
-report `invalid-path`, while the legacy writer can use the junction's admitted
-contained target. This does not authorize an escaping target or bypass deny
-policy. Set `mutationSymlinks: "reject"` explicitly for uniform link rejection
-across these implementations, either in Root defaults or per call:
+Use a Root to change files under an existing directory. Choose the operation
+by what other readers may see and whether you can replace an existing name.
 
 ```ts
 import { root } from "@openclaw/fs-safe";
 
-const files = await root("C:/workspace", { mutationSymlinks: "reject" });
-await files.write("state.json", "{}");
+const fs = await root(process.cwd(), { mutationSymlinks: "reject" });
+await fs.writeJson("state/run.json", { done: true });
+await fs.append("logs/runs.txt", "finished\n");
 ```
-
-These are existing compatibility differences; omitted policy does not currently
-provide uniform Windows link handling. See [write-side link policy](security-model.md#symlinks-write-side).
-
-## Denying mutations
-
-All mutation verbs accept `denyMutations?: DenyMutationPolicy`, either as a root default or per-call option:
-
-```ts
-const fs = await root("/srv/workspace", {
-  denyMutations: {
-    paths: ["/srv/workspace/.env"],
-    prefixes: ["/srv/workspace/.ssh"],
-  },
-});
-
-await fs.write(".env", "x");       // throws FsSafeError code "denied-path"
-await fs.remove(".ssh/id_rsa");    // throws FsSafeError code "denied-path"
-```
-
-`paths` blocks exact absolute paths. `prefixes` blocks absolute paths and everything below them. For POSIX pinned `write`, `create`, and `copyIn`, an existing exact-path directory does not implicitly deny a mutation to its descendants, but creating a missing directory at that exact path is itself denied. fs-safe preserves path strings exactly and canonicalizes through existing ancestors before comparing, so a mutation through a symlinked ancestor to a denied path is still denied. Root-level and per-call policies are additive; per-call policy can add denies, but cannot clear root defaults. Those POSIX pinned operations snapshot the merged policy before their first path observation, then authorize the actual descriptor-selected parent before staging or publication. A caller mutation of the original arrays, or a contained parent redirect after preflight, cannot clear that admission check.
 
 ## Write verbs
 
-### `fs.write(rel, data, options?)`
+| Goal | Call | Visibility |
+| --- | --- | --- |
+| Replace text, bytes or JSON | `write`, `writeJson` | Old or complete new file by default. `overwrite: false` can expose partial bytes on JavaScript. |
+| Claim a new name | `create`, `createJson` | Buffered JavaScript creation can expose partial bytes. Use [atomic creation](#atomic-buffered-creation) to stage first. |
+| Publish an async byte source once | [Streamed creation](#streamed-creation) | Always staged. JavaScript may briefly expose an empty placeholder. |
+| Import a file | `copyIn` | Staged, even with `overwrite: false`. |
+| Modify in place | `append`, [openWritable](#openwritable-for-streaming) | Readers can see work in progress. |
+| Change directory entries | `move`, `remove`, `mkdir` | No rollback on late failure. |
 
-Overwrite or create. Replacement is atomic; buffered `overwrite: false` can
-expose incomplete content on the JavaScript fallback. Use
-[`create()` with `atomic: true`](#atomic-buffered-creation) when create-only
-publication must wait for complete content.
+## Write options
 
-```ts
-await fs.write("state/last-run.json", JSON.stringify(run));
-await fs.write("notes/today.txt", "hello\n", { encoding: "utf8" });
-```
-
-`data` accepts `string | Buffer`. `mode` sets the file's POSIX mode. If neither the call nor `RootDefaults` supplies it, a replacement preserves the existing file mode and a new file uses `0o600`. `mkdir` and `overwrite` both default to `true`; set `overwrite: false` for the same no-clobber behavior as `create()`.
-
-#### Write options
+These defaults apply to `write(rel, data, options?)` with `string | Buffer`. Pass
+`encoding` and `overwrite` per call only. The other options in this first table
+can also be set on `root()`.
 
 | Option | Type | Default / behavior |
 |---|---|---|
@@ -142,30 +41,119 @@ await fs.write("notes/today.txt", "hello\n", { encoding: "utf8" });
 | `overwrite` | `boolean` | `true`; `false` is create-only. |
 | `renameIdentity` | `RenameIdentityPolicy` | `"strict"`. |
 
-`mkdir: false` requires existing parents and never creates a missing parent.
-On POSIX, otherwise permitted relative in-root parent aliases remain available
-to buffered and streamed writes and copies with native support enabled or
-disabled. An explicit mutation symlink policy still applies.
+| Other calls | Option | Default and effect |
+| --- | --- | --- |
+| JSON | `space`, `replacer`, `trailingNewline` | Native `JSON.stringify` defaults plus a final newline. Set `trailingNewline: false` to omit it. |
+| Buffered `create` and `createJson` | `atomic` | Off. Only these calls accept this switch. |
+| `create`, `createJson` and `mkdir` | `private` | Off. See [private creation](creation.md). |
+| Streamed create and `copyIn` | `maxBytes`, `signal` | No byte cap unless set on the Root or call. Supply a signal per call for cancellation. |
+| `append` | `prependNewlineIfNeeded` | Off. Add a separator only between nonempty parts that lack one. |
+| `openWritable` | `writeMode` | Default `"replace"` truncates after admission, before the handle returns. `"update"` keeps bytes and `"append"` adds to the end. |
+| `move` | `overwrite` | **False**. Create the destination parent first. |
 
-`write`, `create`, `writeJson`, `createJson`, `append`, and `copyIn` accept `durable`.
-Precedence is per-call option, then `Root.defaults.durable`, then `true`;
-an explicitly `undefined` call option preserves the root default.
-`durable: false` keeps the sibling-temp replace/rename behavior of replacement
-writes but skips file and parent-directory fsync calls. Create-only and append
-publication behavior, permissions, identity checks, and error codes are unchanged.
-Use it only for reconstructible data: a crash may lose the write or leave the
-previous file. `move` and streaming `openWritable` do not use this option.
-Native and pure-JavaScript Windows writers honor the option. Replacement writes
-sync staged content before rename and the final mode through the retained file
-handle. Directory sync remains best-effort.
+Buffered writes and creates ignore extra `maxBytes`. Extra `atomic` and
+`private` properties do nothing on `write` or `writeJson`. Setting
+`overwrite: false` on either selects ordinary create-only behavior. Use `create` or `createJson` with `atomic: true` to stage first.
 
-For `create` and `createJson`, `durable: "file"` requires each file sync to succeed,
-including on `EPERM`; it overrides a disabled Root durability default. Parent
-directory synchronization retains the existing best-effort policy. This also
-applies to streamed creation and is independent of publication strategy. Boolean
-durability options keep their existing behavior, including compatibility paths
-that tolerate `EPERM`. A failed file sync before staged publication prevents
-publication; a failure after publication can leave the complete file present.
+## Errors and recovery
+
+Catch [FsSafeError codes](errors.md#code-reference) selectively. For example,
+treat a seed collision as success only if an existing directory is also OK.
+
+```ts
+import { FsSafeError } from "@openclaw/fs-safe";
+
+try {
+  await fs.createJson("config/seed.json", { enabled: true }, { atomic: true });
+} catch (error) {
+  if (!(error instanceof FsSafeError && error.code === "already-exists")) throw error;
+}
+```
+
+| Failure | What to check |
+| --- | --- |
+| `already-exists` | A regular file or directory blocks creation. Other special files give `not-file`. Boundary, deny, hardlink and explicit link checks still take precedence. |
+| `outside-workspace`, `denied-path`, `path-alias` | Check both spelling and canonical destination. A link followed by `..` can change the normalized target. Resolve an intended alias explicitly with `Root.resolve()`. |
+| `path-mismatch` | Recheck identities and current contents before retrying. |
+| `too-large` | Check byte or traversal limits. |
+| `helper-unavailable` | Check [native capabilities](native.md). Never retry a failed move by enabling replacement. |
+
+A rejection after publication can leave the complete file or a raced
+replacement in place. Cleanup checks exact file and parent identities, including
+large Windows indexes. It preserves replacements and unverifiable names.
+Created parents may remain.
+
+## Denying mutations
+
+```ts
+const fs = await root("/srv/workspace", {
+  denyMutations: {
+    paths: ["/srv/workspace/.env"],
+    prefixes: ["/srv/workspace/.ssh"],
+  },
+});
+
+await fs.write(".env", "x");       // throws FsSafeError code "denied-path"
+await fs.remove(".ssh/id_rsa");    // throws FsSafeError code "denied-path"
+```
+
+Every mutation combines Root and call denies. Neither can clear the other.
+`paths` matches exact absolute paths. `prefixes` also blocks descendants.
+Spelling is preserved and comparisons canonicalize existing ancestors, so
+a link does not bypass a deny.
+
+POSIX pinned writes, creates and imports snapshot both policies before observing
+paths. An exact directory deny blocks creating that directory, but permits
+writing beneath it if it exists. With denies or explicit link policy, native
+creation checks each missing component before creation and again before descent.
+The actual selected parent must pass policy before staging or publication,
+even if redirected after preflight.
+
+Native writers pin the parent. JavaScript checks identity before and after
+mutation and policy before dispatch. A hostile peer can redirect a pathname
+between checks and cause an outside effect before detection. Use OS isolation.
+`mkdir: false` never creates parents. Permitted relative in-root POSIX parent
+aliases work with either backend for buffered writes, streams and copies.
+
+## What replacement writes do
+
+`write`, `writeJson` and regular `copyIn` stage a sibling under a name independent
+of the destination length. Failure before rename leaves old contents untouched.
+Windows buffered writes leave a missing destination absent while staging.
+A writable file created concurrently can lose to `overwrite: true`. Before
+rename the writer rechecks type, link count, access to a raced file, identities
+and policy. After rename it verifies the result against the retained descriptor.
+Lower-level helpers can opt into a [non-atomic fallback](atomic.md#eperm-and-copy-fallback).
+
+### Windows link modes
+
+For uniform rejection set `mutationSymlinks: "reject"`. With policy omitted,
+native buffered replacement rejects final file links (`path-alias`) and can
+reject parent junctions (`invalid-path`). The JavaScript writer (`off`, unloaded
+`auto` or content verification) can follow admitted contained junctions and
+replace the target of an unchanged contained link while preserving the link.
+It reauthorizes the target before staging and publication when policy applies.
+See [write-side links](security-model.md#symlinks-write-side).
+
+Unknown Windows path identity requires an exact comparison against a reopened
+descriptor, plus link and containment checks. This proof needs no byte read
+and does not relax ordinary read checks.
+
+### Permissions and durability
+
+`write`, `create`, their JSON forms, `append` and `copyIn` choose `durable`
+from the call, Root, then `true`. Explicit `undefined` keeps the Root setting.
+`false` skips file and parent syncs on both backends without changing publication,
+permissions or checks. Only use it for reconstructible data. A crash can lose
+the change. Neither `move` nor `openWritable` uses this option.
+
+Only `create` (buffered or streamed) and `createJson` accept `durable: "file"`.
+This requires file sync even on `EPERM` or with Root sync disabled. Boolean modes can tolerate `EPERM`. Directory sync
+remains best effort. A failed required sync before staged publication prevents
+it. A later failure can leave a complete file.
+
+With sync enabled, Windows replacement syncs staged content before rename and final mode through
+the retained handle.
 
 POSIX modes without read permission, including `0o000` and `0o200`, succeed:
 final verification uses a descriptor retained by the writer rather than reopening
@@ -189,42 +177,14 @@ Later reads still obey OS permissions, and access checks on a pre-existing
 destination are unchanged. The explicit FUSE compatibility policy still requires
 a readable destination to prove matching content when rename changes its identity.
 
-When Windows cannot report a pathname's identity, the publication verifier reopens
-the name and compares that descriptor's exact identity with the original retained
-file, without reading bytes. It also rechecks links and root/parent containment.
-This write-specific proof does not relax ordinary reads: unknown pathname metadata
-alone is never proof that the name still refers to the expected file.
+## Create without overwriting
 
-### `fs.create(rel, data, options?)`
-
-Don't-clobber variant of `write()`. Throws `already-exists` if the target is there.
-An existing regular file or directory reports `already-exists` on every backend,
-including buffered, atomic and streamed creation. Rejected directories and their
-contents remain unchanged. Other non-regular types retain `not-file`; boundary,
-explicit symlink policy, deny and hardlink failures retain their precedence.
-Create-only preflight preserves boundary, alias, hardlink, and type checks without
-opening an existing target to inherit its mode; a fresh file uses the requested
-mode or the normal new-file default. When the native binding is in use
-(`require` mode, or `auto` mode with a successfully loaded binding), content is
-staged privately and published with an atomic no-replace rename, so the name
-never appears before its bytes. In the pure-JavaScript fallback the name is
-claimed exclusively first and content is written afterward, so observers can
-briefly see an empty file; failure cleanup removes a claimed file only when its
-identity is unchanged.
-
-After a successful create-only write, failure to close its owned file handle
-rejects the operation and leaves the complete file present. Ordinary buffered
-creation in the JavaScript fallback preserves an earlier write or verification
-failure if close also fails. Native, atomic, and streamed creation retain their
-existing publication and cleanup diagnostics.
-
-```ts
-try {
-  await fs.create("config/seed.json", initial);
-} catch (err) {
-  if (!(err instanceof FsSafeError) || err.code !== "already-exists") throw err;
-}
-```
+`create` and `createJson` never inherit an existing mode. Native creation
+uses a private stage and atomic no-replace rename. Ordinary buffered JavaScript
+creation claims the name exclusively before writing. Failure cleanup removes
+only the unchanged claim. If close also fails, this path preserves the earlier
+write or verification failure. Close failure after success rejects and leaves
+the complete file.
 
 ### Atomic buffered creation
 
@@ -234,55 +194,26 @@ await fs.createJson("config/settings.json", { enabled: true }, { atomic: true })
 await fs.create("config/flushed.json", initial, { atomic: true, durable: "file" });
 ```
 
-`atomic: true` finishes all bytes in a sibling stage before publication.
-The native backend uses its no-replace rename; the JavaScript fallback hardlinks
-the completed stage and removes its verified temporary name. On POSIX it pins
-the destination before closing the stage descriptor, preventing NFS deferred
-unlink from retaining an extra link. Identity and link counts are rechecked
-after this handoff.
-Unreadable final modes retain the original descriptor on platforms without a
-read-free file open; strict post-publication checks still apply there.
-When the OS refuses hardlinks, it uses the [placeholder-rename fallback](#publication-without-hardlinks).
-Other processes can briefly observe both linked names, or an empty placeholder
-before the atomic replacement. Entries present at the exclusive claim are preserved, including dangling symlinks;
-ordinary confinement, type, hardlink, and symlink-policy rejections still apply.
-`assertBeforeMutation` retains its live checks through content writes and publication.
+`atomic: true` stages all bytes first. It changes visibility only. Authority
+checks continue through writes and publication. The same publication rules
+apply to streamed creation and exclusive regular copies.
 
-Omitted or `false` preserves the existing buffered behavior. The option belongs
-to buffered `create` and `createJson`, not replacement writes or Root defaults.
-Streamed creation has no atomic opt-out. `atomic` changes visibility, not the
-existing `durable` file/directory synchronization policy; it does not turn
-best-effort synchronization into a strict crash-durability guarantee or strengthen
-JavaScript pathname containment.
+Native publication uses no-replace rename. JavaScript links the stage and
+removes its verified temporary name in one turn. Other processes can briefly
+see both names. POSIX pins the destination across stage close to avoid a
+deferred NFS link, then rechecks identity and link count. Unreadable modes
+can require retaining the original descriptor. If hardlinks are unavailable,
+see [publication without hardlinks](#publication-without-hardlinks).
 
-Wider option objects do not enable create-only `atomic` or `private` behavior on
-`write` or `writeJson`. Buffered Root writes and creates also ignore an extra
-`maxBytes` property; that byte limit belongs to streamed creation and `copyIn`.
-File synchronization follows each method's documented `durable` option.
-
-Atomic and streamed creates settle owned cleanup and close operations before
-returning. Failed or unverifiable cleanup is reported rather than silently
-discarded. Errors after publication and incomplete-settlement errors carry the
-existing `StagedFileFailureDetails` publication/cleanup receipts where the writer
-can establish them; native disposal can retain them inside a `SuppressedError`
-cause. Preserve those details when handling errors: a rejection can follow
-complete publication, and an indeterminate link or native rename must preserve names for
-recovery. A cleanup or close failure also retains the original operation failure.
-The JavaScript fallback checks the destination again immediately before attempting
-publication. A collision observed there leaves publication unattempted and cleans
-the owned stage. A later collision or unclassified error from the link call remains
-indeterminate, including `EEXIST`; the error code alone does not prove that the
-filesystem left both names unchanged.
-No later verification, mode, or synchronization failure authorizes deleting an
-already published complete destination. See [receipt meanings](staged-file.md).
+Atomic and streamed creates settle cleanup and close before returning.
+Preserve [`StagedFileFailureDetails` receipts](staged-file.md), including those
+inside a native `SuppressedError` cause. Cleanup failures retain the original
+failure. A collision at the last JavaScript precheck prevents publication and
+cleans the owned stage. An indeterminate link (even `EEXIST`) or native rename
+requires preserving names for recovery. No later check, chmod or sync failure
+authorizes deleting the published file.
 
 ### Streamed creation
-
-Pass an `AsyncIterable<Uint8Array>` to `create()` when bytes come from a database,
-network response, or another incremental producer. Buffers are accepted chunks.
-The writer borrows `Uint8Array` slices without copying their payloads and counts
-their actual byte bounds. It consumes each chunk completely before requesting the next one; it
-does not collect the full input in memory or expose a writable descriptor.
 
 ```ts
 async function* snapshotChunks(): AsyncGenerator<Uint8Array> {
@@ -298,100 +229,95 @@ await fs.create("restored/config.txt", snapshotChunks(), {
 });
 ```
 
-`RootCreateStreamOptions` keeps `mkdir`, `mode`, `durable`,
-`assertBeforeMutation`, `denyMutations`, and `mutationSymlinks` from buffered
-creation and adds `maxBytes` and `signal`. Byte chunks have no encoding option;
-streamed creation uses strict publication identity and does not support
-`renameIdentity: "verify-content-with-lock"`. Existing Root defaults apply,
-including explicit `maxBytes`; with no byte cap at either level, input size is
-unlimited. Zero permits an empty input only. Invalid limits reject before I/O.
+Pass an `AsyncIterable<Uint8Array>`. The writer borrows each slice, including
+Buffers, counts actual bytes and finishes it before pulling again. Don't mutate
+it earlier. No full buffering, encoding, writable handle, atomic opt-out or
+content-based rename verification is available. Zero bytes allows only empty
+input. Invalid limits fail before I/O. Existing-target preflight consumes no input.
 
-Unlike buffered creation's JavaScript fallback, streamed creation stages all
-chunks before publishing the final name. Native mode uses no-replace rename;
-the JavaScript fallback hardlinks the completed stage and removes its temporary
-name in the same JavaScript turn. If hardlinks are refused, it uses the
-[placeholder-rename fallback](#publication-without-hardlinks); other processes may
-briefly observe an empty placeholder. A destination present at the exclusive
-claim is preserved. Existing-target preflight does
-not consume the input. The final mode and durability policy use the same guarded
-writer as other Root operations.
+The original signal and authority callback remain selected throughout the call.
+The callback keeps the original options as `this`. Revoke through live state
+or abort the original signal. Cancellation checks bracket pulls and precede
+writes and publication. Authority is checked after waits and before partial writes.
 
-Cancellation checks run before and after producer pulls, before content writes,
-and before publication. `assertBeforeMutation` also rechecks current application
-authority after producer waits and before each partial write. The operation
-waits for any pending producer pull or filesystem write, then awaits the
-producer's `return()` and cleans only the owned unpublished stage. Pass the same
-signal into a producer that may stall: an arbitrary async iterator cannot be
-forcibly interrupted, so cancellation waits for its pending work and cleanup to
-settle. Do not mutate a yielded chunk until the next pull. Producer errors retain
-their original value when cleanup succeeds.
+Pass the signal to the producer too. Cancellation waits for pending work,
+producer `return()` and cleanup of the verified unpublished stage. A stalled
+producer can delay rejection. Producer errors survive successful cleanup.
+Late cancellation cannot undo publication.
 
-Streamed creation retains the `signal` and `assertBeforeMutation` callback
-selected when the call starts. Replacing or deleting those options during a
-producer wait does not change the in-flight operation. Abort the original signal
-or update the live authority state checked by the original callback to revoke
-it; the callback continues to receive the original options object as `this`.
+## Append in place
 
-An aborted or failed operation can leave created parent directories. If a
-stage's identity or parent cannot be verified during cleanup, the existing
-guarded cleanup preserves it. After publication, later verification or cleanup
-failures preserve the destination; rejection does not prove that no file was
-created. Cancellation arriving after publication does not undo the completed
-file. Application recovery remains caller-owned.
+`append` creates even on empty input. For newline separation it checks the
+string encoding (including UTF-16LE) or one LF byte for Buffers. It syncs
+the file and, on creation, its parent unless disabled, then closes. A long-lived
+append handle keeps kernel append semantics but cannot coordinate with external
+rotation. Both calls use the creation and admission rules below.
 
-### `fs.writeJson(rel, value, options?)`
+## `openWritable()` for streaming
 
-`JSON.stringify(value, replacer, space)` + atomic write. Adds a trailing newline by default.
+When `write` doesn't fit (very large outputs, slow producers), open a writable handle:
 
 ```ts
-await fs.writeJson("config.json", state, { space: 2 });
-await fs.writeJson("compact.json", state, { trailingNewline: false });
+const opened = await fs.openWritable("logs/current.log", { writeMode: "append" });
+try {
+  for await (const chunk of source) {
+    await opened.handle.appendFile(chunk);
+  }
+} finally {
+  await opened.handle.close();
+}
 ```
 
-Options:
+Pass `writeMode`, `mkdir`, `mode`, `denyMutations`, `mutationSymlinks` and
+`assertBeforeMutation` as needed. Close the handle yourself. Use
+[atomic helpers](atomic.md) for staged streamed replacement.
 
-```ts
-type RootWriteJsonOptions = RootWriteOptions & {
-  replacer?: Parameters<typeof JSON.stringify>[1];
-  space?: Parameters<typeof JSON.stringify>[2];
-  trailingNewline?: boolean; // default true
-};
-```
+When creating a missing file, `require` mode uses an exclusive no-follow open
+beneath a retained parent and verifies the same inode during handoff to the
+returned Node `FileHandle`. `append()` uses this path too. Required creation
+fails with `helper-unavailable` with an incomplete addon, or when a
+restrictive mode or umask prevents that handoff without widening initial permissions.
+Default `auto` retains its existing JavaScript creation path even when the addon
+is loaded, and does not confine creation under hostile concurrency. Required creation confinement
+does not upgrade the returned `containment: "best-effort"` label or provide a
+transaction around later caller writes.
 
-`createJson(rel, value, options?)` is the don't-clobber variant.
+On Windows, fallback creation rejects an observed dangling final symlink before
+opening it, preserving the missing referent even when it is outside the Root.
+Create-only writes and standalone exclusive creators apply the same preflight;
+exclusive creation treats an existing symlink as a collision. This check does not close the race
+between inspecting the leaf and opening it. An existing contained final symlink
+still follows the omitted-policy behavior described above.
 
-### `fs.append(rel, data, options?)`
+The native creation syscall applies the requested mode and inherited ACLs.
+If those kernel-created permissions prevent the subsequent FileHandle handoff,
+the operation fails and attempts identity-bound cleanup; it does not widen an
+inherited ACL with a later `chmod`.
 
-Open in append mode, write, sync the file handle, and close. Honors `mkdir` for
-the parent directory and syncs that directory when creating the file.
-`durable: false` skips both syncs. Pass `prependNewlineIfNeeded: true` to separate
-existing content from appended text when neither side supplies a newline. Strings use their `encoding` for the
-newline check, including UTF-16LE; Buffers use a single LF byte. Empty strings
-and Buffers add no separator; an empty append still creates a missing file.
+For all three write modes, `mode` only selects new-file creation permissions,
+defaulting to `0o600` when neither the call nor the Root supplies it. POSIX
+permissions remain subject to the process umask; existing files are not chmodded.
+The returned numeric `stat` records the admitted descriptor before caller writes.
 
-`mode` selects the creation mode, defaulting to `0o600` when neither the call nor
-the Root supplies it. On POSIX, the process umask can further restrict that mode;
-for example, `mode: 0o640` with umask `0o077` creates a `0o600` file. Existing
-files are not chmodded, even when an explicit `mode` is supplied. Empty appends
-use the same creation rules.
+On POSIX, existing-target opens use `O_NONBLOCK` as an admission safeguard so
+a no-reader FIFO cannot stall regular-file validation. This does not change
+ordinary regular-file write semantics. `replace` and `update` remain write-only
+opens, including for mode `0o200` files; replacement truncation happens only
+after type, identity, and boundary checks pass. Rejected existing paths are
+never cleanup-owned or unlinked.
 
-```ts
-await fs.append("logs/today.log", `[${ts}] ${line}\n`);
-await fs.append("notes/scratch.md", "* new bullet", { prependNewlineIfNeeded: true });
-```
+Identity admission uses bigint descriptor and pathname receipts even though the
+public `stat` field remains a numeric Node `Stats` object. Windows retries an
+unknown device or file index once while retaining known components, then rejects
+persistent ambiguity. If admission of a newly created file fails, cleanup only
+unlinks a pathname that still has the exact created identity; rounded aliases,
+symlinks, and unknown identities are preserved.
 
-For high-volume logging, consider [`openWritable`](#openwritable-for-streaming) and a long-lived append handle. Direct append-mode writes preserve kernel append semantics, but they are not atomic against external rotators that rename or unlink the target.
+## Copy a file
 
-### `fs.copyIn(rel, sourceAbsPath, options?)`
-
-Synchronous module hooks can use [`copyRootFileSync`](copy.md#synchronous-guarded-file-copies)
-from `@openclaw/fs-safe/advanced` to create an absent destination and retain its
-descriptor for hashing. Root itself remains asynchronous.
-
-
-`copyIn` accepts a `RootCopySource`: a trusted absolute source path or a file
-within another Root. The guarded form supplies `root` with only its `open` and
-`stat` read capabilities, plus `relativePath`:
+`copyIn(rel, source, options?)` takes a trusted absolute path or another Root's
+`open` and `stat` capabilities. For synchronous exclusive copies with a retained
+descriptor see [copyRootFileSync](copy.md#synchronous-guarded-file-copies).
 
 ```ts
 const source = await root("/srv/templates");
@@ -420,22 +346,36 @@ precedence. By default, copying retains the existing destination-mode rules.
 The operation verifies source identity, not a coherent snapshot of concurrent
 in-place edits. Keep the source unchanged when snapshot consistency is required.
 
-`overwrite` defaults to `true`, preserving the existing replacement behavior.
-With `overwrite: false`, an existing destination produces `already-exists` and
-is never altered. Copying prepares a private sibling file before publishing its
-completed contents. Native mode uses no-replace rename. The guarded JavaScript
-fallback links the completed stage and removes its temporary name in the same
-JavaScript turn. If the OS refuses hardlinks, it uses the placeholder-rename
-fallback below. Other processes can briefly observe both linked names or an
-empty placeholder. The source is never hardlinked to the destination.
+| Option | Default | Choice |
+| --- | --- | --- |
+| `overwrite` | True for files | False stages an exclusive copy. The source is never hardlinked to the destination. |
+| `sourceHardlinks` | Source Root policy or allowed for paths | Set `"reject"` to refuse multiple links. |
+| `sourceSymlinks` | `"reject"` | `"copy-link"` copies literal link data from a string source only. |
+| `preserveSourceMode`, `preserveMetadata` | False | Select independently. |
+| `clone` | `"never"` | Byte copy without offload. `"auto"` tries cloning then offload or bytes when unavailable. `"always"` requires native cloning. |
+| `onDestinationPublished` | None | Record publication before later checks. |
+
+Cloning on APFS, supported Linux filesystems and same-volume ReFS leaves
+policy and identity checks intact. Linux `FICLONE` denial with `EPERM` counts as
+unavailable. Required cloning then gives `unsupported-platform`, as on other
+Windows volumes. ReFS rejects named streams. See [clone and tail guarantees](copy.md#api).
+File copies preserve bytes without encoding and do not require an immutable tree.
+
+An already aborted `signal` prevents I/O. Cancellation during copying waits for
+admitted reads and native work to settle, then cleans only the owned unpublished
+stage. The final authority check runs before publication. Once publication has
+occurred, later cancellation or verification failure preserves the destination.
+The synchronous optional `onDestinationPublished` callback receives a frozen
+`RootCopyPublicationReceipt` containing `{ path, dev, ino }`, with exact bigint identity immediately after
+publication, before later checks such as source verification can fail. Callback errors also preserve the
+published file and retain their original thrown value when cleanup succeeds,
+including errors whose metadata cannot be inspected. Promise, thenable, and synchronous or asynchronous generator
+results reject with `TypeError`; returned generators are never advanced. Other
+synchronous return values are ignored. This receipt records an outcome; it does
+not authorize removing a file that another actor may have edited. Application recovery and cooperative
+locking remain caller-owned.
 
 ### Copy metadata and source links
-
-`preserveMetadata: true` restores metadata to the completed staging entry before
-publication. It defaults to `false`; it does not select permissions, ownership,
-ACLs, or extended attributes. Use the existing `preserveSourceMode` option as
-well when source permissions should be selected. An explicit `mode` or Root
-mode default continues to take precedence over `preserveSourceMode`.
 
 | State | `preserveMetadata: true` | Permission selection |
 | --- | --- | --- |
@@ -523,55 +463,7 @@ untrusted mutation when strict concurrent no-clobber is required. This fallback
 preserves existing receipt shapes; `RootCopyPublicationReceipt` reports identity
 and path, with no method or fallback field.
 
-`clone` chooses the file-data transfer strategy through `CopyCloneMode`, shared
-with [`copyTree`](copy.md#api). File copies default to `"never"`; tree copies
-default to `"auto"`:
-
-| Value | Behavior |
-| --- | --- |
-| `never` | Copy regular file bytes using reads and writes, without explicit cloning or copy offload. |
-| `auto` | Try native file cloning, then copy offload or ordinary byte copying when cloning is unavailable. |
-| `always` | Require native cloning; fail when the binding or filesystem cannot provide it. |
-
-Native file cloning supports APFS, supported Linux filesystems, and Windows ReFS
-(including Dev Drive). On Linux, a
-`FICLONE` request denied with `EPERM`, as container seccomp profiles commonly
-do, counts as unavailable cloning: `auto` copies bytes and `always` fails with
-`unsupported-platform`. On Windows, `always` requires source and destination on
-the same ReFS volume; other volumes report `unsupported-platform`. `auto` falls
-back to bytes only for unavailable cloning capabilities, and `never` copies bytes.
-ReFS named streams are rejected rather than silently discarded by cloning.
-For successful native ReFS clones through either `copyIn` or `copyTree`, all full
-clusters are block-cloned; a final partial cluster may be copied. Exact tail bytes and logical file size are
-preserved. See the [shared ReFS contract](copy.md) and Microsoft's
-[cluster-alignment and EOF requirements](https://learn.microsoft.com/en-us/windows/win32/fileio/block-cloning#restrictions-and-remarks).
-Clone choice
-does not change modes, durability, root confinement, or source and publication
-identity checks. The shared strategy does not replace Root's guarded regular-file
-contract with `copyTree`'s caller-owned immutable-tree and metadata contract.
-
-An already aborted `signal` prevents I/O. Cancellation during copying waits for
-admitted reads and native work to settle, then cleans only the owned unpublished
-stage. The final authority check runs before publication. Once publication has
-occurred, later cancellation or verification failure preserves the destination.
-The synchronous optional `onDestinationPublished` callback receives a frozen
-`RootCopyPublicationReceipt` containing `{ path, dev, ino }`, with exact bigint identity immediately after
-publication, before later checks can fail. Callback errors also preserve the
-published file and retain their original thrown value when cleanup succeeds,
-including errors whose metadata cannot be inspected. Promise, thenable, and synchronous or asynchronous generator
-results reject with `TypeError`; returned generators are never advanced. Other
-synchronous return values are ignored. This receipt records an outcome; it does
-not authorize removing a file that another actor may have edited. Application recovery and cooperative
-locking remain caller-owned.
-
-Existing `copyIn` callers must account for completed destinations retained after
-a post-publication source-verification failure, even without the new options.
-Recovery must inspect current destination state rather than assume a rejected
-copy left no file.
-
-`durable` follows the Root default (`true` when omitted at both levels);
-`false` skips file and parent-directory syncs. Use `sourceHardlinks: "reject"`
-to refuse hardlinked sources. There is no encoding option: copying preserves bytes.
+## Move, remove and create directories
 
 ### `fs.move(from, to, options?)`
 
@@ -802,85 +694,7 @@ Check the root directory itself with `fs.ensureRoot()`. The optional argument
 is a `RootMkdirOptions` object. Use `mkdir()` for a subdirectory. The root must
 already exist when you construct the handle.
 
-## `openWritable()` for streaming
-
-When `write` doesn't fit (very large outputs, slow producers), open a writable handle:
-
-```ts
-const opened = await fs.openWritable("logs/current.log", { writeMode: "append" });
-try {
-  for await (const chunk of source) {
-    await opened.handle.appendFile(chunk);
-  }
-} finally {
-  await opened.handle.close();
-}
-```
-
-Options are `{ denyMutations?, mkdir?, mode?, writeMode? }`, where `writeMode`
-is `"replace"` (default), `"append"`, or `"update"`. `replace` truncates existing
-files; `update` keeps existing contents. Streaming writes go directly to the
-destination — there is no atomic-rename step. For exclusive publication of a
-complete stream, use [`create()`](#streamed-creation). For streamed replacement,
-the [`atomic`](atomic.md) helpers provide a staged writer.
-
-When creating a missing file, `require` mode uses an exclusive no-follow open
-beneath a retained parent and verifies the same inode during handoff to the
-returned Node `FileHandle`. `append()` uses this path too. Required creation
-fails with `helper-unavailable` with an incomplete addon, or when a
-restrictive mode or umask prevents that handoff without widening initial permissions.
-Default `auto` retains its existing JavaScript creation path even when the addon
-is loaded, and does not confine creation under hostile concurrency. Required creation confinement
-does not upgrade the returned `containment: "best-effort"` label or provide a
-transaction around later caller writes.
-
-On Windows, fallback creation rejects an observed dangling final symlink before
-opening it, preserving the missing referent even when it is outside the Root.
-Create-only writes and standalone exclusive creators apply the same preflight;
-exclusive creation treats an existing symlink as a collision. This check does not close the race
-between inspecting the leaf and opening it. An existing contained final symlink
-still follows the omitted-policy behavior described above.
-
-The native creation syscall applies the requested mode and inherited ACLs.
-If those kernel-created permissions prevent the subsequent FileHandle handoff,
-the operation fails and attempts identity-bound cleanup; it does not widen an
-inherited ACL with a later `chmod`.
-
-For all three write modes, `mode` only selects new-file creation permissions,
-defaulting to `0o600` when neither the call nor the Root supplies it. POSIX
-permissions remain subject to the process umask; existing files are not chmodded.
-The returned numeric `stat` records the admitted descriptor before caller writes.
-
-On POSIX, existing-target opens use `O_NONBLOCK` as an admission safeguard so
-a no-reader FIFO cannot stall regular-file validation. This does not change
-ordinary regular-file write semantics. `replace` and `update` remain write-only
-opens, including for mode `0o200` files; replacement truncation happens only
-after type, identity, and boundary checks pass. Rejected existing paths are
-never cleanup-owned or unlinked.
-
-Identity admission uses bigint descriptor and pathname receipts even though the
-public `stat` field remains a numeric Node `Stats` object. Windows retries an
-unknown device or file index once while retaining known components, then rejects
-persistent ambiguity. If admission of a newly created file fails, cleanup only
-unlinks a pathname that still has the exact created identity; rounded aliases,
-symlinks, and unknown identities are preserved.
-
-## Write defaults vs per-call options
-
-Set `mkdir: true` once on `root()`; pass text encodings per call when needed:
-
-```ts
-const fs = await root("/srv/workspace", {
-  mkdir: true,
-});
-
-await fs.write("notes/today.txt", "ascii", { encoding: "utf8" });
-await fs.write("data/blob.bin", buffer);     // mkdir true, no encoding because data is Buffer
-await fs.write("data/blob.bin", buffer, { mkdir: false }); // override
-```
-
-See the [error reference](errors.md#code-reference) for policy and I/O failures.
-A failed post-publication check can leave the destination in place.
+For `accessFrom` on either directory call see [Root writes](root.md#writes).
 
 ## Common patterns
 
@@ -908,23 +722,12 @@ existing target is a two-rename protocol with a temporary target-absence
 interval and conditional no-replace rollback, not a transactional
 commit-or-rollback.
 
-### Rotate logs
-
-```ts
-const today = `logs/${formatDate(new Date())}.log`;
-try {
-  await fs.create(today, "");
-} catch (err) {
-  if (!(err instanceof FsSafeError) || err.code !== "already-exists") throw err;
-}
-await fs.append(today, line);
-```
-
 ## FUSE mounts and unstable inode numbers
 
-Some FUSE mounts — rclone is a confirmed example — assign the destination a different inode number from the source temp file as a result of rename, even within a single process with zero concurrency. Repeated stats of an unchanged destination remain stable, but the source-to-destination `(dev, ino)` comparison always fails with `path-mismatch`.
-
-Set `renameIdentity: "verify-content-with-lock"` on the root (or per call) to use a SHA-256 content comparison under a cooperative sidecar lock instead:
+Some FUSE mounts such as rclone change inode across rename. If repeated stats
+remain stable but strict verification fails with `path-mismatch`, cooperating
+writers can opt into `renameIdentity: "verify-content-with-lock"` on the Root
+or call.
 
 ```ts
 const fs = await root("/mnt/rclone-workspace", {
@@ -934,25 +737,15 @@ const fs = await root("/mnt/rclone-workspace", {
 await fs.write("state.json", body); // succeeds on rclone FUSE
 ```
 
-**How it works.** The full write runs under an exclusive per-target lock named `.fs-safe-write-<sha256>.lock` in the root. Keeping the lock in the already-canonical root avoids creating an unguarded lock path through a missing or raced target parent. The guarded Node fallback accepts the source-temp-to-destination inode mismatch only when the SHA-256 of the re-read bytes matches the SHA-256 of the bytes written. Subsequent path identity checks remain strict, so this mode requires an unchanged destination path to report stable identity. It deliberately stays on the guarded JavaScript path because content verification replaces the normal inode-preserving rename contract. The lock is released before the call returns.
-
-**Security note.** `verify-content-with-lock` proves that the bytes observed after rename match the requested write and prevents *cooperating* writers from interleaving. It does **not** prove that the destination still names the temp-file object, retain fd-relative parent pinning, or stop a same-UID process that ignores the advisory lock. Do not use this option on directories writable by untrusted same-UID processes. Strict identity verification remains the default.
+The guarded JavaScript writer holds `.fs-safe-write-<sha256>.lock` in the
+canonical Root for the entire write. It accepts a changed rename identity
+only if rereading the destination yields the requested SHA-256 digest. Later
+identity checks stay strict. This requires readable content. It proves neither
+object identity nor descriptor-relative containment. Never rely on this advisory
+lock against untrusted same-UID writers.
 
 Windows `Root.write()` and `Root.writeJson()` honor this policy both as a Root default and as a per-call option. The Windows buffered writer acquires the same Root compatibility lock before creating parents or staging content. It keeps staging writable until publication, then applies the final mode through the retained destination descriptor. When content verification accepts a changed rename identity, that destination remains pinned through file sync, parent sync, and final strict identity checks.
 
 The Windows buffered compatibility path resolves permitted in-root aliases before choosing its lock and binds publication to that effective destination. With the existing lock protocol, effective path components beneath the Root must contain only lower-case ASCII letters, digits, `.`, `_`, or `-`, with no trailing `.`. Unsupported spellings, including missing upper-case or non-ASCII names, fail with `path-alias` before mutation; no filesystem case-sensitivity or Unicode-folding behavior is guessed. This restriction does not apply to strict writes. Opaque Windows pathname identities still use strict verification against the retained original descriptor: they never, by themselves, authorize content-based acceptance of a replacement.
 
-The library's own lock-destination check permits the writer to reuse parent
-admission within that operation. The lock key and destination checks remain
-unchanged, and evidence is revoked when the locked operation finishes. Supplying
-an `assertBeforeMutation` callback retains full parent admission because caller
-code can change the filesystem before dispatch.
-
 Lock recovery is fail-closed. If a process crashes and leaves the root-level `.fs-safe-write-<sha256>.lock`, a later write reports the stale lock instead of deleting it based on a host-local PID. Recover only under external authority that excludes every competing writer; see [File lock](sidecar-lock.md#stale-recovery-guarded-remove-if-unchanged).
-
-## See also
-
-- [Atomic writes](atomic.md) — the lower-level `replaceFileAtomic` and friends.
-- [JSON files](json.md) — standalone JSON helpers without going through `root()`.
-- [Reading](reading.md) — companion read API.
-- [Errors](errors.md) — every code, when it fires.

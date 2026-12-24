@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { configureFsSafeNative, root } from "../dist/index.js";
-import { sha256File } from "../dist/file-hash.js";
+import { sha256File } from "../dist/durability.js";
 
 const mode = process.argv[2];
 if (!new Set(["auto", "require", "off"]).has(mode)) {

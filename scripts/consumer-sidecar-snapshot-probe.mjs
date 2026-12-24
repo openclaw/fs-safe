@@ -4,6 +4,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { creationCompiledFiles } from "./consumer-creation-contract.mjs";
 import { configureFsSafeNative } from "@openclaw/fs-safe/config";
 import { createFileLockManager } from "@openclaw/fs-safe/file-lock";
 import { root } from "@openclaw/fs-safe/root";
@@ -20,17 +21,6 @@ const originalCwd = process.cwd();
 const sandbox = await fs.realpath(await fs.mkdtemp(path.join(consumer, "sidecar-snapshot-proof-")));
 const rows = [];
 let receipt;
-const moduleNames = [
-  "config.js",
-  "file-lock.js",
-  "native-config.js",
-  "root.js",
-  "root-impl.js",
-  "sidecar-lock.js",
-  "sidecar-lock-acquire.js",
-  "sidecar-lock-handle.js",
-  "sidecar-lock-reclaim.js",
-];
 
 function hash(file) {
   return createHash("sha256").update(fsSync.readFileSync(file)).digest("hex");
@@ -233,16 +223,9 @@ try {
   assertInsideConsumer(rootManifest);
   const packageDirectory = path.dirname(rootManifest);
   const rootRequire = createRequire(rootManifest);
-  const expectedModuleNames = Object.keys(expected.sidecarModuleHashes).sort();
-  assert.deepEqual(expectedModuleNames, [...moduleNames].sort());
-  const compiledModules = {};
-  for (const name of moduleNames) {
-    const file = path.join(packageDirectory, "dist", name);
-    assertInsideConsumer(file);
-    const digest = hash(file);
-    assert.equal(digest, expected.sidecarModuleHashes[name]);
-    compiledModules[path.relative(consumer, file)] = digest;
-  }
+  assertInsideConsumer(path.join(packageDirectory, "dist"));
+  const compiledModules = creationCompiledFiles(path.join(packageDirectory, "dist"));
+  assert.deepEqual(compiledModules, expected.creation.compiledFiles);
   for (const name of ["file-lock", "root", "config"]) {
     assert.equal(
       fsSync.realpathSync.native(require.resolve(`@openclaw/fs-safe/${name}`)),

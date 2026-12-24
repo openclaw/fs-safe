@@ -54,8 +54,8 @@ async function stageHostRuntime(base) {
   fs.copyFileSync(script, stagedScript);
   fs.copyFileSync(new URL("../package.json", import.meta.url), path.join(runtime, "package.json"));
   fs.cpSync(new URL("../dist/", import.meta.url), path.join(runtime, "dist"), { recursive: true });
-  const { readFsSafeNativeStatus } = await import("../dist/native-status.js");
-  const { packageName } = readFsSafeNativeStatus();
+  const { getFsSafeNativeStatus } = await import("../dist/config.js");
+  const { packageName } = await getFsSafeNativeStatus();
   if (packageName) {
     let manifest;
     try { manifest = createRequire(import.meta.url).resolve(`${packageName}/package.json`); }
@@ -79,8 +79,7 @@ async function stageHostRuntime(base) {
 async function host() {
   assert.equal(process.geteuid(), uid);
   const { tempWorkspace } = await import("../dist/temp.js");
-  const { configureFsSafeNative } = await import("../dist/native-config.js");
-  const { readFsSafeNativeStatus } = await import("../dist/native-status.js");
+  const { configureFsSafeNative, getFsSafeNativeStatus } = await import("../dist/config.js");
   configureFsSafeNative({ mode: config.nativeMode });
   await assert.rejects(tempWorkspace({ rootDir: config.rootDir, prefix: "strict-" }), { code: "insecure-permissions" });
   const workspace = await tempWorkspace({
@@ -97,7 +96,7 @@ async function host() {
     }
   })();
   io.catch(() => { process.exitCode = 1; });
-  const native = readFsSafeNativeStatus();
+  const native = await getFsSafeNativeStatus();
   const nativeBindingSha256 = native.loaded ? digest(createRequire(import.meta.url).resolve(native.packageName)) : null;
   process.send({ type: "ready", dir: workspace.dir, identity: identity(workspace.dir), nativeLoaded: native.loaded, nativeBindingSha256 });
   process.once("message", async (message) => {

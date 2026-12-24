@@ -12,12 +12,10 @@ const worker = process.argv[3] === "--worker";
 const processes = 4;
 const acquisitionsPerProcess = 25;
 const childDeadlineMs = 60_000;
-const cases = [
-  { name: "pathname-async", rooted: false, sync: false },
-  { name: "pathname-sync", rooted: false, sync: true },
-  { name: "root-async", rooted: true, sync: false },
-  { name: "root-sync", rooted: true, sync: true },
-];
+const cases = ["pathname", "root"].flatMap(route =>
+  ["async", "sync"].map(api => ({
+    name: `${route}-${api}`, rooted: route === "root", sync: api === "sync",
+  })));
 const runtime = {
   platform: process.platform, arch: process.arch, node: process.version,
   nativeMode: ["off", "auto", "require"].includes(mode) ? mode : "invalid",
@@ -281,15 +279,18 @@ async function runSuite() {
     catch (error) { failure = errorShape(error); }
   }
   const permission = results.find((result) => result.case === "posix-release-retry");
-  const failed = Boolean(failure) || results.length !== 5 || results.some((result) => result.outcome === "failed");
+  const contention = results.filter(result => result.case !== "posix-release-retry");
+  const failed = Boolean(failure) || permission?.outcome === "failed" || !permission ||
+    contention.length !== 4 || contention.some(result =>
+      result.outcome !== "passed" || result.launchedProcesses !== 4 ||
+      result.completedAcquisitions !== 100 || result.counter !== 100);
   emit({
     case: "summary", outcome: failed ? "failed" : permission.outcome === "skipped" ? "passed-with-skip" : "passed",
     contentionCases: cases.length, processesPerCase: processes,
     expectedContentionProcesses: cases.length * processes,
     launchedContentionProcesses: results.reduce((total, result) => total + (result.launchedProcesses ?? 0), 0),
     acquisitionsPerProcess, expectedContentionAcquisitions: cases.length * processes * acquisitionsPerProcess,
-    completedContentionAcquisitions: results.filter((result) => result.case !== "posix-release-retry")
-      .reduce((total, result) => total + result.completedAcquisitions, 0),
+    completedContentionAcquisitions: contention.reduce((total, result) => total + result.completedAcquisitions, 0),
     permissionCase: { outcome: permission?.outcome ?? "not-run", reason: permission?.reason },
     ...(failure ? { error: failure } : {}),
   });
