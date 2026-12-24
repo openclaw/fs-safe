@@ -1,308 +1,120 @@
 name: benchmarks
 
 on:
-  pull_request:
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
-      method_audit:
-        description: Run the complete callable-method matrix
-        type: boolean
-        default: false
+      compare_ref:
+        description: Full baseline commit SHA
+        type: string
+        required: true
+      candidate_ref:
+        description: Full candidate commit SHA (defaults to the workflow commit)
+        type: string
       platform:
-        description: Method-audit platform
+        description: Runner platform
         type: choice
         options: ["all", "linux", "macos", "windows"]
-        default: "all"
-      compare_ref:
-        description: Optional baseline Git ref for the same runner and harness
-        type: string
-        default: ""
-      candidate_ref:
-        description: Optional exact 40-hex candidate commit for a reproducible study
-        type: string
-        default: ""
-      iterations:
-        description: Method-audit iterations
-        type: string
-        default: "20"
-      samples:
-        description: Method-audit samples
-        type: string
-        default: "5"
-      filter:
-        description: Optional method-name substring for a focused audit
-        type: string
-        default: ""
-      order:
-        description: Baseline/candidate measurement order
-        type: choice
-        options: ["baseline-candidate", "abba", "baab"]
-        default: "baseline-candidate"
-      blocks:
-        description: Number of complete measurement-order blocks
-        type: string
-        default: "1"
+        default: all
       native_mode:
-        description: Native mode selection
+        description: Native mode
         type: choice
         options: ["both", "off", "require"]
-        default: "both"
+        default: both
       node_version:
-        description: Node.js version for the method audit
+        description: Node.js version
         type: choice
         options: ["22", "24"]
         default: "24"
-      control:
-        description: Build control for baseline/candidate measurements
-        type: choice
-        options: ["rebuild", "same-artifact"]
-        default: "rebuild"
-      timeout_minutes:
-        description: Method-audit job timeout
-        type: choice
-        options: ["45", "90", "120"]
-        default: "45"
-      expected_harness_sha:
-        description: Optional exact reviewed workflow commit expected to supply the harness
+      filter:
+        description: Operation substring (empty runs all)
         type: string
-        default: ""
+      iterations:
+        description: Maximum calls per sample
+        type: string
+        default: "20"
+      samples:
+        description: Alternating blocks
+        type: string
+        default: "6"
 
 permissions:
   contents: read
 
-concurrency:
-  group: benchmarks-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
 jobs:
-  prepare_method_audit:
-    if: github.event_name == 'workflow_dispatch' && inputs.method_audit
-    name: Prepare method audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      harness_sha: ${{ steps.plan.outputs.harness_sha }}
-      candidate_sha: ${{ steps.plan.outputs.candidate_sha }}
-      baseline_sha: ${{ steps.plan.outputs.baseline_sha }}
-      has_baseline: ${{ steps.plan.outputs.has_baseline }}
-      baseline_build_required: ${{ steps.plan.outputs.baseline_build_required }}
-      node_version: ${{ steps.plan.outputs.node_version }}
-      timeout_minutes: ${{ steps.plan.outputs.timeout_minutes }}
-      control_kind: ${{ steps.plan.outputs.control_kind }}
-      plan_file_sha256: ${{ steps.plan.outputs.plan_file_sha256 }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Configure byte-exact checkouts
-        run: |
-          # checkout v7 has no line-ending input; configure Git before checkout.
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-      - name: Check out reviewed harness history
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-          path: harness
-      - name: Validate and resolve method-audit plan
-        id: plan
-        env:
-          METHOD_PLATFORM: ${{ inputs.platform }}
-          METHOD_COMPARE_REF: ${{ inputs.compare_ref }}
-          METHOD_CANDIDATE_REF: ${{ inputs.candidate_ref }}
-          METHOD_ITERATIONS: ${{ inputs.iterations }}
-          METHOD_SAMPLES: ${{ inputs.samples }}
-          METHOD_FILTER: ${{ inputs.filter }}
-          METHOD_ORDER: ${{ inputs.order }}
-          METHOD_BLOCKS: ${{ inputs.blocks }}
-          METHOD_NATIVE_MODE: ${{ inputs.native_mode }}
-          METHOD_NODE_VERSION: ${{ inputs.node_version }}
-          METHOD_CONTROL: ${{ inputs.control }}
-          METHOD_TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
-          METHOD_EXPECTED_HARNESS_SHA: ${{ inputs.expected_harness_sha }}
-          METHOD_WORKFLOW_SHA: ${{ github.workflow_sha }}
-          METHOD_EVENT_SHA: ${{ github.sha }}
-          METHOD_WORKFLOW_REF: ${{ github.workflow_ref }}
-        run: |
-          node "$GITHUB_WORKSPACE/harness/benchmarks/method-audit-evidence.mjs" prepare \
-            --harness-root "$GITHUB_WORKSPACE/harness" \
-            --output "$RUNNER_TEMP/method-audit-plan.json"
-      - name: Upload resolved method-audit plan
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: method-audit-plan
-          path: ${{ runner.temp }}/method-audit-plan.json
-          if-no-files-found: error
-
-  method-audit:
-    needs: prepare_method_audit
-    name: Method audit (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ fromJSON(needs.prepare_method_audit.outputs.timeout_minutes) }}
+  compare:
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.prepare_method_audit.outputs.matrix) }}
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'linux' && '["ubuntu-latest"]' || inputs.platform == 'macos' && '["xcode-27"]' || inputs.platform == 'windows' && '["windows-latest"]' || '["ubuntu-latest","xcode-27","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
-      HARNESS_ROOT: ${{ github.workspace }}/harness
-      CANDIDATE_ROOT: ${{ github.workspace }}/candidate
-      BASELINE_ROOT: ${{ github.workspace }}/baseline
-      REPORT_ROOT: ${{ github.workspace }}/artifacts/method-audit
-      METHOD_MATRIX_PLATFORM: ${{ matrix.platform }}
-      EXPECTED_PLAN_FILE_HASH: ${{ needs.prepare_method_audit.outputs.plan_file_sha256 }}
+      BASELINE: ${{ inputs.compare_ref }}
+      CANDIDATE: ${{ inputs.candidate_ref || github.sha }}
+      ITERATIONS: ${{ inputs.iterations }}
+      SAMPLES: ${{ inputs.samples }}
     steps:
-      - name: Configure byte-exact checkouts
-        env:
-          METHOD_RUNNER_TEMP: ${{ runner.temp }}
+      - name: Validate revisions and sample sizes
         run: |
-          if [[ -z "$METHOD_RUNNER_TEMP" ]]; then
-            echo "runner temp directory is unavailable" >&2
-            exit 2
-          fi
+          [[ "$BASELINE" =~ ^[0-9a-f]{40}$ && "$CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$ITERATIONS" =~ ^[1-9][0-9]{0,4}$ && "$SAMPLES" =~ ^[1-9][0-9]?$ ]]
+          (( ITERATIONS <= 10000 && SAMPLES <= 25 ))
+          git config --global core.autocrlf false
+          git config --global core.eol lf
           if [[ "$RUNNER_OS" == macOS ]]; then
             echo 'MACOSX_DEPLOYMENT_TARGET=11.0' >> "$GITHUB_ENV"
           fi
-          printf 'PLAN_PATH=%s/method-audit-plan/method-audit-plan.json\n' "$METHOD_RUNNER_TEMP" >> "$GITHUB_ENV"
-          printf 'EVIDENCE_ROOT=%s/method-audit-evidence\n' "$METHOD_RUNNER_TEMP" >> "$GITHUB_ENV"
-          # checkout v7 has no line-ending input; configure Git before checkout.
-          git config --global core.autocrlf false
-          git config --global core.eol lf
-      - name: Download resolved method-audit plan
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: method-audit-plan
-          path: ${{ runner.temp }}/method-audit-plan
-      - name: Check out reviewed harness
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.prepare_method_audit.outputs.harness_sha }}
-          fetch-depth: 1
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
           path: harness
-      - name: Check out resolved candidate
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare_method_audit.outputs.candidate_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-          path: candidate
-      - name: Check out resolved baseline
-        if: needs.prepare_method_audit.outputs.has_baseline == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.prepare_method_audit.outputs.baseline_sha }}
-          fetch-depth: 1
+          ref: ${{ env.BASELINE }}
           persist-credentials: false
           path: baseline
-      - name: Reserve fixed baseline path
-        if: needs.prepare_method_audit.outputs.has_baseline != 'true'
-        run: mkdir -p "$BASELINE_ROOT"
-      - name: Verify reviewed harness before measured builds
-        run: |
-          node "$HARNESS_ROOT/benchmarks/method-audit-evidence.mjs" verify-harness \
-            --plan "$PLAN_PATH" \
-            --expected-plan-file-hash "$EXPECTED_PLAN_FILE_HASH" \
-            --harness-root "$HARNESS_ROOT"
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.CANDIDATE }}
+          persist-credentials: false
+          path: candidate
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12.15.0
           run_install: false
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: ${{ needs.prepare_method_audit.outputs.node_version }}
-      - name: Add portable TAR parser target
-        run: rustup target add wasm32-unknown-unknown
-      - name: Set up portable archive LLVM
-        uses: ./harness/.github/actions/setup-archive-llvm
-      - name: Install reviewed harness dependencies
-        run: pnpm --dir "$HARNESS_ROOT" install --frozen-lockfile
-      - name: Build candidate
-        run: |
-          pnpm --dir "$CANDIDATE_ROOT" install --frozen-lockfile
-          pnpm --dir "$CANDIDATE_ROOT" build
-          pnpm --dir "$CANDIDATE_ROOT" native:build
-      - name: Build baseline
-        if: needs.prepare_method_audit.outputs.baseline_build_required == 'true'
-        run: |
-          pnpm --dir "$BASELINE_ROOT" install --frozen-lockfile
-          pnpm --dir "$BASELINE_ROOT" build
-          pnpm --dir "$BASELINE_ROOT" native:build
-      - name: Snapshot measured installations
-        run: |
-          mkdir -p "$EVIDENCE_ROOT"
-          node "$HARNESS_ROOT/benchmarks/method-audit-evidence.mjs" snapshot \
-            --plan "$PLAN_PATH" \
-            --expected-plan-file-hash "$EXPECTED_PLAN_FILE_HASH" \
-            --harness-root "$HARNESS_ROOT" \
-            --candidate-root "$CANDIDATE_ROOT" \
-            --baseline-root "$BASELINE_ROOT" \
-            --output "$EVIDENCE_ROOT/before.json"
-      - name: Measure and finalize evidence
+          node-version: ${{ inputs.node_version }}
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: ./harness/.github/actions/setup-archive-llvm
+      - name: Build both revisions
         env:
-          # Git Bash rewrites leading-slash arguments for native programs.
-          # Preserve filter bytes even though the validated plan supplies argv directly.
+          MODE: ${{ inputs.native_mode }}
+        run: |
+          pnpm --dir harness install --frozen-lockfile
+          for build in baseline candidate; do
+            pnpm --dir "$build" install --frozen-lockfile
+            pnpm --dir "$build" build
+            if [[ "$MODE" != off ]]; then pnpm --dir "$build" native:build; fi
+          done
+      - name: Compare public operations
+        env:
+          FILTER: ${{ inputs.filter }}
+          MODE: ${{ inputs.native_mode }}
           MSYS2_ARG_CONV_EXCL: "*"
         run: |
-          node "$HARNESS_ROOT/benchmarks/method-audit-evidence.mjs" measure \
-            --plan "$PLAN_PATH" \
-            --expected-plan-file-hash "$EXPECTED_PLAN_FILE_HASH" \
-            --before "$EVIDENCE_ROOT/before.json" \
-            --harness-root "$HARNESS_ROOT" \
-            --candidate-root "$CANDIDATE_ROOT" \
-            --baseline-root "$BASELINE_ROOT" \
-            --output-root "$REPORT_ROOT"
-      - name: Upload method measurements
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          node harness/benchmarks/node-baseline.mjs --mode "$MODE" \
+            --dist candidate/dist --compare-dist baseline/dist --filter "$FILTER" \
+            --iterations "$ITERATIONS" --samples "$SAMPLES" \
+            --json results/samples.json --markdown results/summary.md
+          printf 'Baseline %s → candidate %s (harness %s)\n\n' "$BASELINE" "$CANDIDATE" "$GITHUB_SHA" > results/revisions.txt
+          cat results/revisions.txt results/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: method-audit-${{ matrix.platform }}-${{ github.run_id }}
-          path: ${{ env.REPORT_ROOT }}/
-          if-no-files-found: warn
-
-  benchmark:
-    name: Node 22 benchmarks
-    if: github.event_name != 'workflow_dispatch' || !inputs.method_audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Check out
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Node and pnpm
-        uses: ./.github/actions/setup-node-pnpm
-        with:
-          node-version: "22"
-
-      - name: Add portable TAR parser target
-        run: rustup target add wasm32-unknown-unknown
-
-      - name: Set up portable archive LLVM
-        uses: ./.github/actions/setup-archive-llvm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build
-        run: pnpm build
-
-      - name: Benchmark
-        env:
-          FS_SAFE_BENCHMARK_SAMPLES: ${{ github.event_name == 'schedule' && '3' || '1' }}
-        run: |
-          mkdir -p dist/benchmarks
-          pnpm benchmark -- --json dist/benchmarks/results.json --markdown dist/benchmarks/summary.md
-
-      - name: Upload benchmark results
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: fs-safe-benchmark-${{ github.run_id }}
-          path: dist/benchmarks/
+          name: benchmarks-${{ matrix.os }}
+          path: results/
+          if-no-files-found: error
