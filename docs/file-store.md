@@ -1,31 +1,22 @@
 # File store
 
-Use `fileStore()` for multiple files under one directory with portable keys,
-shared mode and size policies, and optional expiry. Use [`jsonStore()`](json-store.md)
-for a single JSON file.
+Use `fileStore` for files with portable keys under one directory. Use
+[jsonStore](json-store.md) for one absolute JSON path or [Root](root.md)
+for moves, listing and appends.
 
 ```ts
-import {
-  fileStore,
-  type FileStore,
-  type FileStoreOptions,
-  type FileStoreWriteOptions,
-  type FileStorePruneOptions,
-} from "@openclaw/fs-safe/store";
-```
+import { fileStore } from "@openclaw/fs-safe/store";
 
-## Factory: `fileStore(options)`
-
-```ts
 const cache = fileStore({
-  rootDir: "/var/cache/app",
-  mode: 0o600,        // file mode for writes (default 0o600)
-  dirMode: 0o700,     // mode for parent directories created on demand (default 0o700)
-  maxBytes: 64 * 1024 * 1024, // optional: refuse writes/reads larger than this
-  private: true,      // use secret-file atomic writes for private state
-  durable: true,      // sync file and parent directory (default true)
+  rootDir: "./cache",
+  dirMode: "preserve",
+  maxBytes: 1024 * 1024,
 });
+await cache.writeJson("runs/latest.json", { done: true });
+const latest = await cache.readJson("runs/latest.json");
 ```
+
+## Factory options
 
 | `FileStoreOptions` option | Default | Purpose |
 |---|---|---|
@@ -34,9 +25,12 @@ const cache = fileStore({
 | `private` | `false` | Use the secret-file atomic path. |
 | `mode` / `dirMode` | `0o600` / `0o700` | File and parent-directory modes; non-private stores also accept `dirMode: "preserve"`. |
 | `maxBytes` | Unset | Store read/write byte limit. |
-| `durable` | `true` | Sync the written file and its parent directory; see method support below. |
+| `durable` | `true` | Request file and parent directory sync where the writer and platform support them. |
 
-Store and per-call `maxBytes` values must be non-negative safe integers or positive `Infinity`. Zero is an active zero-byte cap; `Infinity` disables the cap. An omitted or explicitly `undefined` per-call value preserves the store-level limit. The same rule applies to buffer writes, streams, copies, async reads, and synchronous reads/writes.
+Use `FileStoreWriteOptions` to set `mode`, `dirMode`, `maxBytes`, `durable` and
+`allowDrvfsRenameRecovery` per write. Omitted or undefined caps and durability keep store
+settings. Caps accept nonnegative safe integers (zero allows only empty input)
+or `Infinity` to disable.
 
 With no configured limit, buffered async reads and private `writeStream` and
 `copyIn` use 16 MiB. Sync reads, buffered writes, and non-private streams and
@@ -44,13 +38,20 @@ copies have no default byte cap. Set a finite `maxBytes` for untrusted input.
 As with [Root.open](reading.md#fs-open-rel-options), the caller limits reads
 through the handle returned by `open()`.
 
-`path()` returns the absolute path the store would use, after asserting it stays inside `rootDir`. Useful for logging or for handing to other libraries.
+## Errors and recovery
 
-Every `relativePath` is a portable store key. The same lexical policy applies
-to every keyed async and sync method, including reads, `exists`, `remove`,
-`path()`, and `json()` construction, with either `private: false` or `true`.
-Keys must use their exact canonical spelling; the store never trims, normalizes,
-or converts one caller-supplied key onto another:
+| Failure | Response |
+| --- | --- |
+| `invalid-path` | Check key spelling and directory mode policy. |
+| `too-large` | Check the encoded size or stream budget. |
+| `not-found` | Check the root too. `IfExists` reads return `null` on absence, indistinguishable from JSON null. |
+| `not-file`, `hardlink`, `symlink` | Check entry type and link policy. Operational `read-failed` retains the Node error in `cause`. |
+| `path-mismatch`, `permission-unverified` | Verify current identity and permissions. A failed write can leave a published file. |
+
+## Portable keys
+
+All keyed methods, including sync calls, `path` and `json` construction, require
+exact spelling. No trimming, normalization or conversion happens.
 
 - Keys are nonempty NFC Unicode strings without surrounding whitespace or NUL.
 - Segments are separated by a single forward slash. Empty segments, repeated or
@@ -85,7 +86,13 @@ Private `copyIn` checks and reads its source before validating the destination
 key, and `writeJson` serializes its value before validating the key. Key rejection
 therefore does not imply that no filesystem access or serialization occurred.
 
-`root()` returns a [`Root`](root.md) handle for the same directory when you need the full surface (move, list, mkdir). It's a fresh handle per call and is safe to call frequently.
+## Reads
+
+`path(key)` returns an in-store absolute name. Writes also return absolute paths.
+Async `read`, `readBytes`, `readText`, `readJson` and `open` use a fresh
+Root with hardlinks rejected by default. Results match the Root methods. Use `store.root()`
+for a fresh handle with broader filesystem spelling rules. `exists` and `remove`
+delegate to Root. Removal of a nonempty directory gives `not-empty`.
 
 ## Private mode
 
@@ -104,22 +111,33 @@ read-only: a deleted or replaced parent is rejected, not recreated. The writer
 revalidates directory admission afterward. Reads never create directories and
 retain the shared [read semantics](#reads).
 
-For boot paths or sync-only integrations:
-
-```ts
-import { fileStoreSync } from "@openclaw/fs-safe/store";
-
-fileStoreSync({ rootDir: "/var/lib/app", private: true }).writeJson("config.json", config);
-```
-
-Sync directory modes remain repair-compatible on POSIX through verified
-descriptors, with the platform limitations described under [Writes](#writes).
+Use `fileStoreSync` for synchronous startup. It has no stream or copy methods.
+Its POSIX directory repair rules differ from async private writes.
 
 ## Writes
 
-Writes use guarded sibling-temp publication: apply file and directory modes,
-then rename into place. By default, the file and parent directory are synced
-where supported by the platform and writer.
+`write` accepts text or bytes. `writeText` writes text and `writeJson` pretty
+prints with a trailing newline unless `trailingNewline: false`. Use `json<T>`
+for [typed JSON updates](json-store.md) with optional sidecar locking.
+It adds `readOr`, `readRequired`, `update` and `updateOr` and inherits store policies. A JSON handle's `durable` overrides store
+durability for `write`, `update` and `updateOr`.
+
+`writeStream` buffers private input for secret-file publication. Other streams
+stage to disk before Root import. `copyIn` accepts an absolute regular file
+source and refuses symlinks. Both use the same durability precedence.
+
+Sibling staging keeps replacement atomic. On Windows a sync write can succeed
+even if the filesystem cannot flush the parent directory.
+`durable: false` skips file and parent
+sync without changing modes or checks. Reserve it for reconstructible data.
+
+Writes capture byte limits, modes, and durability before asynchronous work or
+stream consumption. JSON writes capture those fields and the trailing-newline
+setting before serialization. Later mutation cannot change those captured values.
+Accessors run on the original options object. Ordinary writes retain content
+conversion and byte-limit validation before reading modes and durability.
+The legacy non-private stream `tempPrefix` accessor still runs after staging;
+it does not control the publication policy.
 
 Non-private stores accept `dirMode: "preserve"` at construction or per write,
 including streams, copies, and JSON writes. Verified existing root and parent
@@ -133,12 +151,7 @@ The TypeScript backend uses the guarded root walk with the same mode policy.
 Private stores reject `"preserve"` with `FsSafeError("invalid-path")`, including
 per-write overrides: their explicit permission policy must remain numeric.
 
-`durable: false` keeps the sibling-temp replace/rename behavior but skips the
-temp-file and parent-directory `fsync` calls. Use it only for reconstructible
-metadata where lower latency matters more than crash-durability. Per-call
-`durable` overrides the store option, which defaults to `true`; an omitted or
-`undefined` override preserves the store default. Modes, path confinement,
-and publication identity checks are unchanged.
+### Synchronous verification
 
 Synchronous writes retain their original write-only descriptor through rename
 and publication checks, using exact bigint file identities. When Windows cannot
@@ -180,105 +193,6 @@ to pathname `chmod`. On supported macOS x64/arm64 hosts it also tries an
 `O_SEARCH` descriptor, so owner-searchable directories can still be repaired.
 Directories with neither usable read nor search access remain fail-closed.
 
-| Method | Durability support |
-|---|---|
-| `write`, `writeText`, `writeJson` (async and sync) | Per-call option overrides store default. |
-| `writeStream`, `copyIn` (either private mode) | Per-call option overrides store default. |
-| JSON `write`, `update`, `updateOr` | JSON handle option overrides file-store default. |
-
-### `write(rel, data, options?)`
-
-```ts
-const path = await cache.write("entries/2026/05/05.json", JSON.stringify(entry));
-```
-
-Buffer or string. Returns the final absolute path. Throws `too-large` if `data.byteLength` exceeds `maxBytes`.
-
-### `writeText(rel, data, options?)` / `writeJson(rel, data, options?)`
-
-Convenience wrappers over `write`. `writeJson` pretty-prints with a trailing newline by default and accepts `{ trailingNewline: false }` when the exact bytes matter.
-
-### `json<T>(rel, options?)`
-
-Returns a typed single-file JSON state helper for a file under this store. It
-inherits the store's root, mode, max-size, durability, and private-write policy, then adds
-`readOr`, `readRequired`, `update`, `updateOr`, and optional sidecar locking:
-
-```ts
-const state = cache.json<State>("state/settings.json", { lock: true });
-await state.updateOr(defaultState, (current) => ({ ...current, enabled: true }));
-```
-
-Use this when one JSON file owns one piece of state. `jsonStore({ filePath })`
-is the absolute-path convenience wrapper for the same primitive.
-
-Pass `{ durable: false }` or `{ durable: true }` to `json()` to override the
-parent store's durability for all mutations of that JSON handle.
-
-### `writeStream(rel, stream, options?)`
-
-```ts
-import { Readable } from "node:stream";
-const path = await cache.writeStream("downloads/blob.bin", Readable.from(remoteFetch));
-```
-
-Private stores buffer the input in memory before writing through the secret-file
-helper. Non-private stores stage the stream in a temporary file. Both reject
-with `too-large` when the input exceeds `maxBytes`.
-
-Streams honor `durable` in both private modes. Non-private streams stage their
-input and forward the resolved durability option to Root `copyIn` for publication.
-
-### `copyIn(rel, sourcePath, options?)`
-
-```ts
-const path = await cache.copyIn("ingest/upload.bin", "/tmp/upload.bin");
-```
-
-One-shot ingest from an absolute source path. Source is checked for symlink/non-regular before copy. Same mode rules as `write`.
-
-`copyIn` honors per-call and store-level `durable` values in both private modes,
-with the same precedence as `write`.
-
-### `FileStoreWriteOptions`
-
-Per-call overrides for the store-level defaults:
-
-Writes capture byte limits, modes, and durability before asynchronous work or
-stream consumption. JSON writes capture those fields and the trailing-newline
-setting before serialization. Later mutation cannot change those captured values.
-Accessors run on the original options object. Ordinary writes retain content
-conversion and byte-limit validation before reading modes and durability.
-The legacy non-private stream `tempPrefix` accessor still runs after staging;
-it does not control the publication policy.
-
-```ts
-type FileStoreWriteOptions = {
-  allowDrvfsRenameRecovery?: boolean;
-  durable?: boolean;   // store default, otherwise true
-  dirMode?: number | "preserve";
-  mode?: number;
-  maxBytes?: number;
-  tempPrefix?: string;  // retained for compatibility, does not select the stage name
-};
-```
-
-The same durability precedence applies to `fileStoreSync().write`,
-`writeText`, and `writeJson`. The synchronous store has no `writeStream` or
-`copyIn` methods.
-
-## Reads
-
-`open`, `read`, `readBytes`, `readText`, and `readJson` delegate to a fresh `Root` with `hardlinks: "reject"` and the store's `maxBytes`. Same return shapes as `Root`.
-Async and sync reads both report `not-file` when the key names a directory;
-stable hardlinks and symlinks retain `hardlink` and `symlink`. The `IfExists`
-methods return `null` on missing files. Valid JSON `null` gives the same result. Operational filesystem
-read failures use `read-failed` with the Node error retained in `cause`.
-
-## `remove(rel)` / `exists(rel)`
-
-Forward to the underlying `Root`. `remove` unlinks files and `rmdir`s empty directories; non-empty dirs throw `not-empty`.
-
 ## `pruneExpired(options)`
 
 Walk the store and delete files older than `options.ttlMs`:
@@ -291,18 +205,15 @@ await cache.pruneExpired({
 });
 ```
 
-Options:
+| `FileStorePruneOptions` field | Default | Effect |
+| --- | --- | --- |
+| `ttlMs` | Required | Compare against `mtimeMs`. |
+| `recursive` | False | Include subdirectories. |
+| `maxDepth` | Unset | Override `recursive` with an explicit depth from zero at the root. |
+| `pruneEmptyDirs` | False | Remove empty directories only with recursion or explicit depth. |
 
-```ts
-type FileStorePruneOptions = {
-  ttlMs: number;
-  recursive?: boolean;       // default false (top-level only)
-  maxDepth?: number;         // bound recursion explicitly
-  pruneEmptyDirs?: boolean;  // also remove dirs that became empty (only with recursive/maxDepth)
-};
-```
-
-Symlinks are skipped. The walk is best-effort — failures on individual entries don't abort the whole prune. Compares against `mtimeMs`.
+Pruning skips symbolic links and tolerates individual entry failures.
+A hardlink does not exempt an expired regular file from pruning.
 
 Pruning rechecks that a selected entry is still a regular file and still expired
 immediately before guarded removal. Fresh replacements and in-place timestamp
@@ -313,56 +224,3 @@ external-process race window after dispatch still applies.
 Empty-directory pruning likewise rechecks that the selected entry is still a
 directory immediately before guarded removal. File and symlink replacements
 are preserved, and a directory that becomes nonempty is left in place.
-
-## Difference from `Root`
-
-Store writes return the final absolute path. Root writes return `void`. Use
-`store.root()` for operations such as moves, listing, and appends.
-
-`FileStore` owns portable key identity; `Root` owns filesystem confinement.
-Existing-object Root lookups intentionally retain broader confined path
-compatibility, including in-root absolute paths and parent-segment spellings,
-and literal backslashes on POSIX. FileStore rejects those spellings even when
-Root could resolve them safely inside the directory. This key policy does not
-change Root's containment checks or the absolute-path `jsonStore({ filePath })`
-contract.
-
-## Common patterns
-
-### Cache with TTL prune
-
-```ts
-const cache = fileStore({ rootDir: "/var/cache/app", maxBytes: 16 * 1024 * 1024 });
-
-await cache.writeStream(`${id}.bin`, fetchStream(id));
-
-// Background prune every hour
-setInterval(() => cache.pruneExpired({ ttlMs: 24 * 60 * 60 * 1000 }), 60 * 60 * 1000);
-```
-
-### Ingest pipeline
-
-```ts
-const ingest = fileStore({ rootDir: "/srv/ingest", mode: 0o644 });
-
-for (const upload of uploads) {
-  const dest = await ingest.copyIn(`raw/${upload.id}`, upload.tempPath, {
-    maxBytes: 200 * 1024 * 1024,
-  });
-  await enqueueProcess(dest);
-}
-```
-
-### Drop down to `Root` for moves
-
-```ts
-const root = await store.root();
-await root.move(`pending/${id}`, `done/${id}`);
-```
-
-## See also
-
-- [`root()`](root.md) — the boundary `FileStore` is built on; reach for it when you need move/list/append.
-- [JSON store](json-store.md) — the JSON-state-file equivalent of this surface.
-- [Atomic writes](atomic.md) — lower-level sibling-temp publication helpers.
-- [Temp workspaces](temp.md) — private scratch directories backed by `FileStore`.
