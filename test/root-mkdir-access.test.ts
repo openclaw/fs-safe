@@ -309,6 +309,36 @@ describe.runIf(process.platform === "win32" && hasAccessHelper)("local NTFS dire
     ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
   }
 
+  it("retains a substituted stage whose creation receipt no longer matches", async () => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-receipt-");
+    const scoped = await root(directory);
+    fs.mkdirSync(path.join(directory, "source"));
+    const binding = getNativeBinding()!;
+    const parent = binding.inspectWindowsDirectory!(directory, false).identity;
+    let replaced: string | undefined;
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      inspectWindowsDirectory(pathname, requirePrivate) {
+        const receipt = binding.inspectWindowsDirectory!(pathname, requirePrivate);
+        if (!replaced && requirePrivate && path.basename(pathname).startsWith(".fs-safe-directory-")) {
+          replaced = pathname;
+          fs.renameSync(pathname, path.join(directory, "original-stage"));
+          binding.createPrivateDirectoryWithParentIdentity!(pathname, parent);
+          fs.writeFileSync(path.join(pathname, "kept"), "replacement");
+        }
+        return receipt;
+      },
+    }));
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({
+      code: "helper-failed",
+      details: { cleanup: "preserved" },
+    });
+    expect(replaced).toBeDefined();
+    expect(fs.existsSync(path.join(directory, "target"))).toBe(false);
+    expect(fs.readFileSync(path.join(replaced!, "kept"), "utf8")).toBe("replacement");
+    expect(fs.readdirSync(path.join(directory, "original-stage"))).toEqual([]);
+  });
+
   it("preserves inherited entries when the destination parent grants different access", async () => {
     const directory = await tempRoot("fs-safe-directory-ntfs-parents-");
     const scoped = await root(directory);

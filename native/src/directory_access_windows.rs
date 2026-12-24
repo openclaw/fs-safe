@@ -4,7 +4,9 @@ use std::ptr::null_mut;
 
 use napi::{Env, Result};
 use napi_derive::napi;
-use windows_sys::Win32::Foundation::{GetLastError, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{
+    ERROR_INVALID_OWNER, ERROR_INVALID_PRIMARY_GROUP, ERROR_PRIVILEGE_NOT_HELD, GetLastError, HANDLE, LocalFree,
+};
 use windows_sys::Wdk::Storage::FileSystem::{FILE_DIRECTORY_FILE, FILE_OPEN, NtSetSecurityObject};
 use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{
@@ -170,7 +172,11 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
     }
     let status = unsafe { NtSetSecurityObject(target, information, expected.descriptor.0) };
     if status < 0 {
-        return Err(nt_error(status, "preserve directory access policy"));
+        let mut error = nt_error(status, "preserve directory access policy");
+        if matches!(error.errno, Some(ERROR_INVALID_OWNER | ERROR_INVALID_PRIMARY_GROUP | ERROR_PRIVILEGE_NOT_HELD)) {
+            error.status = "EPERM".into();
+        }
+        return Err(error);
     }
     if snapshot(source)?.access != expected.access {
         return Err(native_error("permission-unverified", "source directory access changed during preservation"));
@@ -187,13 +193,14 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
 }
 
 #[napi(js_name = "openDirectoryAccessStage")]
-pub fn open_directory_access_stage(env: Env, fd: i32, parent: i32, name: String) -> Result<i32> {
+pub fn open_directory_access_stage(env: Env, fd: i32, parent: i32, name: String, identity: String) -> Result<i32> {
     into_napi(env, (|| {
         crate::validate_child_basename(&name)?;
         let original = directory_handle(fd)?;
         let stage = nt_open_relative_with_policy(root_handle(parent)?, &name,
             DELETE | READ_CONTROL | WRITE_DAC | WRITE_OWNER, FILE_OPEN, FILE_DIRECTORY_FILE, ReparsePolicy::Reject)?;
-        if handle_file_identity(original)? != handle_file_identity(stage.0)? {
+        let admitted = handle_file_identity(stage.0)?;
+        if admitted.to_string() != identity || handle_file_identity(original)? != admitted {
             return Err(native_error("path-mismatch", "directory access stage changed before admission"));
         }
         transfer_owned_handle_to_runtime(&mut Some(stage))

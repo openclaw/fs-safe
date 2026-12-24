@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
 import { ownFileDescriptorSync } from "./create-owned-file.js";
+import { inspectCreationDirectorySync } from "./creation-boundary.js";
 import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
 import type { ExactFileIdentity } from "./exact-identity.js";
@@ -140,6 +141,10 @@ export async function mkdirWithAccessFrom(
   const assertCleanupStage = () => {
     assertCleanupParent();
     assertRoute(root, stagePath, stage.stat);
+    if (process.platform === "win32" && !retainedStage &&
+      inspectCreationDirectorySync(stagePath, true) !== stage.windowsIdentity) {
+      throw new FsSafeError("path-mismatch", "created directory changed before cleanup");
+    }
   };
   const assertStage = () => {
     assertParent();
@@ -161,7 +166,7 @@ export async function mkdirWithAccessFrom(
       const close = captureNativeFdClose(binding);
       using parent = openDirectory(root, parentPath);
       inspectDirectoryIdentitySync(parentPath, parentIdentity);
-      retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd, parent.fd, path.basename(stagePath))), close);
+      retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd, parent.fd, path.basename(stagePath), stage.windowsIdentity!)), close);
     }
     preserveAccess(() => observed
       ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)

@@ -309,7 +309,7 @@ export interface NativeBinding {
   mkdirChildBeneath?(parentFd: number, basename: string, mode: number): boolean;
   directoryAccessEquals?(sourceFd: number, targetFd: number): boolean;
   copyDirectoryAccess?(sourceFd: number, targetFd: number): void;
-  openDirectoryAccessStage?(fd: number, parentFd: number, name: string): number;
+  openDirectoryAccessStage?(fd: number, parentFd: number, name: string, identity: string): number;
   settleDirectoryAccessStage?(fd: number, parentFd: number, stage: string, targetParentFd?: number, target?: string): void;
   preserveObservedDirectoryAccess?(sourceFd: number, targetFd: number, matchExisting: boolean): boolean;
   mkdirOpenChildBeneath?(parentFd: number, basename: string, mode: number, flags: number): { fd: number; created: boolean };
