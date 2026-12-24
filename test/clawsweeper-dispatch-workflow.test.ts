@@ -11,6 +11,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 
 const behaviorIt = process.platform === "win32" ? it.skip : it;
@@ -186,6 +187,25 @@ describe("ClawSweeper dispatch workflow", () => {
     expect(workflow.match(/audience=\$TARGET_DISPATCH_URL/gu)).toHaveLength(1);
     expect(workflow).toContain("steps.trust.outputs.allowed == 'true' &&\n            github.event_name == 'issue_comment'");
     expect(exactReview).not.toContain('target_branch || "main"');
+  });
+
+  it("keeps rejected issue edits from cancelling admitted label dispatches", async () => {
+    const workflow = await readFile(".github/workflows/clawsweeper-dispatch.yml", "utf8");
+    const group = workflow.match(/^  group: (.+)$/mu)?.[1];
+    expect(group).toBeDefined();
+    const groupFor = (action: string, actor: string) => group!.replace(/\$\{\{(.+?)\}\}/gu, (_, expression: string) =>
+      String(runInNewContext(expression, {
+        github: {
+          repository: "openclaw/fs-safe", event_name: "issues", actor, run_id: 123,
+          event: { action, issue: { number: 445, author_association: "NONE" }, comment: {}, pull_request: {} },
+        },
+        endsWith: (value: string, suffix: string) => value.endsWith(suffix),
+      })),
+    );
+    const labels = groupFor("labeled", "maintainer");
+    expect(groupFor("unlabeled", "maintainer")).toBe(labels);
+    expect(groupFor("edited", "contributor")).not.toBe(labels);
+    expect(groupFor("labeled", "clawsweeper[bot]")).not.toBe(labels);
   });
 
   behaviorIt("serializes PR identity and leaves issue dispatches unpaired", async () => {
