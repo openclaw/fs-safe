@@ -188,6 +188,25 @@ describe("ClawSweeper dispatch workflow", () => {
     expect(exactReview).not.toContain('target_branch || "main"');
   });
 
+  it("leaves pull requests to non-default branches to the independent App webhook", () => {
+    const admission = workflow.match(/^    if: \$\{\{ (.+) \}\}$/mu)?.[1];
+    expect(admission).toBeDefined();
+    const allows = (eventName: string, base: string) => runInNewContext(admission!, {
+      github: {
+        repository: "openclaw/fs-safe", event_name: eventName, actor: "maintainer",
+        event: {
+          action: "edited", repository: { visibility: "public", default_branch: "trunk" },
+          pull_request: { base: { ref: base } },
+        },
+      },
+      endsWith: (value: string, suffix: string) => value.endsWith(suffix),
+    });
+    expect(allows("pull_request_target", "trunk")).toBe(true);
+    expect(allows("pull_request_target", "feature")).toBe(false);
+    expect(allows("issues", "")).toBe(true);
+    expect(allows("issue_comment", "")).toBe(true);
+  });
+
   it("keeps rejected issue edits from cancelling admitted label dispatches", () => {
     const group = workflow.match(/^  group: (.+)$/mu)?.[1];
     expect(group).toBeDefined();
