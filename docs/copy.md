@@ -45,7 +45,9 @@ Each acquired close runs once. Portable copies close output files before
 input files and source directories before targets. The wrapper closes source
 before destination parent. An earlier failure wins, otherwise the first close
 failure propagates. Siblings settle without a fixed close order. First failure
-stops new work. A late abort cannot replace an earlier copy error.
+stops new work. A late abort cannot replace an earlier portable copy error.
+If a native clone fails, the wrapper can report an abort that arrived
+during native cleanup instead of the clone error.
 
 ## Filesystems
 

@@ -25,7 +25,7 @@ const latest = await cache.readJson("runs/latest.json");
 | `private` | `false` | Use the secret-file atomic path. |
 | `mode` / `dirMode` | `0o600` / `0o700` | File and parent-directory modes; non-private stores also accept `dirMode: "preserve"`. |
 | `maxBytes` | Unset | Store read/write byte limit. |
-| `durable` | `true` | Sync the written file and its parent directory; see method support below. |
+| `durable` | `true` | Request file and parent directory sync where the writer and platform support them. |
 
 Use `FileStoreWriteOptions` to set `mode`, `dirMode`, `maxBytes`, `durable` and
 `allowDrvfsRenameRecovery` per write. Omitted or undefined caps and durability keep store
@@ -126,7 +126,9 @@ durability for `write`, `update` and `updateOr`.
 stage to disk before Root import. `copyIn` accepts an absolute regular file
 source and refuses symlinks. Both use the same durability precedence.
 
-Sibling staging keeps replacement atomic. `durable: false` skips file and parent
+Sibling staging keeps replacement atomic. On Windows a sync write can succeed
+even if the filesystem cannot flush the parent directory.
+`durable: false` skips file and parent
 sync without changing modes or checks. Reserve it for reconstructible data.
 
 Writes capture byte limits, modes, and durability before asynchronous work or
