@@ -122,9 +122,10 @@ describe("sidecar lock natural process exit", () => {
       const legacyState = globalThis[Symbol.for("fsSafe.sidecarLockManagers")].get("legacy-domain");
       delete legacyState.reclaimGuards;
       delete legacyState.reclaimCleanupRegistered;
-      const second = await acquireFileLock(targetPath, { ...options, lockRoot: undefined });
+      const modern = createFileLockManager("modern-domain");
+      const second = await modern.acquire(targetPath, { ...options, lockRoot: undefined });
       assert.equal(await second.verifyStillHeld(), true);
-      await acquireFileLock(path.join(directory, "retained"), {
+      await modern.acquire(path.join(directory, "retained"), {
         ...options, lockRoot: undefined, retainOnExit: true,
       });
       process.exit(0);
