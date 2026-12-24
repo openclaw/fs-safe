@@ -10,9 +10,10 @@ use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJEC
 use windows_sys::Win32::Security::{
     ACE_HEADER, ACL, ATTRIBUTE_SECURITY_INFORMATION, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION,
     GetAce, GetLengthSid, GetSecurityDescriptorControl, GetSecurityDescriptorSacl, IsValidAcl,
+    SetSecurityDescriptorControl,
     IsValidSid, LABEL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
     PSID, SCOPE_SECURITY_INFORMATION, SE_DACL_AUTO_INHERITED, SE_DACL_AUTO_INHERIT_REQ,
-    SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_AUTO_INHERIT_REQ, SE_SACL_PROTECTED,
+    SE_DACL_PRESENT, SE_DACL_PROTECTED, SE_SACL_AUTO_INHERITED, SE_SACL_AUTO_INHERIT_REQ, SE_SACL_PROTECTED,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     DELETE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_READ_ATTRIBUTES,
@@ -29,7 +30,7 @@ use crate::windows_security::is_local_directory_handle;
 use crate::{NativeResult, into_napi, native_error};
 
 const ACCESS_CONTROL: u16 = SE_DACL_PRESENT | SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED |
-    SE_DACL_AUTO_INHERIT_REQ | SE_SACL_PROTECTED | SE_SACL_AUTO_INHERIT_REQ;
+    SE_DACL_AUTO_INHERIT_REQ | SE_SACL_PROTECTED | SE_SACL_AUTO_INHERIT_REQ | SE_SACL_AUTO_INHERITED;
 
 struct Descriptor(*mut c_void);
 
@@ -155,7 +156,7 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
         return Ok(current.access == expected.access);
     }
     if expected.access.access_sacl != current.access.access_sacl ||
-        (expected.access.control ^ current.access.control) & (SE_SACL_PROTECTED | SE_SACL_AUTO_INHERIT_REQ) != 0 {
+        (expected.access.control ^ current.access.control) & (SE_SACL_PROTECTED | SE_SACL_AUTO_INHERIT_REQ | SE_SACL_AUTO_INHERITED) != 0 {
         return Err(native_error("permission-unverified", "directory access SACL differs from its destination"));
     }
     let owner = expected.access.owner != current.access.owner;
@@ -163,12 +164,24 @@ fn preserve(source_fd: i32, target_fd: i32, match_existing: bool) -> NativeResul
     let mut information = DACL_SECURITY_INFORMATION;
     if owner { information |= OWNER_SECURITY_INFORMATION; }
     if group { information |= GROUP_SECURITY_INFORMATION; }
+    if expected.access.control & SE_DACL_AUTO_INHERITED != 0 &&
+        unsafe { SetSecurityDescriptorControl(expected.descriptor.0, SE_DACL_AUTO_INHERIT_REQ, SE_DACL_AUTO_INHERIT_REQ) } == 0 {
+        return Err(win_error(unsafe { GetLastError() }, "retain automatic DACL inheritance"));
+    }
     let status = unsafe { NtSetSecurityObject(target, information, expected.descriptor.0) };
     if status < 0 {
         return Err(nt_error(status, "preserve directory access policy"));
     }
-    if snapshot(source)?.access != expected.access || snapshot(target)?.access != expected.access {
-        return Err(native_error("permission-unverified", "directory access did not remain equivalent"));
+    if snapshot(source)?.access != expected.access {
+        return Err(native_error("permission-unverified", "source directory access changed during preservation"));
+    }
+    let observed = snapshot(target)?.access;
+    if observed != expected.access {
+        return Err(native_error("permission-unverified", format!(
+            "directory access did not remain equivalent (owner: {}, group: {}, DACL: {}, access SACL: {}, control: {:#06x}/{:#06x})",
+            observed.owner == expected.access.owner, observed.group == expected.access.group,
+            observed.dacl == expected.access.dacl, observed.access_sacl == expected.access.access_sacl,
+            observed.control, expected.access.control)));
     }
     Ok(true)
 }

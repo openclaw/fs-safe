@@ -87,8 +87,8 @@ export async function mkdirWithAccessFrom(
   const observed = accessFrom.ownership === "caller-observed";
   const nfs = accessFrom.nfs;
   const mountId = nfs?.mountId;
-  if (nfs !== undefined && (observed || nfs.authoritativeAccess !== true || typeof mountId !== "string" || !mountId)) {
-    throw new TypeError("accessFrom NFS requires exact ownership, a mount ID, and authoritativeAccess");
+  if (nfs !== undefined && (observed || nfs.authoritativeAccess !== true || nfs.ownerOnlyCreation !== true || typeof mountId !== "string" || !mountId)) {
+    throw new TypeError("accessFrom NFS requires exact ownership, a mount ID, authoritativeAccess, and ownerOnlyCreation");
   }
   validatePinnedRelativePath(relativePath);
   validatePinnedRelativePath(sourceRelative);

@@ -126,7 +126,8 @@ pub(crate) fn resume_nfs(
     let parent = |fd| rustix::fs::fstat(borrowed(fd)).map_err(|e| os_error(e, "inspect NFS move parent"));
     let left = parent(source_fd)?;
     let right = parent(target_fd)?;
-    if left.st_dev == right.st_dev && left.st_ino == right.st_ino && source == target {
+    let same_parent = left.st_dev == right.st_dev && left.st_ino == right.st_ino;
+    if same_parent && source == target {
         return Err(native_error("EINVAL", "NFS move requires distinct source and target names"));
     }
     let observe = |fd, name: &str| match rustix::fs::statat(borrowed(fd), name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -148,6 +149,22 @@ pub(crate) fn resume_nfs(
             }
             verify(&source_stat, &expected, FileType::RegularFile, 2)?;
             verify(&target_stat, &expected, FileType::RegularFile, 2)?;
+            if same_parent {
+                let directory = rustix::fs::Dir::read_from(borrowed(source_fd))
+                    .map_err(|error| os_error(error, "open NFS move directory entries"))?;
+                let mut source_found = false;
+                let mut target_found = false;
+                for entry in directory {
+                    let entry = entry.map_err(|error| os_error(error, "read NFS move directory entry"))?;
+                    let name = entry.file_name().to_bytes();
+                    source_found |= name == source.as_bytes();
+                    target_found |= name == target.as_bytes();
+                    if source_found && target_found { break; }
+                }
+                if !source_found || !target_found {
+                    return Err(native_error("path-mismatch", "NFS move requires two distinct directory entries"));
+                }
+            }
             finish_linked(source_fd, source, target_fd, target, &expected)
         }
         (None, Some(target_stat)) => {

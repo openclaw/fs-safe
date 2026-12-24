@@ -220,11 +220,13 @@ and returns the current boot and unique kernel mount identity for Linux NFS.
 It returns `undefined` on other filesystems and platforms. A Linux kernel with
 unique mount IDs and trustworthy procfs is required for NFS.
 
-Use `accessFrom.nfs: { mountId, authoritativeAccess: true }` only after verifying
+Use `accessFrom.nfs: { mountId, authoritativeAccess: true, ownerOnlyCreation: true }` only after verifying
 that the client sees authoritative owner and group IDs, and that the server
 uses only file mode permissions or exposes every access rule through the
-supported POSIX ACL, NFSv4 ACL, and SELinux attributes. The caller must exclude
-all other writers on every client through the entire migration and every retry.
+supported POSIX ACL, NFSv4 ACL, and SELinux attributes. Verify that the server
+honors owner-only directory creation even with inherited ACLs. Servers that can
+grant other principals access during creation, such as NFSv4 ACL passthrough,
+require a different migration path. The caller must exclude all other writers on every client through the entire migration and every retry.
 The NFS operation validates the mount again, creates the final directory with
 exclusive owner-only access, installs the source policy, and verifies both
 directories. Existing entries are compared without changing them. An interruption
