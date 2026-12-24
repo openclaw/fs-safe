@@ -6,6 +6,7 @@
 - Avoid blocking the event loop on the source directory flush during `publishFileExclusive` with `rename-noreplace`.
 - Speed up native macOS sidecar lock acquisition by ordering record and directory writes without waiting for two drive cache flushes.
 - Speed up TAR and ZIP extraction on POSIX by avoiding repeated directory creation attempts for files in the same folder.
+- Reduce durable native macOS write latency by sharing one device flush across file and parent. Avoid a duplicate directory sync on Linux guest renames.
 
 ## 0.31.0 - 2026-12-23
 

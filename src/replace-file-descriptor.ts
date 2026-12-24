@@ -1,5 +1,6 @@
 import syncFs, { type BigIntStats, type Stats } from "node:fs";
 import fs from "node:fs/promises";
+import type { darwinFlush } from "./file-sync.js";
 import { FsSafeError } from "./errors.js";
 import { inspectFileIdentity, inspectFileIdentitySync } from "./strict-file-identity.js";
 import { ownDirectoryMode, type DirectoryModeOwner } from "./directory-mode-node.js";
@@ -13,11 +14,17 @@ function parentCloseFailure(primary: { error: unknown } | undefined, closeError:
   return primary ? new AggregateError([primary.error, closeError], "Atomic parent preparation and close failed") : closeError;
 }
 
-export function* syncDirectoryBestEffort(io: AtomicIo, dirPath: string): Procedure<void> {
+export function* syncDirectoryBestEffort(
+  io: AtomicIo, dirPath: string, flush?: ReturnType<typeof darwinFlush>,
+  stage?: { file: AtomicFile; identity: BigIntStats }, strict = false,
+): Procedure<void> {
   let file: AtomicFile | undefined;
+  let drained = false;
   try {
     file = yield* io.open(dirPath, "r");
-    yield* file.sync();
+    if (flush && stage) {
+      drained = (yield* file.flush(flush, true)) && syncFs.fstatSync(file.fd, { bigint: true }).dev === stage.identity.dev;
+    } else yield* file.sync();
   } catch {
     // Directory synchronization and close remain best-effort.
   } finally {
@@ -27,6 +34,10 @@ export function* syncDirectoryBestEffort(io: AtomicIo, dirPath: string): Procedu
     } catch {
       // Preserve the operation's best-effort contract.
     }
+  }
+  if (flush && stage && !drained) {
+    if (strict) yield* stage.file.flush(flush, true);
+    else yield* stage.file.syncBestEffort(flush, true);
   }
 }
 
@@ -143,6 +154,7 @@ export function* writeTempFile(io: AtomicIo, params: {
   content: string | Uint8Array;
   mode: number;
   sync: boolean;
+  flush?: ReturnType<typeof darwinFlush>;
   onIdentity?: (identity: BigIntStats) => void;
   mutation?: AtomicMutation;
 }): Procedure<{ file: AtomicFile; identity: BigIntStats }> {
@@ -163,7 +175,7 @@ export function* writeTempFile(io: AtomicIo, params: {
     }
     const chmod = file.chmod(params.mode);
     if (io.asynchronous) yield chmod;
-    if (params.sync) yield* file.syncBestEffort();
+    if (params.sync) yield* file.syncBestEffort(params.flush);
     const currentInspection = inspectAtomicIdentity(io, () => file.statExact(), identity);
     if (io.asynchronous) yield currentInspection;
     return { file, identity };

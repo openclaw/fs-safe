@@ -173,6 +173,14 @@ the published file. The requested mode is not relaxed for verification.
 Publication verification compares exact bigint descriptor and pathname identities,
 including large file indexes that cannot be represented by a JavaScript number.
 With durability enabled (the default), native publication syncs content before rename and syncs the parent directory.
+On macOS with the native binding, ordinary staged writes order file data before
+publication with `F_BARRIERFSYNC`. The parent directory's `F_FULLFSYNC` drains
+the same device, including the earlier file data. If directory persistence is
+unavailable and tolerated, the retained file receives a full flush. A write
+error during staging still prevents rename. A device flush or retained-file
+failure can be reported after the complete file becomes visible. Strict
+`durable: "file"` creation still requests a full file flush before publication.
+
 Modes that retain owner read/write skip the extra mode-only file sync: after a
 crash, the file may retain staged mode `0o600` instead of the wider requested mode.
 Modes that remove owner read or write, and corrections of observed wider staging

@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -17,6 +18,7 @@ for (const sameBytes of [false, true]) {
       const foreign = sameBytes ? payload : "foreign staging bytes";
       const failure = Object.assign(new Error("synthetic sync failure"), { code: "EIO" });
       const open = fs.openSync.bind(fs);
+      routeDarwinFlushToNode();
       const sync = fs.fsyncSync.bind(fs);
       let stage = "";
       let descriptor = -1;

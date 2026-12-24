@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fsSync, { type BigIntStats, type Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -176,7 +177,8 @@ async function wideDirectoryFixture() {
 describe.each([false, true])("sync store exact durability identity (private=%s)", privateMode => {
   it.each([false, true])("writes through wide directory identities with durable=%s", async durable => {
     const fixture = await wideDirectoryFixture();
-    const sync = vi.spyOn(durability, "syncDirectorySync");
+    const sync = vi.spyOn(durability, "syncDirectoryDescriptorSync");
+    routeDarwinFlushToNode();
     const fsync = vi.spyOn(fsSync, "fsyncSync");
     const store = fileStoreSync({ rootDir: fixture.rootDir, private: privateMode, durable });
 
@@ -202,16 +204,16 @@ describe.each([false, true])("sync store exact durability identity (private=%s)"
   itPosix("rejects a colliding physical replacement at directory sync without readmitting it", async () => {
     const fixture = await wideDirectoryFixture();
     const moved = path.join(fixture.rootDir, "admitted-parent");
-    const sync = durability.syncDirectorySync;
+    const sync = durability.syncDirectoryDescriptorSync;
     let reachedSync = false;
     const open = vi.spyOn(fsSync, "openSync");
     expect(Number(fixture.originalInode)).toBe(Number(fixture.replacementInode));
-    vi.spyOn(durability, "syncDirectorySync").mockImplementation((directory, options) => {
+    vi.spyOn(durability, "syncDirectoryDescriptorSync").mockImplementation((directory, options, flush) => {
       fsSync.renameSync(fixture.parent, moved);
       fsSync.renameSync(fixture.replacement, fixture.parent);
       reachedSync = true;
       open.mockClear();
-      return sync(directory, options);
+      return sync(directory, options, flush);
     });
 
     expect(() => fileStoreSync({ rootDir: fixture.rootDir, private: privateMode })
@@ -226,12 +228,12 @@ describe.each([false, true])("sync store exact durability identity (private=%s)"
 
   it("rejects projected Windows identity drift at directory sync without reopening or flushing", async () => {
     const fixture = await wideDirectoryFixture();
-    const sync = durability.syncDirectorySync;
+    const sync = durability.syncDirectoryDescriptorSync;
     const open = vi.spyOn(fsSync, "openSync");
     const fsync = vi.spyOn(fsSync, "fsyncSync");
     let reachedSync = false;
     expect(Number(fixture.originalInode)).toBe(Number(fixture.replacementInode));
-    vi.spyOn(durability, "syncDirectorySync").mockImplementation((directory, options) => {
+    vi.spyOn(durability, "syncDirectoryDescriptorSync").mockImplementation((directory, options, flush) => {
       // Windows cannot rename this parent while its descendant writer is open.
       // Change only the exact observation at the same post-publication boundary.
       fixture.projectParentDrift();
@@ -240,7 +242,7 @@ describe.each([false, true])("sync store exact durability identity (private=%s)"
       reachedSync = true;
       open.mockClear();
       fsync.mockClear();
-      return sync(directory, options);
+      return sync(directory, options, flush);
     });
 
     expect(() => fileStoreSync({ rootDir: fixture.rootDir, private: privateMode })

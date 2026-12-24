@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fsSync from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -33,6 +34,7 @@ async function observeSyncs(directory: string) {
   const events: string[] = [];
   const record = (fd: number) => events.push(fsSync.fstatSync(fd).isFile() ? "file" : "parent");
   const asyncSync = prototype.sync;
+  routeDarwinFlushToNode();
   const syncSync = fsSync.fsyncSync;
   vi.spyOn(prototype, "sync").mockImplementation(async function (this: FileHandle) {
     record(this.fd);

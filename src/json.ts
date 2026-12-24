@@ -1,3 +1,4 @@
+import { darwinFlush } from "./file-sync.js";
 import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import path from "node:path";
@@ -125,13 +126,15 @@ export function writeJsonSync(pathname: string, data: unknown, options?: WriteJs
     owner.adopt(temp);
     runSync(owner.assertCurrent());
     trySetSecureMode(temp.file.fd);
-    fsSync.fsyncSync(temp.file.fd);
+    const flush = darwinFlush();
+    if (flush) flush.sync(temp.file.fd, false);
+    else fsSync.fsyncSync(temp.file.fd);
     if (allowDrvfsRenameRecovery) runSync(owner.prepareRecovery(payload, path.dirname(filePath)));
     renameJsonFileWithFallback(owner, filePath);
     owner.markRenamed();
     runSync(owner.assertPublished(filePath));
     trySetSecureMode(owner.fd);
-    runSync(syncDirectoryBestEffort(io, path.dirname(filePath)));
+    runSync(syncDirectoryBestEffort(io, path.dirname(filePath), flush, temp, true));
     runSync(owner.assertPublished(filePath));
   } catch (error) {
     originalFailure = { error };
