@@ -1,54 +1,66 @@
 # root()
 
-`root()` binds filesystem operations to an existing directory you trust.
-The handle checks the directory identity and applies the [security model](security-model.md) for each operation.
+Bind operations to an existing directory you trust. Pass untrusted relative
+names to a guarded Root operation. For `copyIn`, use `{ root, relativePath }`
+for untrusted source names. String sources must be trusted absolute paths.
+An earlier existence check cannot reserve a name.
 
 ```ts
 import { root } from "@openclaw/fs-safe";
 
-const fs = await root("/srv/workspace", {
-  hardlinks: "reject",
-  symlinks: "reject",
-  mkdir: true,
-});
+const fs = await root(process.cwd(), { mutationSymlinks: "reject" });
+await fs.writeJson("state/run.json", { ready: true });
+const state = await fs.readJson("state/run.json");
 ```
+
+Use [reads](#reads) for contents or an owned handle, [writes](#writes) for
+mutations and [inspection](#inspection-advisory) for point-in-time facts.
 
 ## Signature
 
-```ts
-declare function root(rootDir: string, defaults?: RootDefaults): Promise<Root>;
+`root(rootDir: string, defaults?: RootDefaults)` returns a `Promise<Root>`.
+Per-call settings override defaults for that call except for additive denies
+and assertions.
 
-type RootDefaults = {
-  allowDrvfsRenameRecovery?: boolean; // default false
-  assertBeforeMutation?: () => void; // synchronous caller authority check at mutation dispatch
-  durable?: boolean;               // fsync write/create/writeJson/createJson/append/copyIn; default true
-  hardlinks?: "reject" | "allow";  // refuse files with nlink > 1 on read; defaults to "reject"
-  denyMutations?: DenyMutationPolicy; // absolute paths/prefixes mutation methods may not change
-  maxBytes?: number;               // refuse reads larger than this many bytes; defaults to 16 MiB
-  mkdir?: boolean;                 // create missing parent dirs on write/openWritable/append; default true
-  mode?: number;                   // requested file mode; per-call override available
-  renameIdentity?: "strict" | "verify-content-with-lock"; // default "strict"
-  symlinks?: "reject" | "follow-within-root" | "follow-parents-within-root"; // read policy
-  mutationSymlinks?: "reject" | "follow-parents-within-root"; // opt-in mutation policy
-};
+| Default | Initial value | Effect |
+| --- | --- | --- |
+| `symlinks`, `hardlinks` | `"reject"` | [Read policy](security-model.md#symlinks-read-side). Set `hardlinks: "allow"` only when other names are acceptable. |
+| `maxBytes` | 16 MiB on reads | An explicit Root cap also limits streamed creates and imports. |
+| `mutationSymlinks` | Operation-specific | Independent of reads. Use `"reject"` for uniform rejection. |
+| `denyMutations` | None | Combine absolute `paths` and subtree `prefixes` with per-call denies. |
+| `assertBeforeMutation` | None | Run the Root check before the call's check. |
+| `mkdir` | True | Create missing parents for writes, imports, append and writable opens. |
+| `mode` | New files `0o600` | Replacement inherits existing permissions unless overridden. |
+| `durable` | True | Sync writes, creates, JSON variants, appends and imports. |
+| `renameIdentity` | `"strict"` | [FUSE compatibility](writing.md#fuse-mounts-and-unstable-inode-numbers) for buffered `write` and `writeJson`. |
+| `allowDrvfsRenameRecovery` | False | Review the [DrvFS exception](atomic.md#drvfs-hidden-rename-recovery). |
 
-type DenyMutationPolicy = {
-  paths?: readonly string[];
-  prefixes?: readonly string[];
-};
-```
+`maxBytes` accepts nonnegative safe integers or `Infinity`. Zero permits empty
+input only. An omitted or undefined call cap preserves the Root default.
 
-`root()` resolves the directory through the real filesystem. A symlinked input becomes the canonical path; a non-existent root throws `FsSafeError` with code `not-found`, and malformed or non-directory roots throw `invalid-path`.
+## Failure semantics
 
-The root directory is pinned with exact bigint device/inode identities. A changed root rejects subsequent operations; an unknown Windows identity that remains unverifiable after bounded reinspection rejects construction with `path-mismatch`.
-
-`defaults` apply to every method on the returned handle. Per-call options on individual methods override the defaults for that call only, except `denyMutations` and `assertBeforeMutation`: deny entries are merged, and the root assertion runs before the per-call assertion. A call cannot clear either root-level restriction.
-
-Every `maxBytes` value must be a non-negative safe integer or positive `Infinity`. Zero is an active zero-byte cap; `Infinity` explicitly disables the cap. An omitted or explicitly `undefined` per-call value preserves the configured Root default instead of clearing it.
+A missing root gives `not-found`. A malformed path or non-directory gives
+`invalid-path`. A symlinked root resolves to its canonical directory. Exact
+device and inode identify it. Replacement, or persistent unknown Windows
+identity after reinspection, gives `path-mismatch`. Check for `FsSafeError`
+before branching on [codes](errors.md#code-reference). Parsing, callbacks
+and I/O can throw other values. A late failure can leave changes in place.
 
 ## The `Root` interface
 
-Use relative paths within the root. See the [DrvFS recovery exception](atomic.md#drvfs-hidden-rename-recovery) before enabling `allowDrvfsRenameRecovery`.
+```ts
+fs.rootDir       // absolute lexical spelling of the configured directory
+fs.rootReal      // its canonical real path (after symlink resolution)
+fs.rootWithSep   // rootReal with a trailing separator, for prefix comparisons
+fs.defaults      // the RootDefaults you passed
+```
+
+The path properties are readonly metadata. Each Root retains the canonical
+directory and exact identity admitted when it was created; changing object
+properties is not a supported way to retarget it. Create another Root to use a
+different directory. The `defaults` reference is readonly, while the supplied
+object's option values remain live for later calls.
 
 Explicit path, data, and copy-source arguments select the operation. Properties
 with those names in an options object do not replace them; a supplied source
@@ -80,18 +92,22 @@ budget on this handle.
 `open()`, `read()`, and `openWritable()` results include
 `containment: "best-effort"`. The field reports the mechanism used; see the
 [security model](security-model.md#containment-guarantees-by-platform).
+Absolute reads must resolve inside. `readAbsolute` and `reader` accept either
+the configured spelling (including a link or junction) or the canonical root.
+Windows case variants require the same directory identity. Absolute `~`
+components are literal. Relative `~/file` expands home and must remain inside.
+Use `./~/file` for a literal name.
 
-The read methods also accept an absolute spelling that already resolves inside
-the root. `readAbsolute()` and `reader()` make that intent explicit and accept
-both the configured root spelling and its canonical real path when the Root was
-created through a directory symlink or Windows junction. An absolute path
-outside the root is still rejected. On Windows, alternate casing is accepted
-only when the differently cased Root prefix has the Root's exact directory
-identity; the operation then continues under the trusted Root spelling.
-Absolute paths keep literal `~` components: `readAbsolute("/srv/root/~/file")`
-reads that entry under the root, without expanding the user's home directory.
-Relative `~/file` inputs still expand the home directory and must remain inside
-the Root; use `./~/file` for a literal relative `~` directory.
+With `"follow-within-root"`, a later `..` applies to the resolved link target.
+Default policy rejects links even if lexical normalization would hide them.
+Both link policies support `"follow-parents-within-root"` independently.
+It permits contained parent aliases and rejects a final link, even dangling
+or entering through an absolute alias. No separate preflight is needed.
+[Write-side checks](security-model.md#symlinks-write-side) and mutation are
+separate operations. A hostile peer can swap a parent before a JavaScript
+mutation and cause an outside effect before detection. Use OS isolation.
+
+Text helpers default to UTF-8. Set `encoding` per call.
 
 ### Writes
 
@@ -109,12 +125,38 @@ fs.mkdir(rel, options?)                  // mkdir -p (creates missing parents)
 fs.ensureRoot(options?)                  // checks the root itself, takes no path
 ```
 
-Mutation options control parent creation, modes, durability, and publication.
-`write`, `create`, `append`, `writeJson`, `createJson`, and `copyIn` inherit
-`durable` from Root defaults (normally `true`); `false` skips synchronization
-without changing publication or identity checks. See [write options](writing.md#write-options)
-for precedence and platform behavior, and [append](writing.md#write-verbs)
-for newline handling and creation modes.
+See [write options](writing.md#write-options) for visibility, modes and sync.
+Buffered `create` and `createJson` support [atomic publication](writing.md#atomic-buffered-creation).
+Only those calls and [streamed create](writing.md#streamed-creation) accept
+`durable: "file"`. `write` and `writeJson` take booleans even with `overwrite: false`.
+
+[openWritable](writing.md#openwritable-for-streaming) defaults to `writeMode: "replace"`.
+That truncates an existing file before returning its handle. Choose `"update"`
+to keep existing contents or `"append"` to add to the end. Close the handle.
+
+`remove` leaves nonempty directories unless recursive.
+Recursive removal is incremental and defaults to filesystem order, 100,000
+entries and depth 64.
+
+Root operations that choose a new destination reject a leading Windows
+drive-relative spelling such as `C:name` on every platform. This applies to
+`write`, `create`, `append`, `openWritable`, `mkdir`, `copyIn`, and the
+destination argument of `move`. In particular, `copyIn(path.basename(source),
+source)` can reject a legal POSIX basename such as `c:photo.png`; callers that
+derive portable destination names from host files must sanitize or map that
+basename first.
+
+On Windows, every Root pathname admission also rejects NTFS alternate-data-stream
+and directory-index aliases: relative names containing `:`, or absolute names
+with a colon beyond the single rooted drive designator, fail with
+`invalid-path` before filesystem access. This includes spellings such as
+`file:stream`, `dir::$INDEX_ALLOCATION`, and `dir:$I30:$INDEX_ALLOCATION`.
+Rooted drive, UNC, and extended-drive paths keep their existing handling, and
+the separate device/network policies remain in force. Ordinary colon-bearing
+names remain valid on POSIX where the operation's existing drive-relative rule
+does not otherwise reject them.
+
+### Directory access for migrations
 
 `mkdir`, `ensureRoot`, `create`, and `createJson` accept `private: true`; see
 [Creation](creation.md) for permission checks and native requirements.
@@ -167,39 +209,6 @@ destination without modifying it.
 No-replace publication protects an existing destination name; it does not
 provide a namespace lock or source-identity compare-and-swap. A detected identity change after publication
 is reported as an error, and the destination is preserved for inspection.
-Buffered `create` and `createJson` support [atomic publication](writing.md#atomic-buffered-creation)
-and `durable: "file"`; `create` also supports [streamed input](writing.md#streamed-creation).
-
-`copyIn` accepts a trusted absolute path or another Root as its source, with
-byte limits, cloning, cancellation, and publication receipts. See the complete
-[copy contract](writing.md#write-verbs); a rejected copy
-can still leave a completed destination after publication.
-
-Root operations that choose a new destination reject a leading Windows
-drive-relative spelling such as `C:name` on every platform. This applies to
-`write`, `create`, `append`, `openWritable`, `mkdir`, `copyIn`, and the
-destination argument of `move`. In particular, `copyIn(path.basename(source),
-source)` can reject a legal POSIX basename such as `c:photo.png`; callers that
-derive portable destination names from host files must sanitize or map that
-basename first.
-
-On Windows, every Root pathname admission also rejects NTFS alternate-data-stream
-and directory-index aliases: relative names containing `:`, or absolute names
-with a colon beyond the single rooted drive designator, fail with
-`invalid-path` before filesystem access. This includes spellings such as
-`file:stream`, `dir::$INDEX_ALLOCATION`, and `dir:$I30:$INDEX_ALLOCATION`.
-Rooted drive, UNC, and extended-drive paths keep their existing handling, and
-the separate device/network policies remain in force. Ordinary colon-bearing
-names remain valid on POSIX where the operation's existing drive-relative rule
-does not otherwise reject them.
-
-`openWritable` opens a writable file with options `mode?: number` and `writeMode?: "replace" | "append" | "update"`. `replace` truncates existing files and is the default; `update` keeps existing contents. Before truncation or handle return, descriptor and pathname identities are compared with lossless bigint metadata; persistently unknown Windows identities fail closed. The returned `stat` remains an ordinary numeric Node `Stats` object. Use it for streaming output. Prefer `await using` for cleanup.
-
-`remove` leaves non-empty directories unchanged unless `recursive: true`.
-Recursive removal defaults to filesystem order, `maxEntries: 100_000`, and
-`maxDepth: 64`. It is incremental: budget, cancellation, policy, or identity
-failures can leave a partially removed tree. See [removal](writing.md#write-verbs)
-for ordering, symlink, and failure semantics.
 
 ### Live mutation authority
 
@@ -253,9 +262,16 @@ For `openWritable()`, the callback covers the library's parent creation,
 exclusive creation, and truncation. The returned raw `FileHandle` belongs to
 the caller, which must check authority before its own later writes.
 
-All mutation methods accept `denyMutations?: { paths?: string[]; prefixes?: string[] }`. Entries must be absolute paths. `paths` blocks those exact paths; `prefixes` blocks those paths and their descendants. fs-safe preserves path strings exactly and canonicalizes through existing ancestors before comparing, so a symlinked ancestor to a denied location is still denied. Missing suffixes also match prospective case and canonical Unicode normalization aliases: case-folding and Unicode NFC/NFD-equivalent spellings cannot bypass a denied path or prefix. A read-only observation of the existing parent can establish that ASCII case variants are distinct. Admission never creates temporary probe files or directories. If sensitivity cannot be established (including empty or unreadable parents, future directories, and Unicode normalization), equivalent suffixes are denied conservatively, even on a filesystem that would allow distinct names. Distinct existing canonical ancestors and unrelated names remain distinct. Observations are local to each synchronous policy check and are refreshed after callbacks or mutations. This conservative fallback does not model other filesystem-specific equivalences, such as HFS+ ignorable formatting characters.
+### Denying paths
 
-Denied mutations throw `FsSafeError` with code `denied-path`. Use this for caller-specific sensitive paths, not as a replacement for the root boundary, symlink, or hardlink checks.
+`denyMutations` gives `denied-path` on a match. [Deny rules](writing.md#denying-mutations)
+preserve spelling and canonicalize existing ancestors. For missing suffixes,
+case and NFC/NFD equivalents match conservatively. Read-only observation can
+distinguish ASCII variants in an existing parent. No probe files are created.
+Empty, unreadable or future parents may therefore block distinct names.
+Existing distinct canonical ancestors stay distinct. Checks refresh after
+callbacks and mutations. Filesystem-specific equivalents such as HFS+ ignorable
+formatting characters fall outside this rule.
 
 `move()` snapshots its merged default and per-call mutation policy before
 asynchronous preparation. Later changes to the original policy objects or arrays
@@ -320,75 +336,3 @@ new destination name is subject to the portable guard.
 
 See [native mode selection](native-helper.md#modes) for fallback behavior and
 [native-only operations](native.md#what-needs-the-native-binding).
-
-## Properties
-
-```ts
-fs.rootDir       // absolute lexical spelling of the configured directory
-fs.rootReal      // its canonical real path (after symlink resolution)
-fs.rootWithSep   // rootReal with a trailing separator, for prefix comparisons
-fs.defaults      // the RootDefaults you passed
-```
-
-The path properties are readonly metadata. Each Root retains the canonical
-directory and exact identity admitted when it was created; changing object
-properties is not a supported way to retarget it. Create another Root to use a
-different directory. The `defaults` reference is readonly, while the supplied
-object's option values remain live for later calls.
-
-## Failure semantics
-
-Check for `FsSafeError` before branching on a [code](errors.md#code-reference).
-JSON parsing, callbacks, and filesystem operations can throw other errors.
-
-## Defaults vs per-call options
-
-Defaults reduce repetition; per-call options handle exceptions:
-
-```ts
-const fs = await root("/srv/workspace", {
-  symlinks: "reject",
-  hardlinks: "reject",
-  mkdir: true,
-});
-
-// Default: symlinks rejected.
-await fs.readText("config.toml");
-
-// One specific path needs to follow a symlink that lands inside the root.
-await fs.readText("links/current.log", { symlinks: "follow-within-root" });
-```
-
-With `follow-within-root`, parent components after a symlink are applied to the
-symlink's resolved target. Reads use that checked canonical path, including
-after home expansion and through `readAbsolute` and `reader`; the default policy still rejects a symlink
-even when a later `..` would hide it in a purely lexical normalization.
-
-Use `follow-parents-within-root` when directory aliases are allowed but a final
-file symlink should fail. Set each policy at the root to share that contract
-between reads and mutations:
-
-```ts
-const workspace = await root("/srv/workspace", {
-  symlinks: "follow-parents-within-root",
-  mutationSymlinks: "follow-parents-within-root",
-});
-await workspace.readText("directory-alias/notes.txt");
-await workspace.write("directory-alias/notes.txt", "updated\n");
-```
-
-The library uses the resolved parent for the operation and checks the final
-component again before publication or removal. These checks preserve the existing
-[platform containment guarantees](security-model.md#symlinks-write-side);
-they do not make check-and-rename atomic against another process. Callers do not
-need a separate `realpath()` or final `lstat()` preflight.
-
-For methods that accept absolute paths, the same final-component rule applies
-when a path enters the root through an alias outside its lexical spelling. A directory alias may
-lead to a regular file inside the root; an absolute final file or directory
-symlink is rejected before its canonical target replaces the original path.
-
-Text helpers default to UTF-8. Pass `encoding` per call to `readText`, `readJson`, `write`, `create`, or `append` when you need another encoding.
-
-For examples, see [read callbacks](reading.md#readabsolute-and-reader) and
-[create-only writes](writing.md#write-verbs).
