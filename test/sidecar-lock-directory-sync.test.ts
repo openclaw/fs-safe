@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { acquireFileLock, acquireFileLockSync, createFileLockManager } from "../src/file-lock.js";
+import { getNativeBinding } from "../src/native.js";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { root } from "../src/root.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
@@ -184,10 +185,10 @@ it.each([false, true])("exits during the async flush without publishing a lock (
   expect(fs.readdirSync(directory)).toEqual([expect.stringMatching(/^\.fs-safe-lock-.*\.tmp$/)]);
 });
 
-it.runIf(process.platform === "darwin").each(kinds)("orders native barriers around %s publication", async kind => {
-  const { getNativeBinding } = await import("../src/native.js");
-  const binding = getNativeBinding();
-  if (!binding?.flushDarwinSync || !binding.flushDarwin) return;
+const binding = process.platform === "darwin" ? getNativeBinding() : undefined;
+const itWithBarriers = it.runIf(binding?.flushDarwin && binding.flushDarwinSync);
+
+itWithBarriers.each(kinds)("orders native barriers around %s publication", async kind => {
   const directory = await tempRoot("fs-safe-barriers-");
   const target = path.join(directory, "state");
   const events: unknown[] = [];
@@ -195,8 +196,8 @@ it.runIf(process.platform === "darwin").each(kinds)("orders native barriers arou
     events.push([async, fs.fstatSync(fd).isDirectory(), fs.existsSync(target + ".lock"), full]);
     return true;
   };
-  vi.spyOn(binding, "flushDarwinSync").mockImplementation((fd, full) => record(false, fd, full));
-  vi.spyOn(binding, "flushDarwin").mockImplementation(async (fd, full) => record(true, fd, full));
+  vi.spyOn(binding!, "flushDarwinSync").mockImplementation((fd, full) => record(false, fd, full));
+  vi.spyOn(binding!, "flushDarwin").mockImplementation(async (fd, full) => record(true, fd, full));
   const options = { payload: () => ({}), lockRoot: kind.startsWith("root") ? await root(directory) : undefined };
   const async = kind.endsWith("async");
   const owner = async ? await acquireFileLock(target, options) : acquireFileLockSync(target, options);
@@ -204,15 +205,12 @@ it.runIf(process.platform === "darwin").each(kinds)("orders native barriers arou
   finally { await owner.release(); }
 });
 
-it.runIf(process.platform === "darwin").each(["EPERM", "plain"])(
+itWithBarriers.each(["EPERM", "plain"])(
   "propagates a failed full lock file flush after %s directory sync", async outcome => {
-    const { getNativeBinding } = await import("../src/native.js");
-    const binding = getNativeBinding();
-    if (!binding?.flushDarwinSync) return;
     const directory = await tempRoot("fs-safe-lock-fallback-");
     const failure = Object.assign(new Error("full flush failed"), { code: "EIO" });
     const calls: boolean[] = [];
-    vi.spyOn(binding, "flushDarwinSync").mockImplementation((fd, full) => {
+    vi.spyOn(binding!, "flushDarwinSync").mockImplementation((fd, full) => {
       calls.push(full);
       if (full) throw failure;
       if (fs.fstatSync(fd).isFile()) return true;
