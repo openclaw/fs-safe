@@ -1,7 +1,7 @@
 import type { DirectoryReceipt } from "./directory-durability.js";
 import { assertDarwinCreationAcl, assertPrivateCreationFile } from "./creation-boundary.js";
 import { requireNativeBinding } from "./native.js";
-import { syncFile, syncFileBestEffort } from "./file-sync.js";
+import { syncFile, syncFileBestEffort, syncPublicationParent } from "./file-sync.js";
 import { randomUUID } from "node:crypto";
 import fs, { type BigIntStats, type Stats } from "node:fs";
 import path from "node:path";
@@ -102,6 +102,7 @@ class NativeStagedFile implements StagedFile {
     await using staged = await NativeStagedFile.create({
       binding, parentFd, closeParentFd, directory, mode: params.mode, sync: params.sync,
       allowDrvfsRenameRecovery: params.allowDrvfsRenameRecovery,
+      flush: process.platform === "darwin" && !params.strictFileSync ? binding.flushDarwin : undefined,
       // Public staging uses portable names; existing POSIX writes accept literal names.
       portableNames: false, assertBeforeMutation: params.assertBeforeMutation,
       name: exclusive ? params.basename : undefined, strictFileSync: params.strictFileSync,
@@ -265,7 +266,7 @@ class NativeStagedFile implements StagedFile {
       if (!copied) await writePinnedInput(fd, input, maxBytes, assertBeforeMutation);
       if (input.kind === "file") restoreCopyMetadata(fd, input.metadata);
       if (this.#verifyMode) this.#assertStagePermissions(fd);
-      if (this.#owner.sync !== false) await (this.#owner.strictFileSync ? syncFile(fd) : syncFileBestEffort(fd));
+      if (this.#owner.sync !== false) await (this.#owner.strictFileSync ? syncFile(fd) : syncFileBestEffort(fd, this.#owner.flush));
       const stat = fs.fstatSync(fd, { bigint: true });
       this.#receipt = createStagedFileReceipt(this.#owner.directory, this.#owner.name, stat);
       this.#assertCurrent();
@@ -373,9 +374,9 @@ class NativeStagedFile implements StagedFile {
     if (this.#owner.sync === false) return verify();
     return Promise.resolve().then(async () => {
       if ((this.#owner.mode & 0o600) !== 0o600 || (stagedMode & ~this.#owner.mode) !== 0) {
-        await (this.#owner.strictFileSync ? syncFile(fd) : syncFileBestEffort(fd));
+        await (this.#owner.strictFileSync ? syncFile(fd) : syncFileBestEffort(fd, this.#owner.flush));
       }
-      await syncFileBestEffort(this.#owner.parentFd);
+      await syncPublicationParent(this.#owner.parentFd, fd, this.#owner.flush);
       return verify();
     });
   }

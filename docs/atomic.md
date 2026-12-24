@@ -19,6 +19,13 @@ the complete file over the destination. Permission changes use verified
 descriptors. With `syncTempFile`, the file sync precedes rename. With
 `syncParentDir`, the parent directory sync follows it.
 
+With both file and parent synchronization enabled, native macOS uses the
+[ordered file write and full directory flush](writing.md) for sibling renames.
+The content-verification policy keeps its full staging flush because verification
+can adopt another descriptor. Adapters keep their own sync calls. A full flush failure can
+surface after rename, including a retained-file flush if the parent cannot be
+synced. Copy fallback still syncs the destination file itself.
+
 On POSIX, non-durable asynchronous writes using Node inspect the staged file's
 complete permission bits with their final identity check and skip a redundant
 mode change when they already match. A restrictive umask or differing special

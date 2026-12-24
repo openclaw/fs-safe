@@ -124,7 +124,10 @@ class PinnedDirectoryImpl implements PinnedDirectory {
   readonly #label: string;
   #closed = false;
 
-  constructor(handle: FileHandle, receipt: DirectoryReceipt, label: string) {
+  readonly #flush?: (fd: number) => Promise<void>;
+
+  constructor(handle: FileHandle, receipt: DirectoryReceipt, label: string, flush?: (fd: number) => Promise<void>) {
+    this.#flush = flush;
     this.#handle = handle;
     this.#authority = receipt;
     this.receipt = copyRetainedDirectoryReceipt(receipt);
@@ -141,7 +144,8 @@ class PinnedDirectoryImpl implements PinnedDirectory {
   async sync(): Promise<DirectorySyncOutcome> {
     await this.assertCurrent();
     try {
-      await this.#handle.sync();
+      if (this.#flush) await this.#flush(this.#handle.fd);
+      else await this.#handle.sync();
     } catch (error) {
       if (!isWindowsDirectorySyncUnsupported(error)) {
         throw error;
@@ -162,9 +166,17 @@ class PinnedDirectoryImpl implements PinnedDirectory {
   }
 }
 
-export async function pinDirectory(
+export function pinDirectory(
   directory: string | DirectoryReceipt<Stats | BigIntStats>,
   options: { label?: string } = {},
+): Promise<PinnedDirectory> {
+  return pinDirectoryForSync(directory, options);
+}
+
+export async function pinDirectoryForSync(
+  directory: string | DirectoryReceipt<Stats | BigIntStats>,
+  options: { label?: string },
+  flush?: (fd: number) => Promise<void>,
 ): Promise<PinnedDirectory> {
   const label = options.label ?? "directory";
   const receipt =
@@ -175,7 +187,7 @@ export async function pinDirectory(
   const handle = await fs.open(pathForWindowsFilesystem(receipt.path), directoryOpenFlags());
   try {
     await assertOpenDirectoryCurrent(handle, receipt, label);
-    return new PinnedDirectoryImpl(handle, receipt, label);
+    return new PinnedDirectoryImpl(handle, receipt, label, flush);
   } catch (error) {
     await handle.close().catch(() => undefined);
     throw error;
@@ -214,6 +226,14 @@ export function syncDirectorySync(
   directory: string | DirectoryReceipt<Stats | BigIntStats>,
   options: { label?: string } = {},
 ): DirectorySyncOutcome {
+  return syncDirectoryDescriptorSync(directory, options, fd => fsSync.fsyncSync(fd));
+}
+
+export function syncDirectoryDescriptorSync(
+  directory: string | DirectoryReceipt<Stats | BigIntStats>,
+  options: { label?: string },
+  flush: (fd: number) => void,
+): DirectorySyncOutcome {
   const label = options.label ?? "directory";
   const receipt =
     typeof directory === "string"
@@ -235,7 +255,7 @@ export function syncDirectorySync(
     assertOpenDirectoryIdentity(descriptor, receipt, label);
     assertDirectoryReceiptCurrentSync(receipt, label);
     try {
-      fsSync.fsyncSync(descriptor);
+      flush(descriptor);
     } catch (error) {
       if (!isWindowsDirectorySyncUnsupported(error)) {
         throw error;

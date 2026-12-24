@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -409,6 +410,7 @@ describe.each(modes)("streamed Root.create authority snapshot (native %s)", (mod
       else delete options.signal;
       controller.abort(failure);
     };
+    routeDarwinFlushToNode();
     const sync = fsSync.fsyncSync;
     vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => { sync(fd); revoke(fd); });
     const syncDescriptor = fsSync.fsync;

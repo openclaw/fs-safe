@@ -1,3 +1,4 @@
+import { routeDarwinFlushToNode } from "./helpers/darwin-flush.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -54,6 +55,7 @@ async function expectCompleteTarget(directory: string, input: Input) {
 function failSync(kind: "file" | "directory", failure: Error, beforeFailure?: () => void) {
   const matches = (fd: number) => kind === "file"
     ? fsSync.fstatSync(fd).isFile() : fsSync.fstatSync(fd).isDirectory();
+  routeDarwinFlushToNode();
   const sync = fsSync.fsyncSync;
   vi.spyOn(fsSync, "fsyncSync").mockImplementation(fd => {
     if (matches(fd)) { beforeFailure?.(); throw failure; }

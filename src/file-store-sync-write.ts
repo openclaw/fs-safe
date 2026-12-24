@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import fs, { type BigIntStats } from "node:fs";
 import path from "node:path";
 import { rejectPrivateDirectoryPreservation } from "./directory-mode-options.js";
-import { syncDirectorySync } from "./directory-durability.js";
+import { darwinFlush } from "./file-sync.js";
+import { syncDirectoryDescriptorSync } from "./directory-durability.js";
 import { createDirectoryReceiptFromIdentity } from "./directory-receipt.js";
 import { FsSafeError } from "./errors.js";
 import {
@@ -114,7 +115,9 @@ export function writeFileSyncAtomic(params: {
     }));
     owner.adopt(temp);
     // Preserve the store's strict fsync errors; the generic temp helper tolerates EPERM.
-    if (params.durable) fs.fsyncSync(temp.file.fd);
+    const flush = params.durable && temp.identity.dev === parentGuard.exactStat.dev ? darwinFlush() : undefined;
+    if (flush) flush.sync(temp.file.fd, false);
+    else if (params.durable) fs.fsyncSync(temp.file.fd);
     verifyStoreFile(temp.file.fd, owner.identity, tempPath);
     assertSyncStoreDirectoryReceipt(parentGuard);
     if (params.allowDrvfsRenameRecovery === true) runSync(owner.prepareRecovery(params.content, parentGuard.dir));
@@ -136,11 +139,14 @@ export function writeFileSyncAtomic(params: {
     }
     assertSyncStoreDirectoryReceipt(parentGuard);
     if (params.durable) {
-      syncDirectorySync(createDirectoryReceiptFromIdentity(
+      syncDirectoryDescriptorSync(createDirectoryReceiptFromIdentity(
         parentGuard.dir,
         parentGuard.realPath,
         parentGuard.exactStat,
-      ), { label: "store parent" });
+      ), { label: "store parent" }, fd => {
+        if (!flush) fs.fsyncSync(fd);
+        else if (!flush.sync(fd, true)) flush.sync(temp.file.fd, true);
+      });
     }
     assertSyncStoreDirectoryReceipt(parentGuard);
     return filePath;

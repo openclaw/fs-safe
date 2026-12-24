@@ -1,3 +1,4 @@
+import { getNativeBinding } from "../src/native.js";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -26,6 +27,8 @@ afterEach(() => vi.restoreAllMocks());
 
 async function countSyncs(write: () => Promise<unknown>) {
   const sync = vi.fn(async () => {});
+  const binding = process.platform === "darwin" ? getNativeBinding() : undefined;
+  if (binding?.flushDarwin) vi.spyOn(binding, "flushDarwin").mockImplementation(async () => { await sync(); return true; });
   const open = fs.open.bind(fs);
   const spy = vi.spyOn(fs, "open").mockImplementation(async (...args) =>
     bindHandle(await open(...args), { sync }));

@@ -224,3 +224,22 @@ describe.skipIf(process.platform === "win32")("guest NFS publication", () => {
     expect(await fs.readdir(root)).toEqual([]);
   });
 });
+
+it.skipIf(process.platform === "win32").each([true, false])(
+  "flushes each Linux rename parent once (same=%s)", async same => {
+    const root = await tempRoot("fs-safe-guest-rename-");
+    await fs.mkdir(path.join(root, "other"));
+    await fs.writeFile(path.join(root, "file"), "content");
+    const output = guestSuccess(["rename", root, "", "file", root, same ? "" : "other", "moved", "0"], "", [
+      "sys.platform = 'linux'",
+      "sync = os.fsync",
+      "def record(fd):",
+      "    print(os.fstat(fd).st_ino)",
+      "    sync(fd)",
+      "os.fsync = record",
+    ].join("\n"));
+    const parents = same ? [root] : [path.join(root, "other"), root];
+    expect(output.toString().trim().split("\n")).toEqual(await Promise.all(parents.map(async dir =>
+      String((await fs.stat(dir, { bigint: true })).ino))));
+  },
+);

@@ -1,5 +1,24 @@
+import { getNativeBinding } from "./native.js";
+import type { NativeBinding } from "./native-binding.js";
 import fs from "node:fs";
 import type { FileHandle } from "node:fs/promises";
+
+export function darwinFlush() {
+  const binding = process.platform === "darwin" ? getNativeBinding() : undefined;
+  if (binding?.flushDarwin && binding.flushDarwinSync) {
+    return { async: binding.flushDarwin, sync: binding.flushDarwinSync };
+  }
+}
+
+export async function syncPublicationParent(parent: number, file: number, flush: NativeBinding["flushDarwin"]) {
+  if (!flush) return syncFileBestEffort(parent);
+  try {
+    if (await flush(parent, true)) return;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== "EPERM") throw error;
+  }
+  await syncFileBestEffort(file, flush, true);
+}
 
 export function syncFile(handle: Pick<FileHandle, "sync"> | number): Promise<void> {
   return typeof handle === "number"
@@ -7,9 +26,12 @@ export function syncFile(handle: Pick<FileHandle, "sync"> | number): Promise<voi
     : handle.sync();
 }
 
-export async function syncFileBestEffort(handle: Pick<FileHandle, "sync"> | number): Promise<void> {
+export async function syncFileBestEffort(
+  handle: Pick<FileHandle, "sync"> | number, flush?: NativeBinding["flushDarwin"], full = false,
+): Promise<void> {
   try {
-    await syncFile(handle);
+    if (flush && typeof handle === "number") await flush(handle, full);
+    else await syncFile(handle);
   } catch (error) {
     if ((error as NodeJS.ErrnoException | undefined)?.code !== "EPERM") throw error;
   }
