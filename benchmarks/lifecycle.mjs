@@ -5,6 +5,26 @@ import JSZip from "jszip";
 import { create as createTar } from "tar";
 import { applyBenchmarkPrivateWindowsAcl } from "./windows-private-directory.mjs";
 
+function verifyTree(directory, files, fixtureDirectories = []) {
+  const directories = new Set(fixtureDirectories);
+  for (const name of files.keys()) {
+    for (let parent = path.posix.dirname(name); parent !== "."; parent = path.posix.dirname(parent)) {
+      directories.add(parent);
+    }
+  }
+  const entries = fs.readdirSync(directory, { recursive: true, withFileTypes: true });
+  assert.equal(entries.length, directories.size + files.size, "Unexpected output entry count");
+  for (const entry of entries) {
+    const filename = path.join(entry.parentPath, entry.name);
+    const name = path.relative(directory, filename).split(path.sep).join("/");
+    if (directories.has(name)) assert(entry.isDirectory(), name);
+    else {
+      assert(entry.isFile() && files.has(name), name);
+      assert.deepEqual(fs.readFileSync(filename), files.get(name), name);
+    }
+  }
+}
+
 export async function workloads(api, workspace, args) {
   applyBenchmarkPrivateWindowsAcl(api, workspace);
   const root = await api.root(workspace);
@@ -102,12 +122,10 @@ export async function workloads(api, workspace, args) {
     const backend = api.probeTreeClone(workspace);
     if (backend) await api.createCloneSource(source);
     else fs.mkdirSync(source);
-    fs.mkdirSync(path.join(source, "empty"));
+    const directories = shape === "mixed" ? ["empty", "nested"] : ["empty"];
+    for (const name of directories) fs.mkdirSync(path.join(source, name));
     const files = new Map();
-    if (shape === "mixed") {
-      fs.mkdirSync(path.join(source, "nested"));
-      files.set("payload", Buffer.alloc(1024 * 1024, 0x5a));
-    }
+    if (shape === "mixed") files.set("payload", Buffer.alloc(1024 * 1024, 0x5a));
     for (let i = 0; shape !== "empty" && i < args["copy-files"]; i++) {
       const name = shape === "nested" ? `directory-${i}/file`
         : shape === "mixed" && i % 2 ? `nested/file-${i}` : `file-${i}`;
@@ -121,11 +139,7 @@ export async function workloads(api, workspace, args) {
       if (clone === "always" && !backend) continue;
       add(name, () => api.copyTree(source, target, { clone, concurrency }), {
         iterations: 1,
-        verify: () => {
-          assert.deepEqual(fs.readdirSync(path.join(target, "empty")), []);
-          if (shape === "mixed") assert(fs.statSync(path.join(target, "nested")).isDirectory());
-          for (const [name, bytes] of files) assert.deepEqual(fs.readFileSync(path.join(target, name)), bytes);
-        },
+        verify: () => verifyTree(target, files, directories),
         after: () => fs.rmSync(target, { recursive: true, force: true }),
       });
     }
@@ -153,9 +167,7 @@ export async function workloads(api, workspace, args) {
     add(operation, () => api.extractArchive({ archivePath, destDir, durable: false }), {
       iterations: 1,
       before: () => fs.mkdirSync(destDir),
-      verify: () => {
-        for (const [name, bytes] of files) assert.deepEqual(fs.readFileSync(path.join(destDir, name)), bytes);
-      },
+      verify: () => verifyTree(destDir, files),
       after: () => fs.rmSync(destDir, { recursive: true, force: true }),
     });
   }
