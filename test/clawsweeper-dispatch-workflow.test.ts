@@ -118,7 +118,7 @@ async function executeExactReview(
         '  assert.equal(value("--request"), "POST");',
         '  assert.equal(value("--header"), "authorization: Bearer proof-oidc-token");',
         '  fs.writeFileSync(process.env.DISPATCH_CAPTURE, value("--data"));',
-        '  fs.writeFileSync(value("--output"), process.env.PROOF_HTTP_BODY || "{}");',
+        '  fs.writeFileSync(value("--output"), process.env.PROOF_HTTP_BODY || JSON.stringify({ ok: true, queued: true }));',
         '  process.stdout.write(process.env.PROOF_HTTP_STATUS || "202");',
         "}",
       ].join("\n"),
@@ -143,7 +143,10 @@ async function executeExactReview(
     expect(result.timedOut, `dispatch fixture timed out after ${fixtureTimeoutMs}ms (${result.status}/${result.signal}): ${result.stdout}\n${result.stderr}`).toBe(false);
     expect(result.error).toBeUndefined();
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(expectedStatus);
-    return JSON.parse(readFileSync(capturePath, "utf8")) as Record<string, unknown>;
+    return {
+      payload: JSON.parse(readFileSync(capturePath, "utf8")) as Record<string, unknown>,
+      stdout: result.stdout,
+    };
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -232,7 +235,7 @@ describe("ClawSweeper dispatch workflow", () => {
       updated_at: "2026-08-10T22:00:00Z",
       body: "proof body",
     };
-    const prPayload = await executeExactReview(
+    const { payload: prPayload } = await executeExactReview(
       run,
       { pull_request: pullRequest, label: { name: "proof: sufficient" } },
       {
@@ -274,7 +277,7 @@ describe("ClawSweeper dispatch workflow", () => {
       },
     });
 
-    const issuePayload = await executeExactReview(
+    const { payload: issuePayload } = await executeExactReview(
       run,
       { issue: { number: 446 } },
       {
@@ -303,15 +306,26 @@ describe("ClawSweeper dispatch workflow", () => {
     const environment = {
       TARGET_REPO: "openclaw/fs-safe", ITEM_NUMBER: "446", COMMENT_ID: "773", SOURCE_ACTION: "created",
     };
-    const payload = await executeExactReview(run, {}, environment);
+    const { payload, stdout } = await executeExactReview(run, {}, environment);
+    expect(stdout).toContain('"queued":true');
     expect(payload).toEqual({
       target_repo: "openclaw/fs-safe", item_number: 446, comment_id: 773,
       source_event: "issue_comment", source_action: "created",
     });
+    const declined = await executeExactReview(run, {}, {
+      ...environment, PROOF_HTTP_BODY: JSON.stringify({ ok: true, accepted: false, reason: "requester_not_authorized" }),
+    });
+    expect(declined.stdout).toContain("ClawSweeper intake declined");
+    expect(declined.stdout).toContain("requester_not_authorized");
+    expect(declined.stdout).not.toContain("Queued ClawSweeper");
+    const unsupported = await executeExactReview(run, {}, {
+      ...environment, PROOF_HTTP_STATUS: "422", PROOF_HTTP_BODY: JSON.stringify({ error: "private_target_unsupported" }),
+    }, 1);
+    expect(unsupported.stdout).toContain("hosted registry eligibility");
+    await executeExactReview(run, {}, { ...environment, PROOF_HTTP_BODY: "<html>unavailable</html>" }, 1);
     for (const [httpStatus, error, expectedStatus] of [
       ["401", "unauthorized", 1],
       ["404", "not_found", 1],
-      ["422", "private_target_unsupported", 0],
       ["422", "invalid_payload", 1],
       ["429", "rate_limited", 1],
       ["503", "unavailable", 1],
@@ -320,7 +334,7 @@ describe("ClawSweeper dispatch workflow", () => {
         ...environment, PROOF_HTTP_STATUS: httpStatus, PROOF_HTTP_BODY: JSON.stringify({ error }),
       }, expectedStatus);
     }
-  }, 7 * fixtureTimeoutMs + 1_000);
+  }, 9 * fixtureTimeoutMs + 1_000);
 
   behaviorIt("kills descendants holding pipes after the shell exits and reports a timeout", async () => {
     const directory = mkdtempSync(join(tmpdir(), "fs-safe-dispatch-watchdog-"));
