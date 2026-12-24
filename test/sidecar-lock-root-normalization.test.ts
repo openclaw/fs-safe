@@ -4,9 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureFsSafeNative } from "../src/native-config.js";
 import { root } from "../src/root.js";
 import { createSidecarLockManager } from "../src/sidecar-lock.js";
-import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
+import { allowWindowsFilesystemStalls, itPosix, useRealTempDirs } from "./helpers/vitest.js";
 
 const { tempRoot } = useRealTempDirs();
+allowWindowsFilesystemStalls();
 afterEach(() => {
   vi.restoreAllMocks();
   configureFsSafeNative({ mode: "auto" });
