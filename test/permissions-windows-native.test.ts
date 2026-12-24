@@ -41,6 +41,24 @@ describe.runIf(process.platform === "win32" && !!native?.readOwnerAndDacl)("real
     __resetNativeLoaderForTest();
   });
 
+  it("reads a private file's owner and access flags without a command fallback", async () => {
+    const target = path.join(directory, "secret.json");
+    await fs.writeFile(target, "{}");
+    const exec = vi.fn(async () => { throw new Error("Unexpected command fallback"); });
+    await expect(inspectPathPermissions(target, { exec })).resolves.toMatchObject({
+      ok: true,
+      source: "windows-acl",
+      ownerTrusted: true,
+      ownerSid: expect.stringMatching(/^s-\d+-\d+(-\d+)+$/iu),
+      worldWritable: false,
+      groupWritable: false,
+      worldReadable: false,
+      groupReadable: false,
+    });
+    expect(exec).not.toHaveBeenCalled();
+    expect(await fs.readFile(target, "utf8")).toBe("{}");
+  });
+
   it.each([
     ["TrustedInstaller", installer, true, false],
     ["unrelated service", otherService, true, false],

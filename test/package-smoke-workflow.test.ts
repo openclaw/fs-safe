@@ -103,7 +103,7 @@ describe("required package consumer proof", () => {
     expect(consumer).toContain("run: ./scripts/check-windows-native-imports.ps1");
     expect(consumer).toContain("run: pnpm test test/pipe.test.ts test/native-worker-fd-ownership.test.ts test/windows-native-fd-bridge.test.ts");
     expect(consumer).toContain("run: pnpm test test/root-file-open-batch-sync.test.ts");
-    expect(consumer).toContain("run: pnpm test test/benchmark-windows-owner-caught-failure.test.ts");
+    expect(consumer).toContain("run: pnpm test test/permissions-windows-native.test.ts");
     expect(consumer).not.toContain("continue-on-error");
   });
 });
