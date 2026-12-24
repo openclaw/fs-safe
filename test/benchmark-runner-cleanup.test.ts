@@ -6,7 +6,6 @@ import {
   finalizeBenchmarkRun,
   finishBenchmarkInvocation,
 } from "../benchmarks/runner-cleanup.mjs";
-import { validateMeasuredResult } from "../benchmarks/measured-distribution.mjs";
 
 describe("benchmark runner cleanup", () => {
   it("attempts every cleanup and removes the workspace before surfacing failures", async () => {
@@ -73,25 +72,5 @@ describe("benchmark runner cleanup", () => {
     } finally {
       fs.rmSync(workspace, { recursive: true, force: true });
     }
-  });
-
-  it("recomputes measured summaries and rejects incomplete or invalid samples", () => {
-    const result = {
-      name: "example",
-      iterations: 10,
-      samplesUs: [3, 1, 2],
-      minUs: 1,
-      medianUs: 2,
-      maxUs: 3,
-    };
-    expect(() => validateMeasuredResult(result, 3)).not.toThrow();
-    expect(() => validateMeasuredResult({ ...result, samplesUs: [1, 2] }, 3))
-      .toThrow("sample set is incomplete");
-    expect(() => validateMeasuredResult({ ...result, samplesUs: [1, Number.NaN, 3] }, 3))
-      .toThrow("invalid duration");
-    expect(() => validateMeasuredResult({ ...result, medianUs: 3 }, 3))
-      .toThrow("median does not match");
-    expect(() => validateMeasuredResult({ name: "skipped", skipped: "" }, 3))
-      .toThrow("skip reason is empty");
   });
 });

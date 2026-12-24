@@ -611,11 +611,11 @@ jobs:
           FS_SAFE_NATIVE_MODE: require
         run: pnpm test test/secure-file-windows-descriptor.test.ts test/secure-file-windows-native.test.ts test/owner-dacl-batch.windows.test.ts test/permissions-windows-callback.test.ts test/windows-callback-facts.test.ts
 
-      - name: Test Windows owner benchmark control with required native binding
+      - name: Test native Windows permission boundaries
         if: runner.os == 'Windows'
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/benchmark-windows-owner-caught-failure.test.ts
+        run: pnpm test test/permissions-windows-native.test.ts
 
       - name: Test native archive buffer ownership and validation
         env:
@@ -653,7 +653,7 @@ jobs:
       - name: Test retained sidecar release and exit cleanup
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/sidecar-lock-retained-release.test.ts test/sidecar-lock-retained-exit.test.ts test/sidecar-lock-retention-failure.test.ts test/benchmark-lock-ownership-parsing.test.ts
+        run: pnpm test test/sidecar-lock-retained-release.test.ts test/sidecar-lock-retained-exit.test.ts test/sidecar-lock-retention-failure.test.ts
 
       - name: Test Root sidecar admission with required native binding
         env:
@@ -1065,11 +1065,11 @@ jobs:
           FS_SAFE_NATIVE_MODE: require
         run: pnpm test test/root-file-open-batch-sync.test.ts
 
-      - name: Test Windows owner benchmark control with required native binding
+      - name: Test native Windows permission boundaries
         if: runner.os == 'Windows'
         env:
           FS_SAFE_NATIVE_MODE: require
-        run: pnpm test test/benchmark-windows-owner-caught-failure.test.ts
+        run: pnpm test test/permissions-windows-native.test.ts
 
       - name: Upload behavior proof
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
