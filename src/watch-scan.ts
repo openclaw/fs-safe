@@ -3,7 +3,6 @@ import path from "node:path";
 import { isWindowsReservedDeviceName } from "./device-path.js";
 import { isNotFoundPathError } from "./path.js";
 import { FsSafeError } from "./errors.js";
-import { assertSynchronousCallbackResult } from "./mutation-authority.js";
 import { validatePinnedRelativePath } from "./pinned-operation.js";
 import { assertValidRootRelativePath, type RootContext } from "./root-context.js";
 import { pathStatFromStats, type RootDirectoryObservationGuard } from "./root-directory-list.js";
@@ -11,7 +10,7 @@ import type { RootDirectoryListingPaths } from "./root-directory-list-types.js";
 import { createSuppressedError } from "./suppressed-error.js";
 import type { DirEntry } from "./types.js";
 import type { WatchEntry, WatchOptions, WatchScope } from "./watch-types.js";
-import { watchObservation, type WatchObservation } from "./watch-probe.js";
+import { watchExcluded, watchObservation, type WatchObservation } from "./watch-probe.js";
 
 export type DirectoryIdentity = Readonly<{ dev: bigint; ino: bigint }>;
 export type WatchEntryAnchor = { directory: string; name: string; target?: DirectoryIdentity & { kind: WatchEntry["kind"] } };
@@ -108,13 +107,7 @@ export async function scanWatch(
     if (++result.scanned > options.maxEntries) throw new FsSafeError("too-large", "watch entry budget exceeded", { details: { operation: "scan" } });
   };
   const excluded = async (name: string, entry: DirEntry) => {
-    let value: boolean | undefined;
-    try {
-      value = options.exclude?.({ path: name, kind: kind(entry) });
-      assertSynchronousCallbackResult(value, "watch exclude");
-    } catch (cause) {
-      throw new FsSafeError("helper-failed", "watch exclusion callback failed", { cause, details: { operation: "callback" } });
-    }
+    const value = watchExcluded(options, { path: name, kind: kind(entry) });
     signal.throwIfAborted();
     if (value) {
       exclusions.set(name, kind(entry));

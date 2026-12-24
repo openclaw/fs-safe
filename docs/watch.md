@@ -258,6 +258,14 @@ checks. Windows native scans use short-lived handles to verify physical paths.
 All routes check Root and ancestor identity. The cost of listing follows
 changed directories. Metadata probes still scale with watched entries.
 
+Content activity on a file that `exclude` still excludes skips the scan too.
+Effects on other paths then wait for the next periodic check, in two cases: that
+file's content decides whether they are excluded, or one file is bind-mounted at
+two watched paths and only its excluded path is reported. Call `reconcile()`
+after writing such a file to apply them at once. The written file's own exclusion
+is checked right away. Creating, renaming, deleting or replacing an excluded
+file, or writing one that has several hard links, still triggers a full check.
+
 See [watch stress tests](testing.md#watch-stress-campaign) for transport scenarios.
 
 ## Seeded consumer-cache stress test

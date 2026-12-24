@@ -6,7 +6,8 @@ import { type RootDirectoryObservationGuard } from "./root-directory-list.js";
 import { watchRootCurrent as assertRootIdentityCurrent, watchResolve as resolvePathInRoot, watchGuard as createRootDirectoryObservationGuard, watchAssert as assertRootDirectoryObservationGuard, watchLookup as lookupRootDirectoryEntry, watchYield } from "./watch-io.js";
 import type { NativeWatchBatch } from "./watch-native.js";
 import type { WatchSnapshot } from "./watch-scan.js";
-import type { WatchChange, WatchScope } from "./watch-types.js";
+import { watchExcluded } from "./watch-probe.js";
+import type { WatchChange, WatchOptions, WatchScope } from "./watch-types.js";
 
 function below(parent: string, child: string): boolean {
   return parent === "" ? child !== "" : child.startsWith(parent + path.sep);
@@ -133,7 +134,7 @@ export function guardedHintChanges(
 export async function admittedNativeChanges(
   root: RootContext, scopes: readonly WatchScope[], before: WatchSnapshot | undefined,
   after: WatchSnapshot, batch: NativeWatchBatch, signal: AbortSignal, limit: number,
-  scheduling = false,
+  scheduling = false, options: Pick<WatchOptions, "exclude"> = {},
 ): Promise<WatchChange[] | undefined> {
   if (!nativeChanges(scopes, before, batch, limit, after)) return undefined;
   if (scheduling && !batch.hints.length) return undefined;
@@ -143,8 +144,8 @@ export async function admittedNativeChanges(
   for (const entries of [before?.targets, after.targets, after.directories]) for (const [name, identity] of entries ?? []) {
     candidates.set(name, identity); await checkpoint();
   }
+  const identities = new Map<bigint, Set<bigint>>();
   if (scheduling) {
-    const identities = new Map<bigint, Set<bigint>>();
     for (const { dev, ino } of candidates.values()) {
       await checkpoint();
       let inodes = identities.get(dev);
@@ -174,6 +175,20 @@ export async function admittedNativeChanges(
     signal.throwIfAborted();
     return guard;
   };
+  // Returns the last scan's record only while that file is still the same one-link excluded file.
+  const unchangedExcludedFile = async (directory: string, name: string) => {
+    const relative = directory ? path.join(directory, name) : name;
+    const observed = after.observations?.get(relative);
+    // A scope can spell a name differently from the listing that selects the same file.
+    if (after.excluded?.get(relative) !== "file" || observed?.nlink !== 1n || after.childPaths?.get(directory)?.has(name) === false) return;
+    const found = await lookupRootDirectoryEntry(root, await admittedParent(directory), name);
+    signal.throwIfAborted();
+    // A link or replacement made since the last scan can tie this file to a
+    // selected entry, so its recorded link count and identity are not enough.
+    if (!found?.entry.isFile || found.entry.nlink !== 1 || found.identity.dev !== observed.dev || found.identity.ino !== observed.ino ||
+      !watchExcluded(options, { path: relative, kind: "file" })) return;
+    return observed;
+  };
   if (scheduling) {
     // A sibling hint cannot hide a replaced scope anchor or its identity chain.
     for (const name of after.directories.keys()) {
@@ -184,6 +199,8 @@ export async function admittedNativeChanges(
       const anchor = after.scopeAnchors?.get(scope.path);
       if (!anchor) return undefined;
       if (!anchor.name) continue;
+      // An excluded file has no scope target, but the last scan still identified it.
+      if (!anchor.target && await unchangedExcludedFile(anchor.directory, anchor.name)) continue;
       const guard = await admittedParent(anchor.directory);
       const found = await lookupRootDirectoryEntry(root, guard, anchor.name);
       signal.throwIfAborted();
@@ -211,7 +228,9 @@ export async function admittedNativeChanges(
     let parent = hint.directory;
     const relative = parent ? path.join(parent, name) : name;
     if (excludedWatchPath(before, relative) || excludedWatchPath(after, relative)) {
-      if (scheduling) return undefined;
+      if (!scheduling) continue;
+      const observed = hint.event === "change" ? await unchangedExcludedFile(parent, name) : undefined;
+      if (!observed || identities.get(observed.dev)?.has(observed.ino)) return undefined;
       continue;
     }
     let guard: RootDirectoryObservationGuard | undefined;

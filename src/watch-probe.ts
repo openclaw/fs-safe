@@ -5,7 +5,7 @@ import { watchRootCurrent as assertRootIdentityCurrent, watchStats, watchYield }
 import { assertSynchronousCallbackResult } from "./mutation-authority.js";
 import { FsSafeError } from "./errors.js";
 import type { WatchSnapshot } from "./watch-scan.js";
-import type { WatchOptions } from "./watch-types.js";
+import type { WatchEntry, WatchOptions } from "./watch-types.js";
 
 export type WatchObservation = RootEntryObservation;
 /** Do not retain or clone unused Stats fields for every cached entry. */
@@ -19,10 +19,21 @@ const sameWatchObservation = (a: WatchObservation, b: WatchObservation): boolean
 const parent = (name: string) => path.dirname(name) === "." ? "" : path.dirname(name);
 const preciseTimestamp = (stat: WatchObservation) => stat.mtimeNs % 1_000_000n !== 0n || stat.ctimeNs % 1_000_000n !== 0n;
 
+/** Called as a method: an existing callback can read the scan budgets from `this`. */
+export function watchExcluded(options: Pick<WatchOptions, "exclude">, entry: WatchEntry): boolean {
+  try {
+    const excluded = options.exclude?.(entry);
+    assertSynchronousCallbackResult(excluded, "watch exclude");
+    return Boolean(excluded);
+  } catch (cause) {
+    throw new FsSafeError("helper-failed", "watch exclusion callback failed", { cause, details: { operation: "callback" } });
+  }
+}
+
 /** Advisory only: these stats can suppress unchanged work, never admit new names or authority. */
 type WatchProbe = { reuse: Set<string>; stable: boolean };
 export async function probeWatchSnapshot(root: RootContext, snapshot: WatchSnapshot, signal: AbortSignal,
-  exclude?: WatchOptions["exclude"]): Promise<WatchProbe | undefined> {
+  options: Pick<WatchOptions, "exclude"> = {}): Promise<WatchProbe | undefined> {
   if (!snapshot.observations || snapshot.structural?.size || snapshot.overflow) return;
   await assertRootIdentityCurrent(root);
   const checkpoint = watchYield();
@@ -53,19 +64,15 @@ export async function probeWatchSnapshot(root: RootContext, snapshot: WatchSnaps
       if (recent(previous) || !sameWatchObservation(previous, current)) { stable = false; unchanged.delete(parent(name)); }
     }
   } catch (error) { signal.throwIfAborted(); await assertRootIdentityCurrent(root); return; }
-  if (exclude) for (const [name, previous] of snapshot.observations) {
+  if (options.exclude) for (const [name, previous] of snapshot.observations) {
     await checkpoint();
     if (!snapshot.entries.has(name) && !snapshot.excluded?.has(name) || !name) continue;
     // Preserve dynamic exclusion callbacks even when no filesystem entry changed.
     const kind = (previous.mode & 0o170000n) === 0o040000n ? "directory" :
       (previous.mode & 0o170000n) === 0o100000n ? "file" : (previous.mode & 0o170000n) === 0o120000n ? "symlink" : "other";
-    let excluded;
-    try {
-      excluded = exclude({ path: name, kind });
-      assertSynchronousCallbackResult(excluded, "watch exclude");
-    } catch (cause) { throw new FsSafeError("helper-failed", "watch exclusion callback failed", { cause, details: { operation: "callback" } }); }
+    const excluded = watchExcluded(options, { path: name, kind });
     signal.throwIfAborted();
-    if (Boolean(excluded) !== snapshot.excluded?.has(name)) return;
+    if (excluded !== snapshot.excluded?.has(name)) return;
   }
   await assertRootIdentityCurrent(root);
   return { reuse: unchanged, stable };
