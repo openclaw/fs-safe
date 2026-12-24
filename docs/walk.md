@@ -147,7 +147,8 @@ prevent continuous replacement by a hostile peer.
 
 ## Standalone inventory
 
-Import from `@openclaw/fs-safe/walk`.
+Use `AsyncWalkDirectoryOptions` with `walkDirectory` and `WalkDirectoryOptions`
+with `walkDirectorySync`. Both types come from `@openclaw/fs-safe/walk`.
 
 ```ts
 import { walkDirectory } from "@openclaw/fs-safe/walk";

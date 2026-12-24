@@ -103,6 +103,9 @@ Default policy rejects links even if lexical normalization would hide them.
 Both link policies support `"follow-parents-within-root"` independently.
 It permits contained parent aliases and rejects a final link, even dangling
 or entering through an absolute alias. No separate preflight is needed.
+[Write-side checks](security-model.md#symlinks-write-side) and mutation are
+separate operations. A hostile peer can swap a parent before a JavaScript
+mutation and cause an outside effect before detection. Use OS isolation.
 
 Text helpers default to UTF-8. Set `encoding` per call.
 
