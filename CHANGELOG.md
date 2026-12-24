@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Speed up TAR and ZIP extraction on POSIX by avoiding repeated directory creation attempts for files in the same folder.
 - Name the native package and explain how to fix missing dependencies or load failures when macOS private creation requires ACL inspection.
 - Avoid blocking the event loop on the source directory flush during `publishFileExclusive` with `rename-noreplace`.
 
