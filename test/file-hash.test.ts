@@ -14,6 +14,8 @@ import {
   type NativeBinding,
 } from "../src/native.js";
 
+vi.mock("node:crypto", { spy: true });
+
 const { tempRoot } = useTempDirs();
 
 async function fixture(contents: string | Buffer, name = "payload.bin") {
@@ -182,6 +184,18 @@ describe("sha256File", () => {
     await expect(sha256File(linkPath)).rejects.toMatchObject({ code: "symlink" });
   });
 
+  it("hashes the current file when replacement precedes the first inspection", async () => {
+    const file = await fixture("original");
+    await fs.rename(file, `${file}.old`);
+    await fs.writeFile(file, "replacement");
+    configureFsSafeNative({ mode: "off" });
+    const digest = createHash("sha256").update("replacement").digest("hex");
+    vi.mocked(createHash).mockClear();
+    await expect(sha256File(file)).resolves.toEqual({ bytes: 11, digest });
+    expect(createHash).toHaveBeenCalledTimes(1);
+    await expect(fs.readFile(`${file}.old`, "utf8")).resolves.toBe("original");
+  });
+
   it.each([
     { model: "real", timing: "before-open" },
     { model: "high-bigint", timing: "before-open" },
@@ -260,7 +274,12 @@ describe("sha256File", () => {
     await unrelated.close();
     expect(armed).toBe(true);
     expect(swaps).toBe(0);
+    const loader = vi.fn();
+    __setNativeLoaderForTest(loader);
+    vi.mocked(createHash).mockClear();
     await expect(sha256File(filePath)).rejects.toMatchObject({ code: "path-mismatch" });
+    expect(loader).not.toHaveBeenCalled();
+    expect(createHash).not.toHaveBeenCalled();
     expect(open.mock.calls).toEqual([[unrelatedPath, "r"], [filePath, expectedHashOpenFlags()]]);
     expect(events).toEqual([
       "unrelated-open", "preview", "target-open", "swap", "descriptor",
