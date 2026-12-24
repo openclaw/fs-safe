@@ -34,3 +34,5 @@ detach vdisk
   }
   Remove-Item -LiteralPath $fixture -Recurse -Force
 }
+# diskpart can return 1 after a verified detach; do not leak it as the step result.
+exit 0
