@@ -7,6 +7,8 @@ import { configureFsSafeNative, getFsSafeNativeConfig, __resetFsSafeNativeConfig
 import { getNativeBinding, __resetNativeLoaderForTest, __setNativeLoaderForTest } from "../src/native.js";
 import { NATIVE_NOREPLACE_UNSUPPORTED } from "../src/native-noreplace.js";
 import { root } from "../src/root.js";
+import { resolveWindowsSystemCommand } from "../src/windows-command.js";
+import { encodePowerShellCommand } from "./helpers/windows-owner-oracle.js";
 import { useRealTempDirs } from "./helpers/vitest.js";
 
 const temporary = useRealTempDirs();
@@ -30,6 +32,10 @@ const accessFrom = (path: string) => ({ path, exclusiveAccess: true as const });
 const accessBinding = getNativeBinding();
 const hasAccessHelper = typeof accessBinding?.copyDirectoryAccess === "function" &&
   typeof accessBinding.directoryAccessEquals === "function" && typeof accessBinding.renameNoReplace === "function";
+const windowsAccess = process.platform === "win32" && hasAccessHelper;
+if (process.env.FS_SAFE_DIRECTORY_NTFS_PROOF === "1" && !windowsAccess) {
+  throw new Error("NTFS directory access proof requires Windows and the native directory access and no-replace helpers");
+}
 if (process.env.FS_SAFE_DIRECTORY_ACL_PROOF === "1" && linux && !hasAccessHelper) {
   throw new Error("directory ACL proof requires the native directory access and no-replace helpers");
 }
@@ -133,6 +139,31 @@ it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0 && nativeAva
   await expect(scoped.mkdir("target", { accessFrom: accessFrom(".") })).rejects.toMatchObject({ code: "helper-unavailable" });
   expect(fs.readdirSync(directory)).toEqual([]);
 });
+
+it.runIf(hasAccessHelper && (supported || process.platform === "win32"))(
+  "settles the owned stage after directory permission setup is interrupted",
+  async () => {
+    const directory = await tempRoot("fs-safe-directory-access-cancel-");
+    fs.mkdirSync(path.join(directory, "source"));
+    const scoped = await root(directory);
+    const binding = getNativeBinding()!;
+    const revoked = new Error("revoked");
+    let cancelled = false;
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      copyDirectoryAccess(sourceFd, targetFd) {
+        binding.copyDirectoryAccess!(sourceFd, targetFd);
+        cancelled = true;
+      },
+    }));
+    await expect(scoped.mkdir("target", {
+      accessFrom: accessFrom("source"),
+      assertBeforeMutation() { if (cancelled) throw revoked; },
+    })).rejects.toBe(revoked);
+    expect(cancelled).toBe(true);
+    expect(fs.readdirSync(directory)).toEqual(["source"]);
+  },
+);
 
 describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
   it("requires atomic no-replace publication even in automatic native mode", async () => {
@@ -291,4 +322,152 @@ describe.skipIf(!supported)("Root.mkdir accessFrom", () => {
     expect(acl(target)).toBe(acl(source));
     expect(access(target)).toEqual(access(source));
   });
+});
+
+describe.runIf(windowsAccess)("local NTFS directory access", () => {
+  async function descriptor(directory: string) {
+    return execFileSync(resolveWindowsSystemCommand(String.raw`WindowsPowerShell\v1.0\powershell.exe`), [
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+      encodePowerShellCommand([
+        "$ErrorActionPreference='Stop'",
+        "$env:PSModulePath=[IO.Path]::Combine($PSHOME,'Modules')",
+        "$sections=[Security.AccessControl.AccessControlSections]'Access,Owner,Group'",
+        "$acl=[IO.Directory]::GetAccessControl($env:FS_SAFE_ACL_DIRECTORY,$sections)",
+        "$acl.GetSecurityDescriptorSddlForm($sections)",
+      ].join(";")),
+    ], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, FS_SAFE_ACL_DIRECTORY: directory } }).trim();
+  }
+
+  it.each(["absent", "existing"] as const)("reports an unsupported filesystem for an %s target", async (kind) => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-unsupported-");
+    const scoped = await root(directory);
+    if (kind === "existing") fs.mkdirSync(path.join(directory, "target"));
+    const binding = getNativeBinding()!;
+    const unsupported = Object.assign(new Error("remote filesystem"), { code: "ENOTSUP" });
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      inspectWindowsDirectory(pathname, requirePrivate) {
+        if (pathname === directory && !requirePrivate) throw unsupported;
+        return binding.inspectWindowsDirectory!(pathname, requirePrivate);
+      },
+      directoryAccessEquals() { throw unsupported; },
+    }));
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom(".") })).rejects.toMatchObject({
+      code: "helper-unavailable", cause: unsupported,
+    });
+    expect(fs.readdirSync(directory)).toEqual(kind === "existing" ? ["target"] : []);
+  });
+
+  it("retains a substituted stage whose creation receipt no longer matches", async () => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-receipt-");
+    const scoped = await root(directory);
+    fs.mkdirSync(path.join(directory, "source"));
+    const binding = getNativeBinding()!;
+    const parent = binding.inspectWindowsDirectory!(directory, false).identity;
+    let replaced: string | undefined;
+    __setNativeLoaderForTest(() => ({
+      ...binding,
+      inspectWindowsDirectory(pathname, requirePrivate) {
+        const receipt = binding.inspectWindowsDirectory!(pathname, requirePrivate);
+        if (!replaced && requirePrivate && path.basename(pathname).startsWith(".fs-safe-directory-")) {
+          replaced = pathname;
+          fs.renameSync(pathname, path.join(directory, "original-stage"));
+          binding.createPrivateDirectoryWithParentIdentity!(pathname, parent);
+          fs.writeFileSync(path.join(pathname, "kept"), "replacement");
+        }
+        return receipt;
+      },
+    }));
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({
+      code: "helper-failed",
+      details: { cleanup: "preserved" },
+    });
+    expect(replaced).toBeDefined();
+    expect(fs.existsSync(path.join(directory, "target"))).toBe(false);
+    expect(fs.readFileSync(path.join(replaced!, "kept"), "utf8")).toBe("replacement");
+    expect(fs.readdirSync(path.join(directory, "original-stage"))).toEqual([]);
+  });
+
+  it("preserves inherited entries when the destination parent grants different access", async () => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-parents-");
+    const scoped = await root(directory);
+    const before = path.join(directory, "before");
+    const after = path.join(directory, "after");
+    fs.mkdirSync(before);
+    fs.mkdirSync(after);
+    const icacls = (pathname: string, ...args: string[]) => execFileSync(resolveWindowsSystemCommand("icacls.exe"), [pathname, ...args], { windowsHide: true, timeout: 30_000 });
+    icacls(before, "/grant", "*S-1-2-0:(OI)(CI)(RX)");
+    icacls(after, "/grant", "*S-1-5-6:(OI)(CI)(RX)");
+    const source = path.join(before, "source");
+    const target = path.join(after, "target");
+    fs.mkdirSync(source);
+    const expected = await descriptor(source);
+    await scoped.mkdir("after/target", { accessFrom: accessFrom("before/source") });
+    expect(await descriptor(target)).toBe(expected);
+    expect(await descriptor(source)).toBe(expected);
+    await scoped.mkdir("after/target", { accessFrom: accessFrom("before/source") });
+  }, 45_000);
+
+  it("retains publication and cleanup rights when the source denies deletion", async () => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-delete-");
+    const scoped = await root(directory);
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    fs.mkdirSync(source);
+    const icacls = (pathname: string, ...args: string[]) => execFileSync(resolveWindowsSystemCommand("icacls.exe"), [pathname, ...args], { windowsHide: true, timeout: 30_000 });
+    const principal = "*S-1-1-0";
+    try {
+      icacls(directory, "/deny", `${principal}:(DC)`);
+      icacls(source, "/deny", `${principal}:(DE)`);
+      const expected = await descriptor(source);
+      await scoped.mkdir("target", { accessFrom: accessFrom("source") });
+      expect(await descriptor(target)).toBe(expected);
+      fs.mkdirSync(path.join(directory, "collision"));
+      let raced = false;
+      await expect(scoped.mkdir("blocked", {
+        accessFrom: accessFrom("source"),
+        assertBeforeMutation() {
+          if (raced) return;
+          const stage = fs.readdirSync(directory).find(name => name.startsWith(".fs-safe-directory-"));
+          if (!stage) return;
+          const acl = execFileSync(resolveWindowsSystemCommand("icacls.exe"), [path.join(directory, stage)], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
+          if (!acl.includes("(DENY)")) return;
+          raced = true;
+          fs.renameSync(path.join(directory, "collision"), path.join(directory, "blocked"));
+        },
+      })).rejects.toMatchObject({ code: "permission-unverified" });
+      expect(raced).toBe(true);
+      expect(fs.readdirSync(directory).sort()).toEqual(["blocked", "source", "target"]);
+    } finally {
+      for (const name of ["source", "target", ...fs.readdirSync(directory).filter(name => name.startsWith(".fs-safe-directory-"))]) {
+        const pathname = path.join(directory, name);
+        if (fs.existsSync(pathname)) icacls(pathname, "/remove:d", principal);
+      }
+      icacls(directory, "/remove:d", principal);
+    }
+  }, 45_000);
+
+  it.each(["inherited", "named", "protected"] as const)("preserves %s access and refuses an existing mismatch", async (policy) => {
+    const directory = await tempRoot("fs-safe-directory-ntfs-");
+    const scoped = await root(directory);
+    const source = path.join(directory, "source");
+    const target = path.join(directory, "target");
+    fs.mkdirSync(source);
+    const icacls = (pathname: string, ...args: string[]) => execFileSync(resolveWindowsSystemCommand("icacls.exe"), [pathname, ...args], { windowsHide: true, timeout: 30_000 });
+    if (policy === "protected") icacls(source, "/inheritance:d");
+    if (policy !== "inherited") icacls(source, "/grant", "*S-1-2-0:(OI)(CI)(RX)");
+    fs.writeFileSync(path.join(source, "source.txt"), "source");
+    const expected = await descriptor(source);
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
+    expect(await descriptor(target)).toBe(expected);
+    expect(fs.readdirSync(target)).toEqual([]);
+    await scoped.mkdir("target", { accessFrom: accessFrom("source") });
+    icacls(target, "/grant", "*S-1-5-6:(OI)(CI)(RX)");
+    const differing = await descriptor(target);
+    expect(differing).not.toBe(expected);
+    await expect(scoped.mkdir("target", { accessFrom: accessFrom("source") })).rejects.toMatchObject({ code: "permission-unverified" });
+    expect(await descriptor(target)).toBe(differing);
+    expect(await descriptor(source)).toBe(expected);
+    expect(fs.readFileSync(path.join(source, "source.txt"), "utf8")).toBe("source");
+  }, 45_000);
 });

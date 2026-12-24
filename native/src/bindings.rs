@@ -18,6 +18,8 @@ mod clone_metadata;
 mod directory_observation;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "android"))]
 mod directory_access;
+#[cfg(windows)]
+mod directory_access_windows;
 mod root_verification;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod clone_linux;

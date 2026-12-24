@@ -98,6 +98,7 @@ export async function movePathNative(
     sourceCanonicalPath?: string;
     targetCanonicalPath?: string;
     expectedSourceIdentity?: BigIntStats;
+    retainedDirectoryAccessStage?: number;
   },
   overwrite = false,
 ): Promise<void> {
@@ -213,7 +214,10 @@ export async function movePathNative(
     }
     try {
       assertFinalSymlinkRejected(admittedTargetPath, params.mutationSymlinks !== undefined);
-      if (overwrite) binding.renameReplaceWithIdentity!(sourceParent.fd, path.basename(paths.sourcePath),
+      if (paths.retainedDirectoryAccessStage !== undefined) {
+        binding.settleDirectoryAccessStage!(paths.retainedDirectoryAccessStage, sourceParent.fd,
+          path.basename(paths.sourcePath), targetParent.fd, path.basename(paths.targetPath));
+      } else if (overwrite) binding.renameReplaceWithIdentity!(sourceParent.fd, path.basename(paths.sourcePath),
         targetParent.fd, path.basename(paths.targetPath), sourceStat!.dev, sourceStat!.ino);
       else nativeMoveNoReplace(binding, [
         sourceParent.fd,

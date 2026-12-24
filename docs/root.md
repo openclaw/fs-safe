@@ -165,7 +165,7 @@ source directory's owner, group, permission bits, and supported ACLs. Both paths
 must be relative to the same Root, without `..` segments or symlinks, and directory
 metadata snapshots require readable directories. Missing
 parents use ordinary `mkdir` semantics. The new directory is created with owner-only
-access, given the source access policy, and published without replacement; an existing destination succeeds only when
+access, given the source access policy, and published without replacement. An existing destination succeeds only when
 its access settings already match. Under the default `ownership: "exact"`, existing entries and their contents are never
 modified. This option cannot be combined with `private: true`. `ensureRoot` can
 use it to verify the existing root's access without changing it.
@@ -198,14 +198,17 @@ POSIX access and default ACLs on ext, XFS, Btrfs, and tmpfs filesystems, and
 reject ambiguous overflow ownership IDs or unmapped ACL principals. macOS requires
 effective UID 0 to observe legacy unknown ownership exactly, and supports local
 APFS and HFS volumes with ownership enabled and directories without
-extended ACL entries, including on the newly created stage. Other platforms and unsupported ACL policies return
-`helper-unavailable`. Atomic no-replace rename is required; there is no ordinary
-rename fallback. Insufficient ownership privileges return
-`permission-denied`, and a different existing access policy returns
-`permission-unverified`. Callers performing migrations can retain the source
-subtree on these errors. A later publication or cleanup failure can leave a
-completed destination or a named staging directory; retry checks an existing
-destination without modifying it.
+extended ACL entries, including on the newly created stage. Local Windows NTFS
+requires persistent ACLs and a verifiable owner, group, DACL, and access-related
+SACL. The owner, group, DACL entries, and inheritance settings must be preserved.
+A null or invalid Windows DACL, a differing access-related SACL, or a different
+existing access policy returns `permission-unverified`. Unsupported platforms and
+filesystems, unrecognized POSIX ACL formats, and macOS extended ACLs return
+`helper-unavailable`. Local publication requires atomic no-replace rename.
+Insufficient ownership privileges return `permission-denied`. Callers performing
+migrations can retain the source subtree on these errors. A later publication or
+cleanup failure can leave a completed destination or a named staging directory.
+Retry checks an existing destination without modifying it.
 No-replace publication protects an existing destination name; it does not
 provide a namespace lock or source-identity compare-and-swap. A detected identity change after publication
 is reported as an error, and the destination is preserved for inspection.

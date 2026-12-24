@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { createDirectoryWithReceipt } from "./create.js";
 import { ownFileDescriptorSync } from "./create-owned-file.js";
+import { inspectCreationDirectorySync } from "./creation-boundary.js";
 import { inspectDirectoryIdentitySync } from "./directory-guard.js";
 import { FsSafeError } from "./errors.js";
 import type { ExactFileIdentity } from "./exact-identity.js";
+import { captureNativeFdClose } from "./native-binding.js";
 import { getNativeBinding } from "./native.js";
 import { hasNodeErrorCode } from "./path.js";
 import { snapshotPinnedMutationPolicy } from "./pinned-mutation-admission.js";
@@ -47,17 +49,19 @@ function isMissing(error: unknown): boolean {
   return hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "not-found");
 }
 
+function throwAccessError(cause: unknown): never {
+  if (["ENOTSUP", "EOPNOTSUPP", "ENOSYS"].some(code => hasNodeErrorCode(cause, code))) {
+    throw new FsSafeError("helper-unavailable", "directory access policy cannot be preserved on this filesystem", { cause });
+  }
+  if (["EACCES", "EPERM"].some(code => hasNodeErrorCode(cause, code))) {
+    throw new FsSafeError("permission-denied", "directory access policy could not be preserved", { cause });
+  }
+  throw cause;
+}
+
 function preserveAccess<T>(operation: () => T): T {
   try { return operation(); }
-  catch (cause) {
-    if (["ENOTSUP", "EOPNOTSUPP", "ENOSYS"].some(code => hasNodeErrorCode(cause, code))) {
-      throw new FsSafeError("helper-unavailable", "directory access policy cannot be preserved on this filesystem", { cause });
-    }
-    if (["EACCES", "EPERM"].some(code => hasNodeErrorCode(cause, code))) {
-      throw new FsSafeError("permission-denied", "directory access policy could not be preserved", { cause });
-    }
-    throw cause;
-  }
+  catch (cause) { return throwAccessError(cause); }
 }
 
 export async function mkdirWithAccessFrom(
@@ -80,7 +84,9 @@ export async function mkdirWithAccessFrom(
   validatePinnedRelativePath(relativePath);
   validatePinnedRelativePath(sourceRelative);
   const binding = getNativeBinding("directoryAccessEquals", "copyDirectoryAccess", "openBeneath", "renameNoReplace", "rootRemovalStat", "rootRemovalUnlink");
-  if (!binding || (observed && typeof binding.preserveObservedDirectoryAccess !== "function")) {
+  if (!binding || (observed && typeof binding.preserveObservedDirectoryAccess !== "function") ||
+    (process.platform === "win32" && (typeof binding.openDirectoryAccessStage !== "function" ||
+      typeof binding.settleDirectoryAccessStage !== "function" || typeof binding.closeOwnedFd !== "function"))) {
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
   const accessEquals = (sourceFd: number, targetFd: number) => observed
@@ -118,22 +124,30 @@ export async function mkdirWithAccessFrom(
   await resolveGuardedWritePathInRoot(root, {
     ...mutation, relativePath: `./${path.relative(root.rootReal, stagePath)}`, protectDeniedAncestors: true,
   });
-  const assertCleanupParent = () => {
-    options.assertBeforeMutation?.();
-    assertRoute(root, parentPath, parentIdentity);
-  };
+  const assertCleanupParent = () => assertRoute(root, parentPath, parentIdentity);
   const assertParent = () => {
+    options.assertBeforeMutation?.();
     assertCleanupParent();
     assertSource();
   };
-  const stage = await createDirectoryWithReceipt(stagePath, { mode: 0o700, assertBeforeMutation: assertParent }, {
-    expectedParentIdentity: parentIdentity,
+  const stage = await createDirectoryWithReceipt(stagePath, {
+    ...(process.platform === "win32" ? { private: true } : { mode: 0o700 }),
+    assertBeforeMutation: assertParent,
+  }, { expectedParentIdentity: parentIdentity }).catch((cause: unknown) => {
+    if (process.platform === "win32") throwAccessError(cause);
+    throw cause;
   });
   let failure: { error: unknown } | undefined;
   let preparedFd: number | undefined;
+  let retainedStage: ReturnType<typeof ownFileDescriptorSync> | undefined;
+  using retainedOwner = { [Symbol.dispose]() { retainedStage?.close(); } };
   const assertCleanupStage = () => {
     assertCleanupParent();
     assertRoute(root, stagePath, stage.stat);
+    if (process.platform === "win32" && !retainedStage &&
+      inspectCreationDirectorySync(stagePath, true) !== stage.windowsIdentity) {
+      throw new FsSafeError("path-mismatch", "created directory changed before cleanup");
+    }
   };
   const assertStage = () => {
     assertParent();
@@ -151,9 +165,15 @@ export async function mkdirWithAccessFrom(
       throw new FsSafeError("path-mismatch", "created directory changed before access preservation");
     }
     assertStage();
+    if (process.platform === "win32") {
+      const close = captureNativeFdClose(binding);
+      using parent = openDirectory(root, parentPath);
+      inspectDirectoryIdentitySync(parentPath, parentIdentity);
+      retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd, parent.fd, path.basename(stagePath), stage.windowsIdentity!)), close);
+    }
     preserveAccess(() => observed
       ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)
-      : binding.copyDirectoryAccess!(source.fd, held.fd));
+      : binding.copyDirectoryAccess!(source.fd, retainedStage?.fd ?? held.fd));
     preparedFd = held.fd;
     assertStage();
     let published = false;
@@ -163,6 +183,7 @@ export async function mkdirWithAccessFrom(
       }, {
         sourcePath: stagePath, sourceParentPath: parentPath,
         targetPath, targetParentPath: parentPath, expectedSourceIdentity: stage.stat,
+        retainedDirectoryAccessStage: retainedStage?.fd,
       });
       published = true;
     } catch (error) {
@@ -176,9 +197,21 @@ export async function mkdirWithAccessFrom(
   }
   preparedFd = undefined;
   try {
-    await removePathInRootNative(root, stagePath, {
-      ...mutation, recursive: false, force: true, assertBeforeMutation: assertCleanupStage,
-    });
+    if (retainedStage) {
+      try {
+        inspectDirectoryIdentitySync(stagePath, stage.stat);
+        assertCleanupStage();
+        using parent = openDirectory(root, parentPath);
+        inspectDirectoryIdentitySync(parentPath, parentIdentity);
+        preserveAccess(() => binding.settleDirectoryAccessStage!(retainedStage!.fd, parent.fd, path.basename(stagePath)));
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    } else {
+      await removePathInRootNative(root, stagePath, {
+        ...mutation, recursive: false, force: true, assertBeforeMutation: assertCleanupStage,
+      });
+    }
   } catch (cleanup) {
     throw new FsSafeError("helper-failed", "directory access staging cleanup failed", {
       cause: failure === undefined ? cleanup : new AggregateError([failure.error, cleanup]),
