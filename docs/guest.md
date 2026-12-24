@@ -166,6 +166,6 @@ Read byte limits are optional. Copy, write, recursive removal, directory
 listing, and cross-device tree moves have no byte, entry, or depth budget in
 this protocol. Recursive traversal and listing collect entries eagerly.
 Use caller-owned isolation and resource limits appropriate to the operation.
-The existing fsync sequence is preserved; this is not a recursive transaction,
-rollback facility, or a stronger durability guarantee than the underlying
-filesystem provides.
+Linux renames sync the destination directory and then the source directory,
+once if both descriptors identify the same directory. Recursive moves do not
+provide transactions, rollback, or durability beyond the underlying filesystem.

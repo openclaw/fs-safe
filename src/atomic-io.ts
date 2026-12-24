@@ -4,6 +4,7 @@ import { readBoundedSync, readFileHandleBounded } from "./bounded-read.js";
 import { recursiveMkdirPath } from "./recursive-mkdir-path.js";
 import { inspectFileIdentity, inspectFileIdentitySync } from "./strict-file-identity.js";
 import { sleep, sleepSync } from "./timing.js";
+import type { darwinFlush } from "./file-sync.js";
 import { assertExclusiveCreateStat } from "./exclusive-create.js";
 import { hasNodeErrorCode } from "./path.js";
 
@@ -190,9 +191,14 @@ export class AtomicFile {
     else yield* wait(this.resource.sync());
   }
 
-  *syncBestEffort(): Procedure<void> {
+  *flush(flush: NonNullable<ReturnType<typeof darwinFlush>>, full: boolean): Procedure<boolean> {
+    return this.io.asynchronous ? yield* wait(flush.async(this.fd, full)) : flush.sync(this.fd, full);
+  }
+
+  *syncBestEffort(flush?: ReturnType<typeof darwinFlush>, full = false): Procedure<void> {
     try {
-      yield* this.sync();
+      if (flush) yield* this.flush(flush, full);
+      else yield* this.sync();
     } catch (error) {
       if ((error as NodeJS.ErrnoException | undefined)?.code !== "EPERM") throw error;
     }

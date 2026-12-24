@@ -1,4 +1,4 @@
-import { syncFileBestEffort } from "./file-sync.js";
+import { darwinFlush, syncFileBestEffort } from "./file-sync.js";
 import fsSync, { type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
@@ -8,7 +8,7 @@ import {
   assertDirectoryIdentitySync,
   createAsyncDirectoryGuard,
 } from "./directory-guard.js";
-import { syncDirectoryBestEffort } from "./directory-durability.js";
+import { pinDirectoryForSync, syncDirectoryBestEffort } from "./directory-durability.js";
 import { isWindowsReservedDeviceName } from "./device-path.js";
 import { FsSafeError } from "./errors.js";
 import { retainDrvfsParent } from "./drvfs-parent.js";
@@ -320,8 +320,9 @@ export async function writeCallbackSibling<T>(params: {
         }
         assertCurrent(tempPath);
       }
+      const flush = syncTempFile && syncParentDir ? darwinFlush()?.async : undefined;
       if (syncTempFile) {
-        await syncFileBestEffort(handle!);
+        await syncFileBestEffort(flush ? handle!.fd : handle!, flush);
         assertCurrent(tempPath);
       }
       if (shouldPrepareDrvfsRecovery(allowDrvfsRenameRecovery)) {
@@ -387,7 +388,16 @@ export async function writeCallbackSibling<T>(params: {
       }
       try {
         if (syncParentDir && !settled) {
-          await syncDirectoryBestEffort(parent);
+          if (flush) {
+            let drained = false;
+            try {
+              const pinned = await pinDirectoryForSync(parent, {}, async fd => {
+                drained = await flush(fd, true) && fsSync.fstatSync(fd, { bigint: true }).dev === opened.dev;
+              });
+              try { await pinned.sync(); } finally { await pinned.close(); }
+            } catch { /* Parent sync remains best effort. */ }
+            if (!drained) await syncFileBestEffort(handle!.fd, flush, true);
+          } else await syncDirectoryBestEffort(parent);
           assertCurrent(filePath);
         }
       } finally {

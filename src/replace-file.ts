@@ -1,3 +1,4 @@
+import { darwinFlush } from "./file-sync.js";
 import { randomUUID } from "node:crypto";
 import syncFs, { type Stats } from "node:fs";
 import fs from "node:fs/promises";
@@ -143,7 +144,10 @@ export async function replaceFileAtomicWithDirectorySync(
   const replacement = admitReplacement(options);
   const { filePath, mutation, renameIdentity } = replacement;
   return await serializePathWrite(path.resolve(filePath), async () => {
-    const publish = () => runAsync(replace(AtomicIo.async(options.fileSystem?.promises ?? fs), replacement, syncParent));
+    const publish = () => {
+      const adapter = options.fileSystem;
+      return runAsync(replace(AtomicIo.async(adapter?.promises ?? fs), replacement, !adapter, syncParent));
+    };
     if (renameIdentity !== "verify-content-with-lock") return await publish();
 
     const fsModule = options.fileSystem?.promises ?? fs;
@@ -163,7 +167,10 @@ export async function replaceFileAtomicWithDirectorySync(
 export function replaceFileAtomicSync(options: ReplaceFileAtomicSyncOptions): ReplaceFileAtomicResult {
   const replacement = admitReplacement(options);
   const { filePath, mutation, renameIdentity } = replacement;
-  const publish = () => runSync(replace(AtomicIo.sync(options.fileSystem ?? syncFs), replacement));
+  const publish = () => {
+    const adapter = options.fileSystem;
+    return runSync(replace(AtomicIo.sync(adapter ?? syncFs), replacement, !adapter));
+  };
   if (renameIdentity !== "verify-content-with-lock") return publish();
 
   const fsModule = options.fileSystem ?? syncFs;
@@ -182,6 +189,7 @@ export function replaceFileAtomicSync(options: ReplaceFileAtomicSyncOptions): Re
 function* replace(
   io: AtomicIo,
   replacement: Replacement,
+  defaultFs: boolean,
   syncParent?: (directoryPath: string) => Promise<unknown>,
 ): Procedure<ReplaceFileAtomicResult> {
   const { options, filePath, renameIdentity, mutation, allowDrvfsRenameRecovery } = replacement;
@@ -205,14 +213,19 @@ function* replace(
   try {
     yield* prepareDirectoryMode(io, { dirPath: dir, mode: dirMode, mutation, allowDrvfsRenameRecovery });
     tempOwner.start();
-    tempOwner.adopt(yield* writeTempFile(io, {
+    const sync = options.syncTempFile === true;
+    const native = defaultFs && sync && !syncParent && expectedHash === undefined ? darwinFlush() : undefined;
+    const parentSync = native && options.syncParentDir;
+    const flush = parentSync ? native : undefined;
+    const stage = yield* writeTempFile(io, {
       tempPath,
       content: options.content,
       mode,
-      sync: options.syncTempFile === true,
+      sync, flush,
       onIdentity: tempOwner.onIdentity,
       mutation,
-    }));
+    });
+    tempOwner.adopt(stage);
     yield* tempOwner.assertCurrent();
     if (options.beforeRename) {
       const result = options.beforeRename({ filePath, tempPath });
@@ -237,8 +250,8 @@ function* replace(
     if (syncParent) {
       yield* wait(syncParent(dir));
       didSyncParent = true;
-    } else if (options.syncParentDir) {
-      yield* syncDirectoryBestEffort(io, dir);
+    } else if (native ? parentSync : options.syncParentDir) {
+      yield* syncDirectoryBestEffort(io, dir, result.method === "rename" ? flush : undefined, stage);
       didSyncParent = true;
     }
     if (result.method === "rename" && didSyncParent) {

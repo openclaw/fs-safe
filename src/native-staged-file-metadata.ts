@@ -58,6 +58,7 @@ export type NativeStageOwner = Readonly<{
   sync?: boolean;
   allowDrvfsRenameRecovery?: boolean;
   strictFileSync?: boolean;
+  flush?: NativeBinding["flushDarwin"];
   assertBeforeMutation?: () => void;
   permissionPolicy?: StagedPermissionPolicy;
   name?: string;
