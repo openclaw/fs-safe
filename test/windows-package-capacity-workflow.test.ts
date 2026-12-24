@@ -11,7 +11,6 @@ const jobs = Object.fromEntries([...workflow.slice(workflow.indexOf("jobs:\n")).
 type Context = {
   event: string;
   capacity?: boolean;
-  secure?: boolean;
   cancelled?: boolean;
   producerResult?: "success" | "failure" | "skipped";
 };
@@ -21,7 +20,7 @@ type Context = {
 function evaluate(expression: string, context: Context): unknown {
   return runInNewContext(expression.replace(/^\$\{\{\s*|\s*\}\}$/gu, ""), {
     github: { event_name: context.event },
-    inputs: { windows_package_capacity_proof: context.capacity, secure_file_credential_proof: context.secure },
+    inputs: { windows_package_capacity_proof: context.capacity },
     fromJSON: JSON.parse,
     cancelled: () => context.cancelled ?? false,
     always: () => true,
@@ -67,33 +66,22 @@ const unrelated = {
   "cargo-quality": 1,
   "windows-arm64": 2,
 };
-const credential = [
-  "secure-file-credential-candidate-build",
-  "secure-file-credential-historical-build",
-  "secure-file-credential-proof",
-];
-
 describe("manual Windows package capacity closure", () => {
   it.each([
-    ["ordinary PR", "pull_request", true, true, 38],
-    ["main push", "push", true, true, 38],
-    ["manual defaults", "workflow_dispatch", undefined, undefined, 38],
-    ["manual flags false", "workflow_dispatch", false, false, 38],
-    ["capacity only", "workflow_dispatch", true, false, 5],
-    ["secure-file only", "workflow_dispatch", false, true, 44],
-    ["both independent proofs", "workflow_dispatch", true, true, 11],
-  ] as const)("preserves the %s graph", (_label, event, capacity, secure, expectedJobs) => {
-    const context = { event, capacity, secure };
+    ["ordinary PR", "pull_request", true, 38],
+    ["main push", "push", true, 38],
+    ["manual defaults", "workflow_dispatch", undefined, 38],
+    ["manual flag false", "workflow_dispatch", false, 38],
+    ["capacity only", "workflow_dispatch", true, 5],
+  ] as const)("preserves the %s graph", (_label, event, capacity, expectedJobs) => {
+    const context = { event, capacity };
     expect(Object.keys(jobs).sort()).toEqual([
-      ...Object.keys(unrelated), ...credential, "package-smoke-build", "package-smoke",
+      ...Object.keys(unrelated), "package-smoke-build", "package-smoke",
     ].sort());
     const otherRows = Object.entries(unrelated).reduce((sum, [name, count]) =>
       sum + (admitted(name, context) ? count : 0), 0);
-    // Each unchanged secure-file owner has its own two-runtime matrix.
-    const secureRows = credential.reduce((sum, name) =>
-      sum + (admitted(name, context) ? nodes(name).length : 0), 0);
     const producerRows = axis("package-smoke-build", "os", context).length;
-    expect(otherRows + secureRows + producerRows + consumers(context).length).toBe(expectedJobs);
+    expect(otherRows + producerRows + consumers(context).length).toBe(expectedJobs);
     const expectedOS = event === "workflow_dispatch" && capacity
       ? ["windows-latest"] : ["ubuntu-latest", "xcode-27", "windows-latest"];
     expect(axis("package-smoke-build", "os", context)).toEqual(expectedOS);
@@ -122,13 +110,7 @@ describe("manual Windows package capacity closure", () => {
     expect(download).not.toMatch(/\n        (?:if|continue-on-error):/u);
   });
 
-  it("keeps both proof inputs opt-in and secure-file admission independent", () => {
-    expect(workflow).toMatch(/inputs:\n      secure_file_credential_proof:\n(?: {8}[^\n]*\n)*?        default: false\n        type: boolean\n      windows_package_capacity_proof:/u);
-    for (const name of credential) {
-      expect(jobs[name]).not.toContain("windows_package_capacity_proof");
-      expect(jobs[name]).toMatch(/node:\n          - 22\.23\.4\n          - 24\.22\.1/u);
-    }
-    expect(jobs["secure-file-credential-proof"]).toContain("- secure-file-credential-candidate-build");
-    expect(jobs["secure-file-credential-proof"]).toContain("- secure-file-credential-historical-build");
+  it("keeps the capacity comparison opt-in", () => {
+    expect(workflow).toMatch(/windows_package_capacity_proof:\n(?: {8}[^\n]*\n)*?        default: false\n        type: boolean/u);
   });
 });
