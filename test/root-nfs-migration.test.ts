@@ -77,6 +77,23 @@ describe.runIf(process.platform === "linux" && Boolean(nfsRoot))("confirmed NFS 
   });
 });
 
+const maskedRoot = process.env.FS_SAFE_NFS_MASKED_ROOT;
+
+it.runIf(process.platform === "linux" && Boolean(maskedRoot))("restores an unused POSIX ACL mask only on a confirmed NFSv4 POSIX server", async () => {
+  const directory = maskedRoot!;
+  const scoped = await root(directory);
+  await using opened = await fs.open(directory);
+  const mountId = getNfsMountIdentity(opened.fd)!;
+  const nfs = { mountId, authoritativeAccess: true as const, ownerOnlyCreation: true as const };
+  const accessFrom = { path: "source", exclusiveAccess: true as const, nfs };
+  await expect(scoped.mkdir("target", { accessFrom })).rejects.toMatchObject({ code: "permission-unverified" });
+  await expect(fs.lstat(path.join(directory, "target"))).rejects.toMatchObject({ code: "ENOENT" });
+  const confirmed = { ...accessFrom, nfs: { ...nfs, posixAclMode: true as const } };
+  await scoped.mkdir("target", { accessFrom: confirmed });
+  await scoped.mkdir("target", { accessFrom: confirmed });
+  expect((await fs.stat(path.join(directory, "target"))).mode & 0o7777).toBe(0o770);
+});
+
 const casefoldRoot = process.env.FS_SAFE_NFS_CASEFOLD_ROOT;
 
 it.runIf(process.platform === "linux" && Boolean(casefoldRoot))("refuses two names for one NFS directory entry before unlinking", async () => {

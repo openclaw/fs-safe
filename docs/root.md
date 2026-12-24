@@ -226,7 +226,13 @@ uses only file mode permissions or exposes every access rule through the
 supported POSIX ACL, NFSv4 ACL, and SELinux attributes. Verify that the server
 honors owner-only directory creation even with inherited ACLs. Servers that can
 grant other principals access during creation, such as NFSv4 ACL passthrough,
-require a different migration path. The caller must exclude all other writers on every client through the entire migration and every retry.
+require a different migration path. On NFSv4 servers that translate POSIX ACLs,
+a source can have a group-class mask with permissions unused by any entry.
+Set `posixAclMode: true` only after verifying that the server uses POSIX ACL
+mode updates: changing the group mode bits changes only the ACL mask, leaving
+the underlying access grants intact. This lets the helper restore unused mask
+bits after verifying the installed ACL. Other NFSv4 servers can omit this option.
+The caller must exclude all other writers on every client through the entire migration and every retry.
 The NFS operation validates the mount again, creates the final directory with
 exclusive owner-only access, installs the source policy, and verifies both
 directories. Existing entries are compared without changing them. An interruption

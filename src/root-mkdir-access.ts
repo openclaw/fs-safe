@@ -87,6 +87,7 @@ export async function mkdirWithAccessFrom(
   const observed = accessFrom.ownership === "caller-observed";
   const nfs = accessFrom.nfs;
   const mountId = nfs?.mountId;
+  const posixAclMode = nfs?.posixAclMode === true;
   if (nfs !== undefined && (observed || nfs.authoritativeAccess !== true || nfs.ownerOnlyCreation !== true || typeof mountId !== "string" || !mountId)) {
     throw new TypeError("accessFrom NFS requires exact ownership, a mount ID, authoritativeAccess, and ownerOnlyCreation");
   }
@@ -100,7 +101,7 @@ export async function mkdirWithAccessFrom(
     throw new FsSafeError("helper-unavailable", "directory access preservation requires a supported native helper");
   }
   const accessEquals = (sourceFd: number, targetFd: number) => mountId !== undefined
-    ? binding.preserveNfsDirectoryAccess!(sourceFd, targetFd, mountId, true)
+    ? binding.preserveNfsDirectoryAccess!(sourceFd, targetFd, mountId, true, posixAclMode)
     : observed ? binding.preserveObservedDirectoryAccess!(sourceFd, targetFd, true)
       : binding.directoryAccessEquals!(sourceFd, targetFd);
   const policy = snapshotPinnedMutationPolicy(options.denyMutations, options.mutationSymlinks);
@@ -200,7 +201,7 @@ export async function mkdirWithAccessFrom(
       retainedStage = ownFileDescriptorSync(preserveAccess(() => binding.openDirectoryAccessStage!(held.fd, parent.fd, path.basename(stagePath))), close);
     }
     preserveAccess(() => mountId !== undefined
-      ? binding.preserveNfsDirectoryAccess!(source.fd, held.fd, mountId, false)
+      ? binding.preserveNfsDirectoryAccess!(source.fd, held.fd, mountId, false, posixAclMode)
       : observed ? binding.preserveObservedDirectoryAccess!(source.fd, held.fd, false)
         : binding.copyDirectoryAccess!(source.fd, retainedStage?.fd ?? held.fd));
     preparedFd = held.fd;

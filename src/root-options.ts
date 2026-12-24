@@ -102,7 +102,7 @@ export type RootMkdirOptions = Pick<RootDefaults, "assertBeforeMutation" | "deny
     path: string;
     exclusiveAccess: true;
     ownership?: "exact" | "caller-observed";
-    nfs?: { mountId: string; authoritativeAccess: true; ownerOnlyCreation: true };
+    nfs?: { mountId: string; authoritativeAccess: true; ownerOnlyCreation: true; posixAclMode?: true };
   };
 };
 

@@ -146,7 +146,7 @@ fn install(fd: BorrowedFd<'_>, name: &CStr, source: &Attribute, target: &Attribu
     result.map_err(|e| os_error(e, "preserve NFS directory ACL"))
 }
 
-fn preserve(source: i32, target: i32, mount: &str, match_existing: bool) -> NativeResult<bool> {
+fn preserve(source: i32, target: i32, mount: &str, match_existing: bool, posix_acl_mode: bool) -> NativeResult<bool> {
     let access = snapshot(source, mount)?;
     let current = snapshot(target, mount)?;
     if match_existing || access == current { return Ok(access == current); }
@@ -174,7 +174,11 @@ fn preserve(source: i32, target: i32, mount: &str, match_existing: bool) -> Nati
     let installed = rustix::fs::fstat(target_fd).map_err(|e| os_error(e, "inspect installed NFS mode"))?;
     if installed.st_mode & 0o7777 != access.mode {
         if access.acl[2..=3].iter().any(|acl| matches!(acl, Attribute::Value(_))) {
-            return Err(native_error("permission-unverified", "NFSv4 ACL did not establish the source mode"));
+            let installed_mode = installed.st_mode & 0o7777;
+            if !posix_acl_mode || (installed_mode ^ access.mode) & !0o070 != 0 ||
+                installed_mode & !access.mode != 0 || snapshot(target, mount)?.acl != access.acl {
+                return Err(native_error("permission-unverified", "NFSv4 ACL did not establish the source mode"));
+            }
         }
         rustix::fs::fchmod(target_fd, Mode::from_bits_retain(access.mode))
             .map_err(|e| os_error(e, "preserve NFS directory mode"))?;
@@ -186,6 +190,6 @@ fn preserve(source: i32, target: i32, mount: &str, match_existing: bool) -> Nati
 }
 
 #[napi(js_name = "preserveNfsDirectoryAccess")]
-pub fn preserve_nfs_directory_access(env: Env, source: i32, target: i32, mount: String, match_existing: bool) -> Result<bool> {
-    into_napi(env, preserve(source, target, &mount, match_existing))
+pub fn preserve_nfs_directory_access(env: Env, source: i32, target: i32, mount: String, match_existing: bool, posix_acl_mode: bool) -> Result<bool> {
+    into_napi(env, preserve(source, target, &mount, match_existing, posix_acl_mode))
 }
