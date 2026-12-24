@@ -56,6 +56,7 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
   const maxDirectories = budget(options.maxDirectories, 4096, "maxDirectories");
   const maxEntries = budget(options.maxEntries, 100_000, "maxEntries");
   const maxPendingPaths = budget(options.maxPendingPaths, 256, "maxPendingPaths", 4096);
+  const scanOptions = { exclude: options.exclude, maxDirectories, maxEntries, maxPendingPaths };
   if (typeof options.onInvalidate !== "function") throw new TypeError("watch requires onInvalidate");
   const callerSignal = options.signal ? AbortSignal.any([options.signal]) : undefined;
   const makeGeneration = (scopes: readonly WatchScope[]) => ({
@@ -88,7 +89,7 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
   let runningWaiter: ReturnType<typeof deferred> | undefined;
   let pendingHint = false;
   let pendingBackendOverflow = false;
-  let pendingChanges: Map<string, NativeWatchHint> | undefined = new Map();
+  let pendingChanges: Map<string, NativeWatchHint> | undefined = new Map(), pendingExcluded = new Map<string, NativeWatchHint>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let hintTimer: ReturnType<typeof setTimeout> | undefined;
   type Generation = typeof current;
@@ -118,7 +119,7 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
   };
   const clearTimers = () => {
     clearTimeout(timer); clearTimeout(hintTimer);
-    timer = undefined; hintTimer = undefined; pending = false; pendingHint = false; pendingChanges = new Map();
+    timer = undefined; hintTimer = undefined; pending = false; pendingHint = false; pendingChanges = new Map(); pendingExcluded = new Map();
     pendingBackendOverflow = false;
     pendingUncertain = false;
   };
@@ -183,14 +184,15 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
     if (batch.overflow) pendingChanges = undefined;
     else if (pendingChanges) for (const hint of batch.hints) {
       if (hint.event === "rename") pendingUncertain = true;
+      const key = JSON.stringify([hint.directory, hint.name, hint.event === "children" || hint.event === "subtree" ? hint.event : "entry"]);
       if (typeof hint.name === "string" && excludedWatchPath(snapshot, hint.directory ? path.join(hint.directory, hint.name) : hint.name)) {
-        pendingUncertain = true;
+        if (hint.event === "change" && (pendingExcluded.has(key) || pendingExcluded.size < maxPendingPaths)) pendingExcluded.set(key, hint);
+        else pendingUncertain = true;
         continue;
       }
       // Multiple bounded native batches can still fill the JS coalescing window.
       // A Root fold retains discovery while letting the guarded diff own detail.
       if (pendingChanges.get("subtree-root")?.event === "subtree") continue;
-      const key = JSON.stringify([hint.directory, hint.name, hint.event === "children" || hint.event === "subtree" ? hint.event : "entry"]);
       if (!pendingChanges.has(key) && pendingChanges.size >= maxPendingPaths) {
         pendingChanges.clear();
         pendingChanges.set("subtree-root", { directory: "", name: "", event: "subtree" });
@@ -229,21 +231,20 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
     }
     const hadHints = pendingHint;
     const hadBackendOverflow = pendingBackendOverflow;
-    const hints = pendingChanges;
+    const hints = pendingChanges, excludedHints = pendingExcluded;
     const age = performance.now() - lastFullReconcile;
     const full = fullRequested || pendingUncertain || age < 0 || age >= fullReconcileIntervalMs;
     const periodic = periodicRequested;
     periodicRequested = false;
     fullRequested = false; pendingUncertain = false;
-    pendingHint = false; pendingChanges = new Map();
+    pendingHint = false; pendingChanges = new Map(); pendingExcluded = new Map();
     pendingBackendOverflow = false;
     clearTimeout(hintTimer); hintTimer = undefined;
     let scanScopes = g.scopes;
     if (snapshot && hadHints && hints && !full && !periodic) {
       try {
-        const admitted = await admittedNativeChanges(context, g.scopes, snapshot, snapshot, {
-          hints: [...hints.values()], overflow: false,
-        }, g.abort.signal, maxPendingPaths, true);
+        const admitted = await admittedNativeChanges(context, g.scopes, snapshot, snapshot,
+          { hints: [...hints.values(), ...excludedHints.values()], overflow: false }, g.abort.signal, maxPendingPaths, true, scanOptions);
         check(g);
         if (admitted?.length === 0) return;
         if (admitted) scanScopes = watchRescanScopes(g.scopes, snapshot, admitted) ?? g.scopes;
@@ -258,7 +259,7 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
     notifyHealth();
     check(g);
     const probe = snapshot && !full && (!hadHints || periodic)
-      ? await probeWatchSnapshot(context, snapshot, g.abort.signal, options.exclude) : undefined;
+      ? await probeWatchSnapshot(context, snapshot, g.abort.signal, scanOptions) : undefined;
     check(g);
     let reuse = probe?.reuse;
     if (snapshot && probe?.stable && !hadHints && (mode === "poll" || backend) &&
@@ -284,7 +285,7 @@ export function watch(root: Root, input: WatchOptions): WatchSubscription {
     let next: WatchSnapshot;
     for (let attempt = 0; ; attempt++) {
       if (scanScopes === g.scopes) { clearTimeout(timer); timer = undefined; }
-      try { next = await scanWatch(context, scanScopes, { exclude: options.exclude, maxDirectories, maxEntries, maxPendingPaths, admitting: !snapshot, previous: snapshot, reuse }, g.abort.signal,
+      try { next = await scanWatch(context, scanScopes, { ...scanOptions, admitting: !snapshot, previous: snapshot, reuse }, g.abort.signal,
         async (name, identity, guard) => {
           check(g);
           const existing = registered.get(name);

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Stop rescanning every watch scope when an excluded file is written; if `exclude` depends on that file's content, other paths follow at the next periodic check or on `reconcile()`.
+
 ## 0.32.0 - 2026-12-24
 
 - Preserve directory access on local Windows NTFS.
