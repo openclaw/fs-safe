@@ -11,7 +11,9 @@ cd fs-safe
 pnpm install --frozen-lockfile
 ```
 
-Use Node.js 22 or newer and the pnpm version declared in `package.json`.
+Building and testing need Node.js 22.12 or newer on the 22 line, or 24 or 26.
+The published package supports every Node.js 22 release. Use the pnpm version
+declared in `package.json`.
 Install the exact .NET SDK pinned in `global.json` to build the Windows helper.
 A non-Windows build can skip that step, but package checks require the helper
 even on other platforms.
