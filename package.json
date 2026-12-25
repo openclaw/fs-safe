@@ -222,7 +222,7 @@
     "istanbul-lib-coverage": "3.2.2",
     "istanbul-lib-report": "3.0.1",
     "istanbul-reports": "3.2.0",
-    "rolldown": "1.5.1",
+    "rolldown": "1.6.0",
     "sigstore": "5.0.3",
     "tar": "8.1.12",
     "typescript": "^7.1.2",
