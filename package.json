@@ -214,7 +214,7 @@
   },
   "devDependencies": {
     "@emnapi/runtime": "2.0.0-rc.1",
-    "@napi-rs/cli": "3.12.0",
+    "@napi-rs/cli": "3.13.0",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "5.1.2",
     "acorn": "8.19.2",
