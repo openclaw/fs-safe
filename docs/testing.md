@@ -7,6 +7,11 @@ replayable return/error/tree receipts and bounded reduced repros. Its small
 
 ## Coverage gates
 
+The daily schedule skips collection when the latest push run for the exact
+main commit passed and was created less than 24 hours ago. The job summary links
+to that run. If the lookup fails, the full coverage workflow runs. Pull requests,
+pushes and manual runs always collect fresh coverage.
+
 The coverage workflow measures `src/**/*.ts` with V8 on Linux, macOS, and
 Windows, then merges their counters before enforcing the thresholds in
 `vitest.config.ts`: lines 94%, statements 92%, functions 95%, and branches 89%.

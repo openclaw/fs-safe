@@ -18,7 +18,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  recent_push:
+    name: Check for recent main coverage
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    outputs:
+      covered: ${{ steps.lookup.outputs.covered }}
+    steps:
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if run_id=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/coverage.yml/runs" \
+            --method GET -f event=push -f branch=main -f head_sha="$GITHUB_SHA" -f per_page=1 |
+            jq -er --arg sha "$GITHUB_SHA" '
+              .workflow_runs[0]
+              | select(.event == "push" and .head_branch == "main" and .head_sha == $sha)
+              | select(.status == "completed" and .conclusion == "success")
+              | (now - (.created_at | fromdateiso8601)) as $age
+              | select($age >= 0 and $age < 86400)
+              | .id | numbers
+            '); then
+            echo "covered=true" >> "$GITHUB_OUTPUT"
+            echo "Skipping repeat coverage for $GITHUB_SHA. [Successful main run]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No recent successful push confirmed. Running coverage." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   coverage:
+    needs: recent_push
+    if: ${{ !cancelled() && needs.recent_push.outputs.covered != 'true' }}
     # Keep the required status identifier; runs-on uses the current matrix runner.
     name: Node 22 coverage (${{ matrix.os == 'xcode-27' && 'macos-15' || matrix.os }})
     runs-on: ${{ matrix.os == 'windows-latest' && 'fs-safe-windows-16core' || matrix.os }}
@@ -73,6 +106,7 @@ jobs:
   report:
     name: Merged coverage
     needs: coverage
+    if: ${{ !cancelled() && needs.coverage.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -131,6 +165,8 @@ jobs:
 
   rust-coverage:
     name: Rust coverage (Linux)
+    needs: recent_push
+    if: ${{ !cancelled() && needs.recent_push.outputs.covered != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
