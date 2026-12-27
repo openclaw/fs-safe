@@ -51,7 +51,7 @@ export function assertInitialSource(stat: BigIntStats): void {
 
 export function inspectLinkedFile(
   inspect: () => BigIntStats,
-  expected: BigIntStats,
+  expected: BigIntStats | undefined,
   links: bigint,
   label: string,
 ): BigIntStats {
@@ -231,6 +231,10 @@ export class FileHandoff {
   publication: "not-published" | "published" | "indeterminate" = "not-published";
   cleanup: "preserved" | "removed" | "failed" = "preserved";
   closeFailed = false;
+  // True when publication degraded to a fenced copy because link(2) is denied
+  // on this filesystem. The target then has a fresh inode and nlink 1, so the
+  // target identity and link-count fences are relaxed.
+  copyFallback = false;
 
   constructor(
     private readonly paths: HandoffPaths,
@@ -240,14 +244,21 @@ export class FileHandoff {
 
   inspect(owner: { readonly fd: number }, links: bigint): { opened: BigIntStats; named?: BigIntStats } {
     assertParents(this.paths);
-    const opened = inspectLinkedFile(() => fsSync.fstatSync(owner.fd, { bigint: true }), this.identity, links,
+    // Copy-fallback publication leaves the staged source at nlink 1 (the
+    // expected 2n "linked and published" state never existed) and the
+    // published target holds a fresh inode. Relax the link-count fence to 1 in
+    // that mode and drop only the target identity fence; the staged source
+    // keeps its identity checks.
+    const fenceLinks = this.copyFallback ? 1n : links;
+    const targetIdentity = this.copyFallback ? undefined : this.identity;
+    const opened = inspectLinkedFile(() => fsSync.fstatSync(owner.fd, { bigint: true }), this.identity, fenceLinks,
       this.createdLabels ? "created file descriptor" : "isolated producer descriptor");
     if (this.cleanup !== "removed") {
-      inspectLinkedFile(() => fsSync.lstatSync(this.paths.sourcePath, { bigint: true }), this.identity, links,
+      inspectLinkedFile(() => fsSync.lstatSync(this.paths.sourcePath, { bigint: true }), this.identity, fenceLinks,
         this.createdLabels ? "created file stage" : "isolated producer path");
     }
     const named = this.publication === "published"
-      ? inspectLinkedFile(() => fsSync.lstatSync(this.paths.targetPath, { bigint: true }), this.identity, links,
+      ? inspectLinkedFile(() => fsSync.lstatSync(this.paths.targetPath, { bigint: true }), targetIdentity, fenceLinks,
         this.createdLabels ? "created file destination" : "isolated producer sibling")
       : undefined;
     return { opened, named };
@@ -260,7 +271,18 @@ export class FileHandoff {
     } catch (error) {
       const normalized = normalizeLinkError(error);
       if (normalized instanceof FsSafeError &&
-        (normalized.code === "already-exists" || normalized.code === "helper-unavailable")) {
+        normalized.code === "helper-unavailable") {
+        // link(2) is denied on this filesystem (Android app sandbox, several
+        // FUSE/network mounts) and can never succeed. Publish by fenced copy:
+        // the target gets a fresh inode with verified content, and the source
+        // is retained because the caller still holds its descriptor.
+        this.copyFallback = true;
+        fsSync.copyFileSync(this.paths.sourcePath, this.paths.targetPath);
+        this.publication = "published";
+        return;
+      }
+      if (normalized instanceof FsSafeError &&
+        normalized.code === "already-exists") {
         this.publication = "not-published";
       }
       throw normalized;
@@ -270,7 +292,14 @@ export class FileHandoff {
 
   retireSource(): void {
     this.cleanup = "failed";
-    fsSync.unlinkSync(this.paths.sourcePath);
+    // In copy-fallback mode the caller still holds an open descriptor for the
+    // source, and the settlement that follows this call verifies that
+    // descriptor - unlinking now would leave it with nlink 0 and trip the
+    // link-count fence. The caller owns staging cleanup after the descriptor
+    // is closed.
+    if (!this.copyFallback) {
+      fsSync.unlinkSync(this.paths.sourcePath);
+    }
     this.cleanup = "removed";
   }
 

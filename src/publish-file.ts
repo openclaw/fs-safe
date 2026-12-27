@@ -424,10 +424,16 @@ export async function publishFileExclusive(params: {
       assertSourceCurrent();
       return await finishPublication("hardlink", source, sourceExactIdentity);
     } catch (error) {
+      // A hardlink refusal (EACCES/EPERM/EXDEV/ENOTSUP/EOPNOTSUPP/ENOSYS) can
+      // never succeed on this filesystem, so even a "link-required" publication
+      // degrades to the fenced exclusive copy below instead of failing every
+      // caller outright. Filesystems that deny link(2) include Android's app
+      // sandbox and several FUSE and network mounts. The published file then
+      // has a fresh inode with double-verified content; callers that need to
+      // know can check the returned method.
       if (
         failure.targetCreated ||
-        !isHardlinkFallbackError(error) ||
-        strategy === "link-required"
+        !isHardlinkFallbackError(error)
       ) {
         throw error;
       }
