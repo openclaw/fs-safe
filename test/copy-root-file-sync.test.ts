@@ -9,6 +9,7 @@ import { useRealTempDirs } from "./helpers/vitest.js";
 import * as creation from "../src/create.js";
 import { probeTreeClone, readCloneFileMetadata } from "../src/copy.js";
 import { fileSymlinkOrSkip } from "./helpers/file-symlink.js";
+import { expectCopyParentChangeRejected } from "./helpers/copy-parent-change.js";
 
 const { tempRoot } = useRealTempDirs();
 const native = loadTestNative("required-env");
@@ -144,18 +145,7 @@ describe.each([false, true])("caller mutation authority (native=%s)", useNative 
   });
 
   it.each(["source", "destination"] as const)("rechecks a %s parent changed by the callback", async side => {
-    const f = await fixture();
-    let changed = false;
-    expect(() => copyRootFileSync({ ...f.options, assertBeforeMutation: () => {
-      if (changed) return;
-      changed = true;
-      const root = f.options[side].rootPath;
-      fs.renameSync(root, `${root}.original`);
-      fs.mkdirSync(root);
-      if (side === "source") fs.writeFileSync(f.source, "replacement source");
-    } })).toThrow(expect.objectContaining({ code: "path-mismatch" }));
-    expect(changed).toBe(true);
-    expect(fs.readdirSync(f.targetRoot)).toEqual([]);
+    expectCopyParentChangeRejected(copyRootFileSync, await fixture(), side);
   });
 
   it.each([false, true])("settles only its owned partial after revocation (replacement=%s)", async replace => {
