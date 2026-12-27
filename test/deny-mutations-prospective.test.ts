@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertMutationNotDenied } from "../src/deny-mutations.js";
+import { createMutationDenyMatcher } from "../src/deny-mutation-match.js";
 import { assertFileLockSyncRootMutationAllowed } from "../src/file-lock-sync-root.js";
 import * as caseProbe from "../src/path-case.js";
 import * as suffixProbe from "../src/path-suffix-aliases.js";
@@ -152,6 +153,29 @@ it.skipIf(process.platform === "win32")("canonicalizes a symlink ancestor before
   expect(() => assertMutationNotDenied(path.join(directory, "alias", "cafe\u0301"), {
     paths: [path.join(directory, "actual", "caf\u00e9")],
   })).toThrow(expect.objectContaining({ code: "denied-path" }));
+});
+
+it("compares physical identity for aliased existing parents with missing children", async () => {
+  const directory = await tempRoot("fs-safe-deny-parent-identity-");
+  const parent = path.join(directory, "Parent");
+  const alias = path.join(directory, "parent");
+  fs.mkdirSync(parent);
+  if (!fs.existsSync(alias)) {
+    fs.symlinkSync(parent, alias, process.platform === "win32" ? "junction" : "dir");
+  }
+  const originalIdentity = fs.statSync(parent, { bigint: true });
+  const aliasIdentity = fs.statSync(alias, { bigint: true });
+  expect([aliasIdentity.dev, aliasIdentity.ino])
+    .toEqual([originalIdentity.dev, originalIdentity.ino]);
+  const target = path.join(alias, "cafe\u0301");
+  const denied = path.join(parent, "caf\u00e9");
+
+  expect(createMutationDenyMatcher()(target, denied, false)).toBe(true);
+  for (const assert of [assertMutationNotDenied, assertFileLockSyncRootMutationAllowed]) {
+    expect(() => assert(target, { paths: [denied] }))
+      .toThrow(expect.objectContaining({ code: "denied-path" }));
+  }
+  expect(fs.readdirSync(parent)).toEqual([]);
 });
 
 it("protects prospective aliased ancestors for move destinations", async () => {

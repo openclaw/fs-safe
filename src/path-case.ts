@@ -22,37 +22,80 @@ function swapAsciiCase(value: string): string {
   });
 }
 
-function probeEntry(directory: string, name: string, names: ReadonlySet<string>): boolean | undefined {
-  const alternate = swapAsciiCase(name);
-  if (alternate === name) return undefined;
-  const bothListed = names.has(name) && names.has(alternate);
-  const originalPath = path.join(directory, name);
-  let original: BigIntStats;
-  let observed: boolean;
+function observePathNamePair(
+  originalPath: string,
+  alternatePath: string,
+  names?: ReadonlySet<string>,
+): boolean | undefined {
+  let parents: { pathname: string; real: string; identity: BigIntStats }[];
+  let original: BigIntStats | undefined;
+  let other: BigIntStats | undefined;
+  let observed = false;
   try {
-    original = inspectFileIdentitySync(() => fs.lstatSync(originalPath, { bigint: true }));
-    try {
-      const other = inspectFileIdentitySync(() => fs.lstatSync(path.join(directory, alternate), { bigint: true }));
-      const sameIdentity = sameFileIdentityForCleanup(original, other);
-      if (sameIdentity || bothListed) {
-        // Matching inodes can belong to newly linked case-distinct names.
-        const currentNames = new Set(fs.readdirSync(directory));
-        const bothCurrent = currentNames.has(name) && currentNames.has(alternate);
-        if (bothListed && !bothCurrent) return undefined;
-        observed = sameIdentity && !bothCurrent;
-      } else {
-        observed = false;
+    parents = [originalPath, alternatePath].map(file => {
+      const pathname = path.dirname(file);
+      const real = realpathSync.native(pathname);
+      return { pathname, real, identity: inspectDirectoryIdentitySync(real) };
+    });
+    if (sameFileIdentityForCleanup(parents[0]!.identity, parents[1]!.identity)) {
+      const name = path.basename(originalPath);
+      const alternate = path.basename(alternatePath);
+      original = inspectFileIdentitySync(() => fs.lstatSync(originalPath, { bigint: true }));
+      try {
+        other = inspectFileIdentitySync(() => fs.lstatSync(alternatePath, { bigint: true }));
+      } catch (error) {
+        if ((names?.has(name) && names.has(alternate)) || !isNotFoundPathError(error)) return undefined;
       }
-    } catch (error) {
-      if (bothListed || !isNotFoundPathError(error)) return undefined;
-      observed = false;
+      if (other !== undefined && sameFileIdentityForCleanup(original, other)) {
+        // Matching inodes can belong to newly linked case-distinct names.
+        const initialNames = names ?? new Set(fs.readdirSync(parents[0]!.real));
+        const bothListed = initialNames.has(name) && initialNames.has(alternate);
+        const currentNames = new Set(fs.readdirSync(parents[0]!.real));
+        const bothCurrent = currentNames.has(name) && currentNames.has(alternate);
+        if ((bothListed && !bothCurrent) || (!currentNames.has(name) && !currentNames.has(alternate))) return undefined;
+        observed = name === alternate || !bothCurrent;
+      }
     }
   } catch {
     return undefined;
   }
-  // Disappearance during lookup is not evidence that case variants are distinct.
-  inspectFileIdentitySync(() => fs.lstatSync(originalPath, { bigint: true }), original);
+  if (original) {
+    inspectFileIdentitySync(() => fs.lstatSync(originalPath, { bigint: true }), original);
+    if (other) inspectFileIdentitySync(() => fs.lstatSync(alternatePath, { bigint: true }), other);
+    else {
+      try {
+        fs.lstatSync(alternatePath);
+        return undefined;
+      } catch (error) {
+        if (!isNotFoundPathError(error)) throw error;
+      }
+    }
+  }
+  for (const parent of parents) {
+    inspectDirectoryIdentitySync(parent.real, parent.identity);
+    inspectDirectoryIdentitySync(realpathSync.native(parent.pathname), parent.identity);
+    inspectDirectoryIdentitySync(parent.real, parent.identity);
+  }
   return observed;
+}
+
+export function observePathNamePairSync(
+  originalPath: string,
+  alternatePath: string,
+  names?: ReadonlySet<string>,
+): boolean | undefined {
+  try {
+    return observePathNamePair(originalPath, alternatePath, names);
+  } catch {
+    return undefined;
+  }
+}
+
+function probeEntry(directory: string, name: string, names: ReadonlySet<string>): boolean | undefined {
+  const alternate = swapAsciiCase(name);
+  return alternate === name ? undefined : observePathNamePair(
+    path.join(directory, name), path.join(directory, alternate), names,
+  );
 }
 
 function probeTemporaryEntry(directory: string): boolean | undefined {

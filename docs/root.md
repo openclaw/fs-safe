@@ -27,7 +27,7 @@ and assertions.
 | `symlinks`, `hardlinks` | `"reject"` | [Read policy](security-model.md#symlinks-read-side). Set `hardlinks: "allow"` only when other names are acceptable. |
 | `maxBytes` | 16 MiB on reads | An explicit Root cap also limits streamed creates and imports. |
 | `mutationSymlinks` | Operation-specific | Independent of reads. Use `"reject"` for uniform rejection. |
-| `denyMutations` | None | Combine absolute `paths` and subtree `prefixes` with per-call denies. |
+| `denyMutations` | None | Combine absolute `paths`, subtree `prefixes`, and captured `anchoredSubtrees` with per-call denies. |
 | `assertBeforeMutation` | None | Run the Root check before the call's check. |
 | `mkdir` | True | Create missing parents for writes, imports, append and writable opens. |
 | `mode` | New files `0o600` | Replacement inherits existing permissions unless overridden. |

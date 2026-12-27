@@ -6,6 +6,7 @@ export {
 export type * from "./errors.js";
 export {
   DEFAULT_ROOT_MAX_BYTES,
+  captureSubtreeDenial,
   root,
   type Root,
 } from "./root.js";

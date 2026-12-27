@@ -1,5 +1,5 @@
 import path from "node:path";
-import { assertMutationNotDenied, type DenyMutationPolicy } from "./deny-mutations.js";
+import { assertMutationNotDenied, snapshotDenyMutationPolicy, type DenyMutationPolicy } from "./deny-mutations.js";
 import { createMutationDenyMatcher } from "./deny-mutation-match.js";
 import { FsSafeError } from "./errors.js";
 import { isPathInside } from "./path.js";
@@ -61,10 +61,7 @@ export function snapshotPinnedMutationPolicy(
   mutationSymlinks: MutationSymlinkPolicy | undefined,
 ): PinnedMutationPolicySnapshot | undefined {
   if (denyMutations === undefined && mutationSymlinks === undefined) return undefined;
-  const denySnapshot = denyMutations === undefined ? undefined : Object.freeze({
-    paths: denyMutations.paths === undefined ? undefined : Object.freeze([...denyMutations.paths]),
-    prefixes: denyMutations.prefixes === undefined ? undefined : Object.freeze([...denyMutations.prefixes]),
-  });
+  const denySnapshot = denyMutations === undefined ? undefined : snapshotDenyMutationPolicy(denyMutations);
   return Object.freeze({ denyMutations: denySnapshot, mutationSymlinks });
 }
 
@@ -96,6 +93,7 @@ function captureEpoch(
   policy: PinnedMutationPolicySnapshot,
   session: ParentWalkSession,
 ): Epoch | undefined {
+  if (policy.denyMutations?.anchoredSubtrees?.length) return undefined;
   const observations = new Map<string, MutationPathObservation>();
   const observe = (pathname: string) => {
     if (!observations.has(pathname)) {

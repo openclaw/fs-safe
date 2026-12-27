@@ -215,6 +215,14 @@ console.log(copied.bytes, copied.method, copied.identity, copied.sourceIdentity)
 reading them, so they always use the byte copy (`method: "copy"`); `clone: "always"`
 is unsupported with them. Callers choose the ranges; the resulting file contains
 substituted zeros rather than the source bytes in those regions.
+
+Optional `assertBeforeMutation` is captured once and called without a receiver.
+It must be synchronous. The helper rechecks its admitted paths after the callback,
+before native creation/transfer, each fallback write, and mode changes. Throwing revokes further
+mutation, but still permits identity-checked cleanup of the helper's own partial
+file and closure of its descriptors. A replacement is preserved; a cleanup failure
+retains both errors. Copies without this callback keep their existing checks.
+
 `CopiedRootFileSync` owns a
 readable/writable `fd`, with idempotent `close()` and `Symbol.dispose`, and returns
 `path`, `bytes`, `method` (`"clone"`, `"copy-file-range"`, or `"copy"`), and exact

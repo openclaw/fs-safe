@@ -18,6 +18,7 @@ import { inspectOpenedPathIdentitySync } from "./root-read-admission.js";
 import { openStagedDirectory } from "./staged-directory.js";
 import { inspectFileIdentitySync } from "./strict-file-identity.js";
 import { normalizeZeroRanges, type ZeroRange } from "./zero-ranges.js";
+import { composeMutationAssertions, rethrowMutationAuthorityError } from "./mutation-authority.js";
 
 export type CopyRootFileSyncOptions = {
   source: CopyPath;
@@ -30,6 +31,8 @@ export type CopyRootFileSyncOptions = {
   sourceHardlinks?: "reject" | "allow";
   /** Source byte ranges written as zeros without being read. Requires a byte copy. */
   zeroRanges?: readonly ZeroRange[];
+  /** Synchronous caller authority, rechecked before creation, writes, and mode changes. */
+  assertBeforeMutation?: () => void;
 };
 
 export type CopiedRootFileSync = OwnedFileDescriptorSync & Readonly<{
@@ -96,6 +99,11 @@ function copyRootFileWithAdmissionSync(
   const preserveSourceMode = options.preserveSourceMode;
   const sourceHardlinks = options.sourceHardlinks ?? "reject";
   const zeroRanges = normalizeZeroRanges(options.zeroRanges);
+  const requestedAssertion = options.assertBeforeMutation;
+  if (requestedAssertion !== undefined && typeof requestedAssertion !== "function") {
+    throw new TypeError("assertBeforeMutation must be a function");
+  }
+  const assertion = composeMutationAssertions(undefined, requestedAssertion);
   if (mode !== undefined && (!Number.isInteger(mode) || mode < 0 || mode > 0o777)) {
     throw new FsSafeError("invalid-path", "copy mode must be an integer from 0 to 0o777");
   }
@@ -141,6 +149,22 @@ function copyRootFileWithAdmissionSync(
       }
     };
     const selectedMode = mode ?? (preserveSourceMode ? Number(sourceIdentity.mode & 0o777n) : 0o600 & ~process.umask());
+    const verifyTarget = () => {
+      target!.assertCurrent();
+      const current = inspectFileIdentitySync(() => fs.fstatSync(targetOwner!.fd, { bigint: true }), identity);
+      const named = inspectFileIdentitySync(() => inspectOpenedPathIdentitySync(target!.path, undefined), identity);
+      if (!current.isFile() || current.nlink !== 1n || !named.isFile() || named.nlink !== 1n) {
+        throw new FsSafeError("path-mismatch", "copy destination changed");
+      }
+      return current;
+    };
+    const assertMutation = assertion && (() => {
+      assertion();
+      // A caller callback can change paths; it cannot replace our admissions.
+      verifySource();
+      target!.assertCurrent();
+      if (targetOwner && identity) verifyTarget();
+    });
     let copied: NativeFileCopyResult | undefined;
     verifySource();
     target.assertCurrent();
@@ -151,6 +175,7 @@ function copyRootFileWithAdmissionSync(
       parentOpen = true;
       inspectFileIdentitySync(() => fs.fstatSync(parent.fd, { bigint: true }), { dev: BigInt(target.parent.stat.dev), ino: BigInt(target.parent.stat.ino) });
       target.assertCurrent();
+      assertMutation?.();
       try {
         copied = nativeCopy(opened.fd, parent.fd, path.basename(target.path), clone,
           maxBytes !== undefined && Number.isFinite(maxBytes) ? maxBytes : undefined);
@@ -162,18 +187,9 @@ function copyRootFileWithAdmissionSync(
     } else {
       if (clone === "always") throw new FsSafeError("unsupported-platform", "synchronous native file cloning is unavailable");
       targetOwner = createFileWithAdmissionSync(target.path,
-        { mode: 0o600, assertBeforeMutation: target.assertCurrent }, creationAdmissionFromParent(target.parent));
+        { mode: 0o600, assertBeforeMutation: assertMutation ?? target.assertCurrent }, creationAdmissionFromParent(target.parent));
     }
     identity = inspectFileIdentitySync(() => fs.fstatSync(targetOwner!.fd, { bigint: true }));
-    const verifyTarget = () => {
-      target!.assertCurrent();
-      const current = inspectFileIdentitySync(() => fs.fstatSync(targetOwner!.fd, { bigint: true }), identity);
-      const named = inspectFileIdentitySync(() => inspectOpenedPathIdentitySync(target!.path, undefined), identity);
-      if (!current.isFile() || current.nlink !== 1n || !named.isFile() || named.nlink !== 1n) {
-        throw new FsSafeError("path-mismatch", "copy destination changed");
-      }
-      return current;
-    };
     verifyTarget();
     if (copied?.errorCode) {
       throw copyError(nativeCopyFailure(copied));
@@ -183,13 +199,16 @@ function copyRootFileWithAdmissionSync(
       throw new FsSafeError("helper-failed", "native copy returned an unknown method");
     }
     if (!copied) {
-      copyFileDescriptorSync(opened.fd, targetOwner.fd, { maxBytes, zeroRanges });
+      copyFileDescriptorSync(opened.fd, targetOwner.fd, {
+        maxBytes, zeroRanges, ...(assertMutation ? { assertBeforeMutation: assertMutation } : {}),
+      });
     }
     verifySource();
     const completed = verifyTarget();
     if (maxBytes !== undefined && Number.isFinite(maxBytes) && completed.size > BigInt(maxBytes)) {
       throw new FsSafeError("too-large", "copy exceeds maxBytes");
     }
+    assertMutation?.();
     fs.fchmodSync(targetOwner.fd, selectedMode);
     verifySource();
     verifyTarget();
@@ -204,6 +223,8 @@ function copyRootFileWithAdmissionSync(
   } catch (error) {
     const primary = copyError(error);
     const cleanup: unknown[] = [];
+    // Revocation stops new writes, not settlement of our exact owned partial.
+    // Cleanup keeps its original identity/parent checks and preserves replacements.
     if (targetOwner && target) {
       try {
         if (parentOpen) {
@@ -223,6 +244,6 @@ function copyRootFileWithAdmissionSync(
         details: { path: target?.path, cleanup: "failed" },
       });
     }
-    throw primary;
+    rethrowMutationAuthorityError(primary);
   }
 }

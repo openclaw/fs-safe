@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add anchored subtree exclusions for no-follow runtime namespaces, so an unreadable protected descendant does not block unrelated cleanup while its directory anchor remains verifiable.
+- Allow synchronous guarded file copies to recheck caller mutation authority while preserving their existing identity-bound cleanup and descriptor settlement.
+- Preserve append denial after callbacks move an opened file, reject lost cleanup anchors even with forced removal, and recognize existing case or Unicode path aliases without conflating distinct hardlinks.
+
 ## 0.32.0 - 2026-12-24
 
 - Preserve directory access on local Windows NTFS.

@@ -5,6 +5,7 @@ import { FsSafeError } from "./errors.js";
 import { assertNoNulPathInput, isNotFoundPathError } from "./path.js";
 import { realpathSync } from "./realpath.js";
 import { resolveExistingAncestor } from "./root-path-existing.js";
+import { assertSubtreeDenialAnchor, snapshotSubtreeDenial, type AnchoredSubtreeDenial } from "./subtree-denial.js";
 import {
   assertNoWindowsPathAlias,
   pathForWindowsFilesystem,
@@ -50,7 +51,18 @@ function strictMutationComparablePaths(pathname: string): readonly string[] {
 export type DenyMutationPolicy = {
   paths?: readonly string[];
   prefixes?: readonly string[];
+  anchoredSubtrees?: readonly AnchoredSubtreeDenial[];
 };
+
+export function snapshotDenyMutationPolicy(policy: DenyMutationPolicy): Readonly<DenyMutationPolicy> {
+  return Object.freeze({
+    paths: policy.paths === undefined ? undefined : Object.freeze([...policy.paths]),
+    prefixes: policy.prefixes === undefined ? undefined : Object.freeze([...policy.prefixes]),
+    ...(policy.anchoredSubtrees === undefined ? {} : {
+      anchoredSubtrees: Object.freeze(policy.anchoredSubtrees.map(snapshotSubtreeDenial)),
+    }),
+  });
+}
 
 type DenyMutationCheckOptions = {
   protectAncestors?: boolean;
@@ -81,7 +93,7 @@ export function assertMutationNotDenied(
   options: DenyMutationCheckOptions = {},
   mode: "root" | "sync-root-lock" = "root",
 ): void {
-  if (!policy?.paths?.length && !policy?.prefixes?.length) return;
+  if (!policy?.paths?.length && !policy?.prefixes?.length && !policy?.anchoredSubtrees?.length) return;
   const strict = mode === "sync-root-lock";
   const comparablePaths = strict ? strictMutationComparablePaths : resolveMutationComparablePaths;
   const targets = comparablePaths(filePath);
@@ -100,6 +112,20 @@ export function assertMutationNotDenied(
       }
     }
   }
+  for (const raw of policy.anchoredSubtrees ?? []) {
+    const denial = snapshotSubtreeDenial(raw);
+    assertSubtreeDenialAnchor(denial);
+    for (const prefix of denial.prefixes) {
+      for (const root of [denial.rootDir, denial.rootReal]) {
+        const denied = path.join(root, ...prefix.split("/"));
+        for (const target of targets) {
+          if (matches(target, denied, true, options.protectAncestors)) {
+            throw new FsSafeError("denied-path", "path is denied by denyMutations policy");
+          }
+        }
+      }
+    }
+  }
 }
 
 export function mergeDenyMutationPolicies(
@@ -107,13 +133,18 @@ export function mergeDenyMutationPolicies(
   callPolicy: DenyMutationPolicy | undefined,
 ): DenyMutationPolicy | undefined {
   if (!defaultPolicy) {
-    return callPolicy;
+    return callPolicy?.anchoredSubtrees?.length ? snapshotDenyMutationPolicy(callPolicy) : callPolicy;
   }
   if (!callPolicy) {
-    return defaultPolicy;
+    return defaultPolicy.anchoredSubtrees?.length ? snapshotDenyMutationPolicy(defaultPolicy) : defaultPolicy;
   }
   return {
     paths: [...(defaultPolicy.paths ?? []), ...(callPolicy.paths ?? [])],
     prefixes: [...(defaultPolicy.prefixes ?? []), ...(callPolicy.prefixes ?? [])],
+    ...(defaultPolicy.anchoredSubtrees === undefined && callPolicy.anchoredSubtrees === undefined ? {} : {
+      anchoredSubtrees: Object.freeze([
+        ...(defaultPolicy.anchoredSubtrees ?? []), ...(callPolicy.anchoredSubtrees ?? []),
+      ].map(snapshotSubtreeDenial)),
+    }),
   };
 }

@@ -3,6 +3,7 @@ import fsAsync from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDirectory, createDirectorySync, createDirectoryWithAdmission, createFileHandle, createFileSync } from "../src/create.js";
+import { createDirectoryWithReceipt, createDirectoryWithReceiptSync } from "../src/advanced.js";
 import { assertPrivateDirectory, assertPrivateDirectorySync } from "../src/creation-boundary.js";
 import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/native-config.js";
 import { __resetNativeLoaderForTest } from "../src/native.js";
@@ -19,6 +20,23 @@ afterEach(() => {
 });
 
 describe("exclusive leaf creation", () => {
+  it("returns the created directory identity through both advanced receipt exports", async () => {
+    const base = await tempDirs.tempRoot("fs-safe-create-receipt-");
+    for (const sync of [false, true]) {
+      const target = path.join(base, sync ? "sync" : "async");
+      const create = () => sync
+        ? Promise.resolve().then(() => createDirectoryWithReceiptSync(target))
+        : createDirectoryWithReceipt(target);
+      const receipt = await create();
+      const actual = fs.statSync(target, { bigint: true });
+      expect({ dev: receipt.stat.dev, ino: receipt.stat.ino }).toEqual({ dev: actual.dev, ino: actual.ino });
+      fs.writeFileSync(path.join(target, "retained"), "keep");
+      await expect(create()).rejects.toMatchObject({ code: "already-exists" });
+      expect(fs.readFileSync(path.join(target, "retained"), "utf8")).toBe("keep");
+      expect(fs.statSync(target, { bigint: true }).ino).toBe(receipt.stat.ino);
+    }
+  });
+
   it("creates only the requested directory and refuses every existing entry", async () => {
     const base = await tempDirs.tempRoot("fs-safe-create-");
     for (const sync of [false, true]) {

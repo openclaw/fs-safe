@@ -7,3 +7,4 @@ export {
   type Root,
 } from "./root-impl.js";
 export type * from "./root-public-types.js";
+export { captureSubtreeDenial } from "./subtree-denial.js";

@@ -106,6 +106,35 @@ Every mutation combines Root and call denies. Neither can clear the other.
 Spelling is preserved and comparisons canonicalize existing ancestors, so
 a link does not bypass a deny.
 
+For a namespace whose producer never follows links below a known directory,
+capture an anchored subtree denial instead of resolving each protected suffix:
+
+```ts
+import { captureSubtreeDenial, root } from "@openclaw/fs-safe/root";
+
+const cache = await root("/srv/cache");
+const runtime = captureSubtreeDenial(cache, ["runtime", "sqlite/staging"]);
+const workspace = await root("/srv/workspace");
+await workspace.remove("expired", {
+  denyMutations: { anchoredSubtrees: [runtime] },
+});
+```
+
+Prefixes are non-empty slash-separated relative paths without `.` or `..`
+components. The result is immutable and can be passed through structured-clone
+worker messages. Receiving mutations revalidate its exact directory identity
+and both its configured and canonical root paths. A replaced, moved, missing,
+or unverifiable anchor refuses the mutation. Unreadable descendants do not
+prevent an unrelated mutation while the anchor itself remains verifiable.
+
+This is an opt-in no-follow namespace contract. Producers must create and use
+paths beneath the same anchor without following descendant links. It does not
+discover arbitrary symlink destinations or replace the dynamic semantics of
+`paths` and `prefixes`. It grants no read/write authority and owns no descriptor
+or cleanup lifecycle. An anchor check is repeated around mutation callbacks;
+it is not a permanent OS handle guarantee or protection against hostile peers
+between JavaScript checks.
+
 POSIX pinned writes, creates and imports snapshot both policies before observing
 paths. An exact directory deny blocks creating that directory, but permits
 writing beneath it if it exists. With denies or explicit link policy, native

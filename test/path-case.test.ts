@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { probePathCaseInsensitiveSync } from "../src/advanced.js";
+import { observePathNamePairSync } from "../src/path-case.js";
 import { __cleanupRegisteredTempPathForTest } from "../src/temp-cleanup.js";
 import { itPosix, useRealTempDirs } from "./helpers/vitest.js";
 
@@ -110,6 +111,67 @@ describe("path-local case observations", () => {
     expect(linked).toBe(true);
     expect(fs.statSync(file).ino).toBe(fs.statSync(alternate).ino);
     expect(fs.readFileSync(alternate, "utf8")).toBe("shared");
+  });
+
+  it("distinguishes same-inode entries in different physical parents", async () => {
+    const directory = await tempRoot("fs-safe-case-distinct-parents-");
+    const left = path.join(directory, "left");
+    const right = path.join(directory, "right");
+    fs.mkdirSync(left);
+    fs.mkdirSync(right);
+    fs.writeFileSync(path.join(left, "value"), "shared");
+    fs.linkSync(path.join(left, "value"), path.join(right, "value"));
+
+    expect(observePathNamePairSync(path.join(left, "value"), path.join(right, "value")))
+      .toBe(false);
+    expect(fs.statSync(path.join(left, "value")).ino)
+      .toBe(fs.statSync(path.join(right, "value")).ino);
+  });
+
+  it("compares physical parent identity through different declared aliases", async () => {
+    const directory = await tempRoot("fs-safe-case-same-parent-");
+    const physical = path.join(directory, "physical");
+    const alias = path.join(directory, "alias");
+    fs.mkdirSync(physical);
+    fs.writeFileSync(path.join(physical, "value"), "unchanged");
+    fs.symlinkSync(physical, alias, process.platform === "win32" ? "junction" : "dir");
+
+    expect(observePathNamePairSync(path.join(physical, "value"), path.join(alias, "value")))
+      .toBe(true);
+    expect(fs.readFileSync(path.join(alias, "value"), "utf8")).toBe("unchanged");
+  });
+
+  it.each(["original", "alternate"] as const)("invalidates an existing-name pair when its %s parent is rebound", async side => {
+    const directory = await tempRoot("fs-safe-case-pair-parent-swap-");
+    const original = path.join(directory, "original");
+    const replacement = path.join(directory, "replacement");
+    const alias = path.join(directory, "alias");
+    fs.mkdirSync(original);
+    fs.mkdirSync(replacement);
+    fs.writeFileSync(path.join(original, "value"), "original");
+    fs.writeFileSync(path.join(replacement, "value"), "replacement");
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    fs.symlinkSync(original, alias, linkType);
+    const physicalPath = path.join(original, "value");
+    const aliasPath = path.join(alias, "value");
+    const left = side === "original" ? aliasPath : physicalPath;
+    const right = side === "alternate" ? aliasPath : physicalPath;
+    const lstat = fs.lstatSync.bind(fs);
+    let rebound = false;
+    vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+      const observed = lstat(...args);
+      if (String(args[0]) === right && !rebound) {
+        rebound = true;
+        fs.unlinkSync(alias);
+        fs.symlinkSync(replacement, alias, linkType);
+      }
+      return observed;
+    });
+
+    expect(observePathNamePairSync(left, right)).toBeUndefined();
+    expect(rebound).toBe(true);
+    expect(fs.readFileSync(path.join(original, "value"), "utf8")).toBe("original");
+    expect(fs.readFileSync(aliasPath, "utf8")).toBe("replacement");
   });
 
   it.each(["removed", "replaced"] as const)("returns unknown when the original is %s during alternate lookup", async change => {
