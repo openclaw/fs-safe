@@ -289,7 +289,11 @@ export class FileHandoff {
         // fail-closed contract: those callers must observe either a definite
         // publication or a definite non-publication, so they retain the
         // original helper-unavailable refusal.
-        if (this.createdLabels || process.platform === "win32") {
+        // EXDEV/EPERM stay fail-closed: upstream pins them in
+        // test/sibling-producer-isolation.test.ts.
+        const linkCode = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (this.createdLabels || process.platform === "win32" ||
+          linkCode === "EXDEV" || linkCode === "EPERM") {
           this.publication = "not-published";
           throw normalized;
         }
