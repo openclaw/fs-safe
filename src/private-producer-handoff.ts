@@ -1,7 +1,7 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import { FsSafeError } from "./errors.js";
-import { sha256FileSync } from "./file-hash.js";
+import { publishByExclusiveCopy } from "./exclusive-copy-publication.js";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
 import { isHardlinkFallbackError } from "./hardlink-fallback.js";
 import { assertSynchronousCallbackResult } from "./mutation-authority.js";
@@ -293,7 +293,7 @@ export class FileHandoff {
           this.publication = "not-published";
           throw normalized;
         }
-        this.publishByExclusiveCopy();
+        this.degradeToExclusiveCopy();
         return;
       }
       throw normalized;
@@ -301,75 +301,23 @@ export class FileHandoff {
     this.publication = "published";
   }
 
-  // Fenced publication for filesystems that deny link(2) outright (Android's
-  // app sandbox, several FUSE and network mounts). The destination is created
-  // exclusively - an occupied name is never replaced - bytes are copied from
-  // the identity-pinned staging source, content is hash-verified against the
-  // created destination descriptor, and the destination inode (not a
-  // re-resolved path) becomes the publication pin.
-  private publishByExclusiveCopy(): void {
-    let source: number | undefined;
-    let destination: number | undefined;
-    let created = false;
-    try {
-      source = fsSync.openSync(this.paths.sourcePath, fsSync.constants.O_RDONLY | resolveReadOpenFlags());
-      const sourceStat = inspectLinkedFile(
-        () => fsSync.fstatSync(source!, { bigint: true }),
-        this.identity, 1n, "isolated producer copy source",
-      );
-      // Read-write so the content fence below can hash the created
-      // destination through this same descriptor; O_EXCL keeps the create
-      // exclusive, so no other inode can ever have held the name.
-      destination = fsSync.openSync(
-        this.paths.targetPath,
-        fsSync.constants.O_RDWR | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL,
-        0o600,
-      );
-      created = true;
-      const buffer = Buffer.allocUnsafe(64 * 1024);
-      let position = 0n;
-      for (;;) {
-        const read = fsSync.readSync(source, buffer, 0, buffer.length, Number(position));
-        if (read === 0) break;
-        let written = 0;
-        while (written < read) {
-          written += fsSync.writeSync(destination, buffer, written, read - written);
-        }
-        position += BigInt(read);
-      }
-      fsSync.fchmodSync(destination, Number(sourceStat.mode & 0o777n));
-      fsSync.fsyncSync(destination);
-      const sourceHash = sha256FileSync(source).digest;
-      const destinationHash = sha256FileSync(destination).digest;
-      if (sourceHash !== destinationHash) {
-        throw pathMismatch("isolated producer copy failed content fencing");
-      }
-      this.destinationIdentity = inspectLinkedFile(
-        () => fsSync.fstatSync(destination!, { bigint: true }),
-        undefined, 1n, "isolated producer copy destination",
-      );
+  // Delegates to the extracted fenced-copy module; kept as a method so the
+  // FileHandoff state machine owns the publication bookkeeping.
+  private degradeToExclusiveCopy(): void {
+    const outcome = publishByExclusiveCopy({
+      sourcePath: this.paths.sourcePath,
+      targetPath: this.paths.targetPath,
+      sourceIdentity: this.identity,
+      fence: inspectLinkedFile,
+    });
+    if (outcome.status === "published") {
+      this.destinationIdentity = outcome.destinationIdentity;
       this.copyFallback = true;
       this.publication = "published";
-    } catch (error) {
-      this.publication = "not-published";
-      if (destination !== undefined && created) {
-        // Never leave a partial copy at the destination name.
-        try { fsSync.closeSync(destination); } catch { /* failure settlement already owns the error */ }
-        try { fsSync.unlinkSync(this.paths.targetPath); } catch { this.publication = "indeterminate"; }
-      }
-      if (error instanceof FsSafeError && error.code === "path-mismatch") throw error;
-      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
-        throw new FsSafeError("already-exists", "isolated producer sibling already exists", errorCauseOptions(error));
-      }
-      throw error;
-    } finally {
-      if (source !== undefined) {
-        try { fsSync.closeSync(source); } catch { /* read pin released */ }
-      }
-      if (destination !== undefined && this.copyFallback) {
-        try { fsSync.closeSync(destination); } catch { this.publication = "indeterminate"; }
-      }
+      return;
     }
+    this.publication = outcome.status === "indeterminate" ? "indeterminate" : "not-published";
+    throw outcome.error;
   }
 
   retireSource(): void {

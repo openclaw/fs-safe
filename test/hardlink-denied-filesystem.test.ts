@@ -67,11 +67,23 @@ describe("hardlink-denied filesystems", () => {
         const target = path.join(root, "target");
         await fs.writeFile(source, "content");
 
+        // Stub the clone paths as unavailable too, so the assertion covers the
+        // documented degradation rather than this host's reflink support. A real
+        // FICLONE here is deliberately not "unavailable" (seccomp/LSM denials
+        // stay fatal), so an unpatched host would fail on EACCES instead of
+        // exercising the byte-copy fallback.
+        const unavailable = () => {
+          throw Object.assign(new Error("reflink is unsupported on this filesystem"), {
+            code: "ENOTSUP",
+          });
+        };
         __setNativeLoaderForTest(() => ({
           ...native!,
           linkBeneath() {
             throw Object.assign(new Error("hardlinks are denied on this filesystem"), { code: "EACCES" });
           },
+          cloneFileExclusive: unavailable,
+          copyFileRangeExclusive: unavailable,
         }));
         configureFsSafeNative({ mode: "require" });
 
