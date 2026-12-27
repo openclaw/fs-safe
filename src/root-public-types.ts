@@ -23,6 +23,7 @@ export type {
   WritableOpenMode,
 } from "./root-options.js";
 export type { DenyMutationPolicy } from "./deny-mutations.js";
+export type { AnchoredSubtreeDenial } from "./subtree-denial.js";
 export type { RenameIdentityPolicy } from "./pinned-write-types.js";
 export type {
   MutationSymlinkPolicy,

@@ -6,7 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { FsSafeError } from "../src/errors.js";
+import { assertMutationNotDenied } from "../src/deny-mutations.js";
+import { assertFileLockSyncRootMutationAllowed } from "../src/file-lock-sync-root.js";
 import { isNodeError } from "../src/path.js";
+import { captureSubtreeDenial, root } from "../src/root.js";
 import { fileStoreSync } from "../src/store.js";
 import { resolveWindowsSystemCommand } from "../src/windows-command.js";
 import { useSuiteFixture } from "./helpers/suite-fixture.js";
@@ -334,5 +337,94 @@ describe.skipIf(process.platform !== "win32")("sync store real Windows ACL proof
     console.log(JSON.stringify({
       proof: "windows-backup-semantics-acl-premise", inheritedBackupPrivilege: inherited, deniedCode, backupCode: backupCode ?? null,
     }));
+  }), PROOF_TIMEOUT_MS);
+
+  it("keeps distinct metadata-readable siblings writable when directory listing is denied", () => withFixture(async () => {
+    const restricted = path.join(directory, "restricted");
+    const ordinary = path.join(restricted, "ordinary");
+    const protectedPath = path.join(restricted, "protected");
+    const aclBackup = path.join(directory, "restricted.dacl");
+    const env = { ...process.env, FS_SAFE_ACL_PROOF_TARGET: restricted };
+    await fs.mkdir(restricted);
+    await fs.writeFile(ordinary, "ordinary bytes");
+    await fs.writeFile(protectedPath, "protected bytes");
+    const ordinaryIdentity = fsSync.lstatSync(ordinary, { bigint: true });
+    const protectedIdentity = fsSync.lstatSync(protectedPath, { bigint: true });
+    const scoped = await root(restricted);
+    const policy = { anchoredSubtrees: [captureSubtreeDenial(scoped, ["protected"])] };
+    let savedAcl: { sid: string; sddl: string } | undefined;
+    let aclBackupSaved = false;
+    let inheritedBackupPrivilege: PrivilegeState | undefined;
+    let failure: unknown;
+    const rejected: unknown[] = [];
+    try {
+      inheritedBackupPrivilege = setBackupPrivilege(false, "disable-list-proof-backup-privilege");
+      windowsCommand("icacls.exe", [restricted, "/inheritance:d", "/q"], env, "protect-list-fixture-acl");
+      const facts: unknown = JSON.parse(powershell([
+        "$section=[Security.AccessControl.AccessControlSections]::Access",
+        "$acl=[IO.Directory]::GetAccessControl($env:FS_SAFE_ACL_PROOF_TARGET,$section)",
+        "@{sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value;sddl=$acl.GetSecurityDescriptorSddlForm($section);protected=$acl.AreAccessRulesProtected}|ConvertTo-Json -Compress",
+      ].join(";"), env, "query-list-fixture-acl").trim());
+      if (!facts || typeof facts !== "object" || !("sid" in facts) || !("sddl" in facts) ||
+        !("protected" in facts) || facts.protected !== true || typeof facts.sid !== "string" ||
+        !/^S-\d+(?:-\d+)+$/i.test(facts.sid) || typeof facts.sddl !== "string" || !facts.sddl.startsWith("D:")) {
+        throw new Error("Windows list proof returned invalid security facts");
+      }
+      savedAcl = { sid: facts.sid, sddl: facts.sddl };
+      windowsCommand("icacls.exe", ["restricted", "/save", aclBackup, "/q"], env, "save-list-fixture-acl", directory);
+      aclBackupSaved = true;
+      windowsCommand("icacls.exe", [restricted, "/deny", `*${savedAcl.sid}:(RD)`, "/q"], env, "deny-directory-listing");
+      let listingError: unknown;
+      try { fsSync.readdirSync(restricted); } catch (error) { listingError = error; }
+      expect(isNodeError(listingError) && ["EACCES", "EPERM"].includes(listingError.code ?? "")).toBe(true);
+      const currentOrdinary = fsSync.lstatSync(ordinary, { bigint: true });
+      const currentProtected = fsSync.lstatSync(protectedPath, { bigint: true });
+      expect(currentOrdinary).toMatchObject({ dev: ordinaryIdentity.dev, ino: ordinaryIdentity.ino });
+      expect(currentProtected).toMatchObject({ dev: protectedIdentity.dev, ino: protectedIdentity.ino });
+      expect(currentOrdinary.dev).not.toBe(0n);
+      expect(currentProtected.dev).not.toBe(0n);
+      expect(currentOrdinary.ino).not.toBe(0n);
+      expect(currentProtected.ino).not.toBe(0n);
+      expect(currentOrdinary.ino).not.toBe(currentProtected.ino);
+      console.log(JSON.stringify({
+        proof: "windows-list-denied-distinct-metadata", realListingDenied: true,
+        exactChildIdentitiesReadable: true, distinctChildIdentities: true, inheritedBackupPrivilege,
+      }));
+      for (const check of [
+        () => assertMutationNotDenied(ordinary, policy),
+        () => assertFileLockSyncRootMutationAllowed(ordinary, policy),
+        () => scoped.remove("ordinary", { denyMutations: policy }),
+      ]) {
+        try { await check(); rejected.push(undefined); } catch (error) { rejected.push(error); }
+      }
+    } catch (error) {
+      failure = error;
+      throw error;
+    } finally {
+      const cleanupErrors: unknown[] = [];
+      if (savedAcl && aclBackupSaved) {
+        try {
+          windowsCommand("icacls.exe", [directory, "/restore", aclBackup, "/q"], env, "restore-list-fixture-acl", directory);
+          powershell([
+            "$section=[Security.AccessControl.AccessControlSections]::Access",
+            "$acl=[IO.Directory]::GetAccessControl($env:FS_SAFE_ACL_PROOF_TARGET,$section)",
+            "if($acl.GetSecurityDescriptorSddlForm($section) -cne $env:FS_SAFE_ACL_PROOF_SDDL){throw 'directory ACL restoration mismatch'}",
+          ].join(";"), { ...env, FS_SAFE_ACL_PROOF_SDDL: savedAcl.sddl }, "verify-list-fixture-acl");
+        } catch (error) { cleanupErrors.push(error); }
+      }
+      if (inheritedBackupPrivilege === "enabled") {
+        try { setBackupPrivilege(true, "restore-list-proof-backup-privilege"); }
+        catch (error) { cleanupErrors.push(error); }
+      }
+      if (cleanupErrors.length) {
+        throw new AggregateError([...(failure === undefined ? [] : [failure]), ...cleanupErrors], "list proof and restoration failed");
+      }
+    }
+    console.log(JSON.stringify({
+      proof: "windows-list-denied-restoration", exactDaclRestored: true, workerPrivilegeRestored: true,
+    }));
+    expect(rejected).toEqual([undefined, undefined, undefined]);
+    expect(await fs.readFile(protectedPath, "utf8")).toBe("protected bytes");
+    await expect(fs.lstat(ordinary)).rejects.toMatchObject({ code: "ENOENT" });
   }), PROOF_TIMEOUT_MS);
 });

@@ -7,9 +7,10 @@ import { configureFsSafeNative, __resetFsSafeNativeConfigForTest } from "../src/
 import * as scan from "../src/watch-scan.js";
 import { root } from "../src/root.js";
 import { watch, type WatchInvalidation, type WatchSubscription } from "../src/watch.js";
-import { useRealTempDirs } from "./helpers/vitest.js";
+import { allowWindowsFilesystemStalls, useRealTempDirs } from "./helpers/vitest.js";
 import { loadTestNative } from "./helpers/native-probe.js";
 
+allowWindowsFilesystemStalls();
 const { tempRoot } = useRealTempDirs();
 const nativeAvailable = !!loadTestNative("optional");
 let owner: WatchSubscription | undefined;
@@ -20,8 +21,8 @@ afterEach(async () => {
   vi.useRealTimers(); __resetFsSafeNativeConfigForTest();
 });
 
-async function fixture(options: { fullReconcileIntervalMs?: number; exclude?: () => boolean; nativeMode?: "off" | "require"; fixedMtime?: boolean } = {}) {
-  const { nativeMode = "off", fixedMtime, ...watchOptions } = options;
+async function fixture(options: { fullReconcileIntervalMs?: number; exclude?: () => boolean; nativeMode?: "off" | "require"; fixedMtime?: boolean; settleTimestamps?: boolean } = {}) {
+  const { nativeMode = "off", fixedMtime, settleTimestamps = true, ...watchOptions } = options;
   configureFsSafeNative({ mode: nativeMode });
   const directory = await tempRoot("watch-incremental-");
   for (let n = 0; n < 16; n++) {
@@ -30,7 +31,7 @@ async function fixture(options: { fullReconcileIntervalMs?: number; exclude?: ()
     for (let file = 0; file < 3; file++) fs.writeFileSync(path.join(child, `f${file}`), "before");
   }
   if (fixedMtime) fs.utimesSync(path.join(directory, "d4", "deep", "f1"), 1_700_000_000, 1_700_000_000);
-  await settle(1100);
+  if (settleTimestamps) await settle(1100);
   const changes: WatchInvalidation[] = [];
   const capability = await root(directory);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -64,9 +65,10 @@ for (const nativeMode of ["off", "require"] as const) it.skipIf(nativeMode === "
 
 it("retains only exact comparison metadata in the snapshot", async () => {
   const scanned = vi.spyOn(scan, "scanWatch");
-  const { directory } = await fixture();
+  const { directory } = await fixture({ settleTimestamps: false });
   const snapshot = await scanned.mock.results[0]!.value;
   const fields = ["ctimeNs", "dev", "ino", "mode", "mtimeNs", "nlink", "size"];
+  expect(snapshot.observations?.size).toBe(81);
   for (const [name, observation] of snapshot.observations!) {
     expect(Object.keys(observation).sort()).toEqual(fields);
     const current = fs.lstatSync(path.join(directory, name), { bigint: true });

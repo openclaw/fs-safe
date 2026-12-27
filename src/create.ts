@@ -205,7 +205,7 @@ export async function createFileHandle(
 
 export type CreateDirectoryOptions = CreationPermissions & { assertBeforeMutation?: () => void };
 export type CreationAdmission = { expectedParentIdentity?: CreationParentIdentity };
-type CreationDirectoryReceipt = { stat: BigIntStats; windowsIdentity?: string };
+export type CreationDirectoryReceipt = { stat: BigIntStats; windowsIdentity?: string };
 
 function directoryAdoptionFailure(error: unknown, target: string, windowsIdentity?: string): FsSafeError {
   return new FsSafeError("helper-failed", "created directory admission failed", {
@@ -288,7 +288,7 @@ export function createDirectorySync(
   createDirectoryWithReceiptSync(targetPath, options, {});
 }
 
-function createDirectoryWithReceiptSync(
+export function createDirectoryWithReceiptSync(
   targetPath: string,
   options: CreateDirectoryOptions = {},
   admission: CreationAdmission = {},

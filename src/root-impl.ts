@@ -2,6 +2,7 @@ import { SidecarFallbackWriteError } from "./sidecar-lock-write.js";
 import { exactFileIdentity, numberStats, type ExactFileIdentity } from "./exact-identity.js";
 import type { BigIntStats, Stats } from "node:fs";
 import { registerRootHandleContext } from "./root-handle-context.js";
+import { guardSubtreeDenialAnchors } from "./subtree-denial.js";
 import fsSync, { constants as fsConstants } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
@@ -90,6 +91,7 @@ import {
   refreshRetainedRootWriteAdmission,
   refreshRootWritePathSelection,
   type PinnedWriteTarget,
+  type RetainedRootWriteSelection,
 } from "./root-write-admission.js";
 import { prepareSharedRootWriteTarget } from "./root-write-complete-parent.js";
 import { finishRootFallbackWrite } from "./root-write-publication.js";
@@ -306,15 +308,14 @@ export class RootHandle implements Root {
   }
 
   private mutationOptions<T extends { denyMutations?: DenyMutationPolicy; assertBeforeMutation?: () => void; mutationSymlinks?: MutationSymlinkPolicy }>(options: T): T {
-    return {
+    const mutation = {
       ...options,
       assertBeforeMutation: composeMutationAssertions(this.defaults.assertBeforeMutation, options.assertBeforeMutation),
       mutationSymlinks: options.mutationSymlinks ?? this.defaults.mutationSymlinks,
-      denyMutations: mergeDenyMutationPolicies(
-        this.defaults.denyMutations,
-        options.denyMutations,
-      ),
+      denyMutations: mergeDenyMutationPolicies(this.defaults.denyMutations, options.denyMutations),
     };
+    mutation.assertBeforeMutation = guardSubtreeDenialAnchors(mutation.assertBeforeMutation, mutation.denyMutations?.anchoredSubtrees);
+    return mutation;
   }
 
   async resolve(relativePath: string): Promise<string> {
@@ -980,7 +981,7 @@ async function appendFileInRoot(
   root: RootContext,
   params: RootAppendOptions & { relativePath: string; data: string | Buffer },
 ): Promise<void> {
-  const { opened: target, identity, cleanupCreated, releaseCreationParent } = await openWritableFileInRoot(root, {
+  const { opened: target, identity, writeSelection, cleanupCreated, releaseCreationParent } = await openWritableFileInRoot(root, {
     relativePath: params.relativePath,
     mkdir: params.mkdir,
     mode: params.mode,
@@ -1032,6 +1033,7 @@ async function appendFileInRoot(
       assertBeforeMutation: () => {
         assertFinalSymlinkRejected(target.realPath, params.mutationSymlinks !== undefined);
         params.assertBeforeMutation?.();
+        if (writeSelection) assertRootWriteSelectionSync(root, writeSelection, target.handle.fd);
         dispatched = true;
       },
     });
@@ -1667,11 +1669,13 @@ async function writeMissingFileFallback(
   let created = false;
   let completed = false;
   let createdIdentity: BigIntStats | undefined;
+  let writeSelection: RetainedRootWriteSelection | undefined;
   let writtenHandle: FileHandle | undefined;
   let verifyingPublication = false;
   const assertBeforeMutation = () => {
     assertFinalSymlinkRejected(targetPath, params.mutationSymlinks !== undefined);
     params.assertBeforeMutation?.();
+    if (writeSelection) assertRootWriteSelectionSync(root, writeSelection, writtenHandle?.fd);
     if (mutationAdmission) assertSyncDirectoryGuard(parentGuard);
   };
   try {
@@ -1685,6 +1689,7 @@ async function writeMissingFileFallback(
         created = true;
         const writtenStat = fsSync.fstatSync(handle.fd, { bigint: true });
         createdIdentity = writtenStat;
+        if (pathSelection) writeSelection = createRootWriteSelectionForFd(pathSelection, handle.fd);
         await writeAllToFile(handle, params.data, { encoding: params.encoding, assertBeforeMutation });
         if (params.durable !== false) await handle.sync();
         return { handle, writtenStat };

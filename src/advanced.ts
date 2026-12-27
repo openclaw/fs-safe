@@ -3,9 +3,10 @@ export { copyRootFileSync, createRootFileCopyBatchSync, type RootFileCopyBatchSy
 // public subpaths; prefer root/json/store/temp/archive unless you are building a
 // higher-level primitive.
 export { createAsyncLock } from "./async-lock.js";
+export { assertPrivateDirectorySync, type CreationParentIdentity } from "./creation-boundary.js";
 export {
-  createDirectory, createDirectorySync, createFileSync,
-  type CreateDirectoryOptions, type CreateFileOptions, type OwnedFileDescriptorSync,
+  createDirectory, createDirectorySync, createDirectoryWithReceipt, createDirectoryWithReceiptSync, createFileSync,
+  type CreateDirectoryOptions, type CreationAdmission, type CreationDirectoryReceipt, type CreateFileOptions, type OwnedFileDescriptorSync,
 } from "./create.js";
 export { copyFileHandle, copyFileDescriptorSync, type CopyFileHandleOptions, type CopyFileDescriptorSyncOptions } from "./file-handle-transfer.js";
 export { sameFileContentsSync, type SameFileContentsOptions } from "./file-contents.js";

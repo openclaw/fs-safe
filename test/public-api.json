@@ -4,6 +4,7 @@
       "runtime": [
         "DEFAULT_ROOT_MAX_BYTES",
         "FsSafeError",
+        "captureSubtreeDenial",
         "categorizeFsSafeError",
         "configureFsSafeLocks",
         "configureFsSafeNative",
@@ -15,6 +16,7 @@
         "writeExternalFileWithinRoot"
       ],
       "types": [
+        "AnchoredSubtreeDenial",
         "ContainmentGuarantee",
         "CopyCloneMode",
         "DenyMutationPolicy",
@@ -101,12 +103,14 @@
     "./root": {
       "runtime": [
         "DEFAULT_ROOT_MAX_BYTES",
+        "captureSubtreeDenial",
         "openLocalFileSafely",
         "readLocalFileSafely",
         "resolveOpenedFileRealPathForHandle",
         "root"
       ],
       "types": [
+        "AnchoredSubtreeDenial",
         "ContainmentGuarantee",
         "CopyCloneMode",
         "DenyMutationPolicy",
@@ -246,6 +250,7 @@
         "assertNoSymlinkParentsSync",
         "assertNoUnsafeDeviceReadPath",
         "assertNoWindowsNetworkPath",
+        "assertPrivateDirectorySync",
         "basenameFromMediaSource",
         "buildRandomTempFilePath",
         "canUseRootFileOpen",
@@ -257,6 +262,8 @@
         "createAsyncLock",
         "createDirectory",
         "createDirectorySync",
+        "createDirectoryWithReceipt",
+        "createDirectoryWithReceiptSync",
         "createFileSync",
         "createIcaclsResetCommand",
         "createRootFileCopyBatchSync",
@@ -345,6 +352,9 @@
         "CopyRootFileSyncOptions",
         "CreateDirectoryOptions",
         "CreateFileOptions",
+        "CreationAdmission",
+        "CreationDirectoryReceipt",
+        "CreationParentIdentity",
         "DirectoryIdentity",
         "EnsureAbsoluteDirectoryOptions",
         "EnsureAbsoluteDirectoryResult",

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { assertMutationNotDenied, type DenyMutationPolicy } from "./deny-mutations.js";
+import { assertMutationNotDenied, snapshotDenyMutationPolicy, type DenyMutationPolicy } from "./deny-mutations.js";
+import { guardSubtreeDenialAnchors } from "./subtree-denial.js";
 import { FsSafeError } from "./errors.js";
 import { assertNoNulPathInput, isNotFoundPathError } from "./path.js";
 import { sameAbsolutePath } from "./path-segment-route.js";
@@ -67,12 +68,7 @@ function snapshotPolicy(
   policy: DenyMutationPolicy | undefined,
 ): FileLockSyncRootAuthority["denyMutations"] {
   if (policy === undefined) return undefined;
-  const paths = policy.paths;
-  const prefixes = policy.prefixes;
-  return Object.freeze({
-    paths: paths === undefined ? undefined : Object.freeze([...paths]),
-    prefixes: prefixes === undefined ? undefined : Object.freeze([...prefixes]),
-  });
+  return snapshotDenyMutationPolicy(policy);
 }
 
 export function captureFileLockSyncRootAuthority(
@@ -99,8 +95,9 @@ export function captureFileLockSyncRootAuthority(
     rootWithSep: retainedContext.rootWithSep,
   });
   const defaults = retainedDefaults;
-  const assertBeforeMutation = defaults.assertBeforeMutation;
+  const assertion = defaults.assertBeforeMutation;
   const denyMutations = snapshotPolicy(defaults.denyMutations);
+  const assertBeforeMutation = guardSubtreeDenialAnchors(assertion, denyMutations?.anchoredSubtrees);
   const hardlinks = defaults.hardlinks;
   const mutationSymlinks = defaults.mutationSymlinks;
   const symlinks = defaults.symlinks;

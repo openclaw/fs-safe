@@ -64,7 +64,7 @@ export function simpleSharedRoute(params: {
   selectedTarget: string;
   policy: PinnedMutationPolicySnapshot;
 }): { route: string; rootIdentity: ExactRootIdentity } | undefined {
-  if (process.versions.bun ||
+  if (params.policy.denyMutations?.anchoredSubtrees?.length || process.versions.bun ||
     params.policy.mutationSymlinks !== "reject" || !params.originalPath ||
     params.originalPath.startsWith("~") || path.isAbsolute(params.originalPath) ||
     !(process.platform === "win32"

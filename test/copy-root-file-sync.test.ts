@@ -9,6 +9,7 @@ import { useRealTempDirs } from "./helpers/vitest.js";
 import * as creation from "../src/create.js";
 import { probeTreeClone, readCloneFileMetadata } from "../src/copy.js";
 import { fileSymlinkOrSkip } from "./helpers/file-symlink.js";
+import { expectCopyParentChangeRejected } from "./helpers/copy-parent-change.js";
 
 const { tempRoot } = useRealTempDirs();
 const native = loadTestNative("required-env");
@@ -20,12 +21,10 @@ afterEach(() => {
 });
 async function fixture(content: string | Buffer = "captured bytes", base?: string) {
   const directory = base ?? await tempRoot("fs-safe-sync-copy-");
-  const sourceRoot = path.join(directory, "source");
-  const targetRoot = path.join(directory, "target");
+  const sourceRoot = path.join(directory, "source"), targetRoot = path.join(directory, "target");
   fs.mkdirSync(sourceRoot, { mode: 0o700 });
   fs.mkdirSync(targetRoot, { mode: 0o700 });
-  const source = path.join(sourceRoot, "input");
-  const target = path.join(targetRoot, "output");
+  const source = path.join(sourceRoot, "input"), target = path.join(targetRoot, "output");
   fs.writeFileSync(source, content);
   const options: CopyRootFileSyncOptions = {
     source: { rootPath: sourceRoot, absolutePath: source },
@@ -99,6 +98,100 @@ describe.each([false, true])("expected source identity (native=%s)", useNative =
     expect(() => copyRootFileSync({ ...f.options, expectedSourceIdentity }))
       .toThrow(expect.objectContaining({ code: "path-mismatch" }));
     expect(fs.readdirSync(f.targetRoot)).toEqual([]);
+  });
+});
+
+describe.each([false, true])("caller mutation authority (native=%s)", useNative => {
+  beforeEach(context => {
+    if (useNative && process.platform === "win32") context.skip("The synchronous native copy path is POSIX-only; Windows uses the fallback matrix");
+    if (useNative && !native) context.skip("Native binding unavailable");
+    if (useNative) enableNative();
+  });
+
+  it("refuses before creation and preserves the original callback error", async () => {
+    const f = await fixture();
+    const failure = new Error("caller no longer owns this capture");
+    let observed: unknown;
+    try { copyRootFileSync({ ...f.options, assertBeforeMutation: () => { throw failure; } }); }
+    catch (error) { observed = error; }
+    expect(observed).toBe(failure);
+    expect(fs.readdirSync(f.targetRoot)).toEqual([]);
+    expect(fs.readFileSync(f.source, "utf8")).toBe(f.content);
+  });
+
+  it.each(["promise", "generator"])("rejects a %s callback before creation", async kind => {
+    const f = await fixture();
+    const assertion = kind === "promise" ? () => Promise.resolve() : function* () { yield 1; };
+    expect(() => copyRootFileSync({ ...f.options, assertBeforeMutation: assertion as () => void }))
+      .toThrow("assertBeforeMutation must be synchronous");
+    expect(fs.readdirSync(f.targetRoot)).toEqual([]);
+  });
+
+  it("snapshots the callback once and calls it without an options receiver", async () => {
+    const f = await fixture();
+    let reads = 0;
+    const receivers: unknown[] = [];
+    const assertion = function (this: unknown) { receivers.push(this); };
+    const options = { ...f.options, get assertBeforeMutation() {
+      reads++;
+      if (reads !== 1) throw new Error("callback getter was read again");
+      return assertion;
+    } };
+    using copied = copyRootFileSync(options);
+    expect(reads).toBe(1);
+    expect(receivers.length).toBeGreaterThan(0);
+    expect(receivers.every(value => value === undefined)).toBe(true);
+    expect(fs.readFileSync(copied.fd, "utf8")).toBe(f.content);
+  });
+
+  it.each(["source", "destination"] as const)("rechecks a %s parent changed by the callback", async side => {
+    expectCopyParentChangeRejected(copyRootFileSync, await fixture(), side);
+  });
+
+  it.each([false, true])("settles only its owned partial after revocation (replacement=%s)", async replace => {
+    const f = await fixture(Buffer.alloc(1024 * 1024 + 7, 0x37));
+    const failure = new Error("caller revoked transfer");
+    let revoked = false;
+    let replaced = false;
+    let ownedFd: number | undefined;
+    if (useNative) {
+      __setNativeLoaderForTest(() => ({ ...native!, copyFileExclusiveSync(...args) {
+        const copied = native!.copyFileExclusiveSync!(...args);
+        ownedFd = copied.fd;
+        revoked = true;
+        return copied;
+      } }));
+    } else {
+      const write = fs.writeSync;
+      vi.spyOn(fs, "writeSync").mockImplementation((...args: Parameters<typeof fs.writeSync>) => {
+        const count = Reflect.apply(write, fs, args);
+        if (!revoked) { ownedFd = args[0]; revoked = true; }
+        return count;
+      });
+    }
+    const operation = () => copyRootFileSync({ ...f.options, clone: "auto", assertBeforeMutation: () => {
+      if (!revoked) return;
+      if (replace && !replaced) {
+        replaced = true;
+        fs.renameSync(f.target, `${f.target}.owned`);
+        fs.writeFileSync(f.target, "replacement destination");
+      }
+      throw failure;
+    } });
+    if (replace) {
+      expect(operation).toThrow(expect.objectContaining({ code: "denied-path", details: { path: f.target, cleanup: "failed" } }));
+      expect(fs.readFileSync(f.target, "utf8")).toBe("replacement destination");
+      expect(fs.existsSync(`${f.target}.owned`)).toBe(true);
+    } else {
+      let observed: unknown;
+      try { operation(); } catch (error) { observed = error; }
+      expect(observed).toBe(failure);
+      expect(fs.readdirSync(f.targetRoot)).toEqual([]);
+    }
+    expect(revoked).toBe(true);
+    expect(ownedFd).toBeDefined();
+    expect(() => fs.fstatSync(ownedFd!)).toThrow();
+    expect(fs.readFileSync(f.source)).toEqual(f.content);
   });
 });
 

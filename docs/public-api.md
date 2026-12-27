@@ -24,6 +24,12 @@ The handle resolver verifies exact descriptor and pathname identities, with one
 bounded retry for unknown Windows observations. It borrows the handle without
 reading, reopening, closing it, or changing its cursor.
 
+`captureSubtreeDenial(root, relativePrefixes)` captures an immutable,
+serializable `AnchoredSubtreeDenial` for `DenyMutationPolicy.anchoredSubtrees`.
+It requires a genuine Root and reuses its exact directory identity. See
+[anchored denial semantics](writing.md#denying-mutations), including the
+producer's no-follow namespace requirement.
+
 The error helpers are `categorizeFsSafeError`, `isNoReplaceUnsupported`, and
 `FsSafeErrorDetails`. The no-replace classifier recognizes the documented
 capability refusal without matching internal cause codes.
@@ -62,6 +68,20 @@ See [borrowed-handle transfers](copy.md#borrowed-filehandle-transfers).
 provide exact directory observations without owning a descriptor or a mutation.
 The assertion accepts an observed path and optional expected canonical path;
 see [directory identity](directory-identity.md).
+
+`assertPrivateDirectorySync(path)` validates an existing directory against the
+same private ownership, mode, and platform ACL rules used by private creation.
+It does not change permissions, repair an existing directory, or own cleanup.
+
+`createDirectoryWithReceipt` and `createDirectoryWithReceiptSync` use the same
+guarded creation as their void counterparts and return `CreationDirectoryReceipt`.
+Its `stat` is the exact post-creation directory observation, with an optional
+Windows identity. Copy the needed identity fields before transport; the receipt
+does not register exit cleanup or transfer lifetime ownership.
+Their optional third `CreationAdmission` argument accepts `expectedParentIdentity`
+(`CreationParentIdentity`: exact `dev`/`ino`, plus optional `realPath`). This only
+restricts creation to the previously observed parent; it never admits a replaced
+parent or relaxes the normal path and permission checks.
 
 `overwriteFileHandle` and `OverwriteFileHandleOptions` provide in-place byte
 replacement through a borrowed regular-file handle. Its once-only `beforeWrite`
