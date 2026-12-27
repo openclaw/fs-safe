@@ -1,6 +1,7 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import { FsSafeError } from "./errors.js";
+import { sha256FileSync } from "./file-hash.js";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
 import { isHardlinkFallbackError } from "./hardlink-fallback.js";
 import { assertSynchronousCallbackResult } from "./mutation-authority.js";
@@ -231,10 +232,13 @@ export class FileHandoff {
   publication: "not-published" | "published" | "indeterminate" = "not-published";
   cleanup: "preserved" | "removed" | "failed" = "preserved";
   closeFailed = false;
-  // True when publication degraded to a fenced copy because link(2) is denied
-  // on this filesystem. The target then has a fresh inode and nlink 1, so the
-  // target identity and link-count fences are relaxed.
+  // True when publication degraded to a fenced exclusive copy because link(2)
+  // is denied on this filesystem (non-Windows producer handoff only; the
+  // created-file and Windows private-creation routes stay fail-closed). The
+  // published target then has a fresh inode with nlink 1, pinned by
+  // destinationIdentity instead of the staging identity.
   copyFallback = false;
+  destinationIdentity: BigIntStats | undefined;
 
   constructor(
     private readonly paths: HandoffPaths,
@@ -244,24 +248,28 @@ export class FileHandoff {
 
   inspect(owner: { readonly fd: number }, links: bigint): { opened: BigIntStats; named?: BigIntStats } {
     assertParents(this.paths);
-    // Copy-fallback publication leaves the staged source at nlink 1 (the
-    // expected 2n "linked and published" state never existed) and the
-    // published target holds a fresh inode. Relax the link-count fence to 1 in
-    // that mode and drop only the target identity fence; the staged source
-    // keeps its identity checks.
+    // In copy-fallback mode the descriptor pin and the published target are
+    // the fresh destination inode (nlink 1), so the fence runs against
+    // destinationIdentity with the link count relaxed to 1. The staged source
+    // path keeps its original identity fence while it still exists.
     const fenceLinks = this.copyFallback ? 1n : links;
-    const targetIdentity = this.copyFallback ? undefined : this.identity;
-    const opened = inspectLinkedFile(() => fsSync.fstatSync(owner.fd, { bigint: true }), this.identity, fenceLinks,
+    const pinIdentity = this.pinIdentity();
+    const opened = inspectLinkedFile(() => fsSync.fstatSync(owner.fd, { bigint: true }), pinIdentity, fenceLinks,
       this.createdLabels ? "created file descriptor" : "isolated producer descriptor");
     if (this.cleanup !== "removed") {
       inspectLinkedFile(() => fsSync.lstatSync(this.paths.sourcePath, { bigint: true }), this.identity, fenceLinks,
         this.createdLabels ? "created file stage" : "isolated producer path");
     }
     const named = this.publication === "published"
-      ? inspectLinkedFile(() => fsSync.lstatSync(this.paths.targetPath, { bigint: true }), targetIdentity, fenceLinks,
+      ? inspectLinkedFile(() => fsSync.lstatSync(this.paths.targetPath, { bigint: true }), pinIdentity, fenceLinks,
         this.createdLabels ? "created file destination" : "isolated producer sibling")
       : undefined;
     return { opened, named };
+  }
+
+  /** The identity settlement must fence against: the published inode. */
+  pinIdentity(): BigIntStats {
+    return this.copyFallback ? this.destinationIdentity! : this.identity;
   }
 
   publish(): void {
@@ -271,35 +279,102 @@ export class FileHandoff {
     } catch (error) {
       const normalized = normalizeLinkError(error);
       if (normalized instanceof FsSafeError &&
-        normalized.code === "helper-unavailable") {
-        // link(2) is denied on this filesystem (Android app sandbox, several
-        // FUSE/network mounts) and can never succeed. Publish by fenced copy:
-        // the target gets a fresh inode with verified content, and the source
-        // is retained because the caller still holds its descriptor.
-        this.copyFallback = true;
-        fsSync.copyFileSync(this.paths.sourcePath, this.paths.targetPath);
-        this.publication = "published";
-        return;
-      }
-      if (normalized instanceof FsSafeError &&
         normalized.code === "already-exists") {
         this.publication = "not-published";
+        throw normalized;
+      }
+      if (normalized instanceof FsSafeError &&
+        normalized.code === "helper-unavailable") {
+        // Created-file handoff (private creation) and Windows keep the
+        // fail-closed contract: those callers must observe either a definite
+        // publication or a definite non-publication, so they retain the
+        // original helper-unavailable refusal.
+        if (this.createdLabels || process.platform === "win32") {
+          this.publication = "not-published";
+          throw normalized;
+        }
+        this.publishByExclusiveCopy();
+        return;
       }
       throw normalized;
     }
     this.publication = "published";
   }
 
+  // Fenced publication for filesystems that deny link(2) outright (Android's
+  // app sandbox, several FUSE and network mounts). The destination is created
+  // exclusively - an occupied name is never replaced - bytes are copied from
+  // the identity-pinned staging source, content is hash-verified against the
+  // created destination descriptor, and the destination inode (not a
+  // re-resolved path) becomes the publication pin.
+  private publishByExclusiveCopy(): void {
+    let source: number | undefined;
+    let destination: number | undefined;
+    let created = false;
+    try {
+      source = fsSync.openSync(this.paths.sourcePath, fsSync.constants.O_RDONLY | resolveReadOpenFlags());
+      const sourceStat = inspectLinkedFile(
+        () => fsSync.fstatSync(source!, { bigint: true }),
+        this.identity, 1n, "isolated producer copy source",
+      );
+      // Read-write so the content fence below can hash the created
+      // destination through this same descriptor; O_EXCL keeps the create
+      // exclusive, so no other inode can ever have held the name.
+      destination = fsSync.openSync(
+        this.paths.targetPath,
+        fsSync.constants.O_RDWR | fsSync.constants.O_CREAT | fsSync.constants.O_EXCL,
+        0o600,
+      );
+      created = true;
+      const buffer = Buffer.allocUnsafe(64 * 1024);
+      let position = 0n;
+      for (;;) {
+        const read = fsSync.readSync(source, buffer, 0, buffer.length, Number(position));
+        if (read === 0) break;
+        let written = 0;
+        while (written < read) {
+          written += fsSync.writeSync(destination, buffer, written, read - written);
+        }
+        position += BigInt(read);
+      }
+      fsSync.fchmodSync(destination, Number(sourceStat.mode & 0o777n));
+      fsSync.fsyncSync(destination);
+      const sourceHash = sha256FileSync(source).digest;
+      const destinationHash = sha256FileSync(destination).digest;
+      if (sourceHash !== destinationHash) {
+        throw pathMismatch("isolated producer copy failed content fencing");
+      }
+      this.destinationIdentity = inspectLinkedFile(
+        () => fsSync.fstatSync(destination!, { bigint: true }),
+        undefined, 1n, "isolated producer copy destination",
+      );
+      this.copyFallback = true;
+      this.publication = "published";
+    } catch (error) {
+      this.publication = "not-published";
+      if (destination !== undefined && created) {
+        // Never leave a partial copy at the destination name.
+        try { fsSync.closeSync(destination); } catch { /* failure settlement already owns the error */ }
+        try { fsSync.unlinkSync(this.paths.targetPath); } catch { this.publication = "indeterminate"; }
+      }
+      if (error instanceof FsSafeError && error.code === "path-mismatch") throw error;
+      if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+        throw new FsSafeError("already-exists", "isolated producer sibling already exists", errorCauseOptions(error));
+      }
+      throw error;
+    } finally {
+      if (source !== undefined) {
+        try { fsSync.closeSync(source); } catch { /* read pin released */ }
+      }
+      if (destination !== undefined && this.copyFallback) {
+        try { fsSync.closeSync(destination); } catch { this.publication = "indeterminate"; }
+      }
+    }
+  }
+
   retireSource(): void {
     this.cleanup = "failed";
-    // In copy-fallback mode the caller still holds an open descriptor for the
-    // source, and the settlement that follows this call verifies that
-    // descriptor - unlinking now would leave it with nlink 0 and trip the
-    // link-count fence. The caller owns staging cleanup after the descriptor
-    // is closed.
-    if (!this.copyFallback) {
-      fsSync.unlinkSync(this.paths.sourcePath);
-    }
+    fsSync.unlinkSync(this.paths.sourcePath);
     this.cleanup = "removed";
   }
 
@@ -335,7 +410,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
   const owners = new Set<FileHandle>(handle ? [handle] : []);
   const failures: unknown[] = [];
   let unregister: TempPathRegistration | undefined;
-  const state = new FileHandoff(params, identity);
+  const state = new FileHandoff(params, identity, Boolean(created));
 
   async function close(owned: FileHandle): Promise<void> {
     // Final creation consumes its pin before close can release and recycle it.
@@ -361,7 +436,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
     if (!created) {
       unregister = registerTempPathForExit(params.targetPath, {
         cleanupSync: () => removeSiblingIfOwned({
-          assertTargetParent: params.assertTargetParent, identity, state, targetPath: params.targetPath,
+          assertTargetParent: params.assertTargetParent, identity: state.pinIdentity(), state, targetPath: params.targetPath,
         }),
       });
     }
@@ -370,6 +445,23 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
     state.inspect(handle, 1n);
     state.publish();
     state.siblingOwned = !created;
+    if (state.copyFallback) {
+      // Pin transfer: publication created a fresh destination inode. Reopen it
+      // by path and pin it by identity (the exclusive-create descriptor above
+      // guarantees no other inode ever held this name), then release the
+      // staging descriptor. Every settlement check below then verifies the
+      // published file, not the staging file.
+      const destination = await fs.open(params.targetPath,
+        ("readWrite" in params && params.readWrite ? fsSync.constants.O_RDWR : fsSync.constants.O_RDONLY)
+        | resolveReadOpenFlags());
+      owners.add(destination);
+      inspectLinkedFile(
+        () => fsSync.fstatSync(destination.fd, { bigint: true }),
+        state.destinationIdentity!, 1n, "isolated producer copy destination",
+      );
+      await close(handle);
+      handle = destination;
+    }
     try {
       assertSynchronousCallbackResult(created?.onPublished?.(), "onPublished");
     } catch (error) {
@@ -423,7 +515,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
         registered();
       }) as TempPathRegistration;
       release.setIdentity = registered.setIdentity;
-      return { handle, identity, unregister: release };
+      return { handle, identity: state.pinIdentity(), unregister: release };
     }
   } catch (error) {
     failures.push(error);
@@ -432,7 +524,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
   if (failures.length === 0) return handle!;
   if (unregister) {
     try {
-      removeSiblingIfOwned({ assertTargetParent: params.assertTargetParent, identity, state, targetPath: params.targetPath });
+      removeSiblingIfOwned({ assertTargetParent: params.assertTargetParent, identity: state.pinIdentity(), state, targetPath: params.targetPath });
       unregister();
     } catch (error) {
       failures.push(error);
