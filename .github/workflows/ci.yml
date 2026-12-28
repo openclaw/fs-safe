@@ -498,14 +498,45 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y btrfs-progs strace
           fixture=$(mktemp -d "$RUNNER_TEMP/fs-safe-btrfs.XXXXXX")
-          mkdir "$fixture/mount"
+          mountpoint="$fixture/tree/data"
+          mkdir -p "$mountpoint"
           truncate -s 1G "$fixture/volume.img"
           mkfs.btrfs -q "$fixture/volume.img"
-          sudo mount -o loop "$fixture/volume.img" "$fixture/mount"
-          trap 'sudo umount "$fixture/mount"' EXIT
-          sudo chown "$(id -u):$(id -g)" "$fixture/mount"
-          TMPDIR="$fixture/mount" cargo test --workspace --locked file_copy::btrfs_tests -- --ignored --test-threads=1
-          FS_SAFE_CLONE_TEST_ROOT="$fixture/mount" pnpm test test/clone.test.ts test/btrfs-file-copy.test.ts
+          sudo mount -o loop "$fixture/volume.img" "$mountpoint"
+          trap 'sudo umount "$mountpoint"' EXIT
+          sudo chown "$(id -u):$(id -g)" "$mountpoint"
+
+          guest=$(cargo build --locked -p fs-safe-posix --bin fs-safe-guest --message-format=json |
+            jq -sr '.[] | select(.target.name == "fs-safe-guest" and .executable) | .executable')
+          test -x "$guest"
+          # Only the existing job-owned mount is inside the removal target.
+          # Preserve the fixture bytes even if the helper returns the wrong error.
+          test "$(id -u)" -ne 0
+          test "$(stat -f -c %T "$mountpoint")" = btrfs
+          findmnt --mountpoint "$mountpoint" --noheadings >/dev/null
+          printf 'guest remove fixture\n' > "$fixture/expected"
+          cp "$fixture/expected" "$mountpoint/sentinel"
+          mode=$(stat -c %a "$mountpoint")
+          chmod a-w "$mountpoint"
+          guest_result=0
+          for force in 0 1; do
+            status=0
+            "$guest" remove "$fixture" "" tree 1 "$force" >"$fixture/stdout" 2>"$fixture/stderr" || status=$?
+            if [[ "$status" != 1 || -s "$fixture/stdout" ]] ||
+              ! grep -Fq "recursive remove cannot cross mounts" "$fixture/stderr" ||
+              ! cmp -s "$fixture/expected" "$mountpoint/sentinel"; then
+              echo "::error::Expected mount refusal and intact sentinel with force=$force (exit $status)"
+              guest_result=1
+            else
+              echo "Standalone remove refused the nested Btrfs mount, force=$force; sentinel intact"
+            fi
+          done
+          chmod "$mode" "$mountpoint"
+          rm -f -- "$mountpoint/sentinel"
+
+          TMPDIR="$mountpoint" cargo test --workspace --locked file_copy::btrfs_tests -- --ignored --test-threads=1
+          FS_SAFE_CLONE_TEST_ROOT="$mountpoint" pnpm test test/clone.test.ts test/btrfs-file-copy.test.ts
+          exit "$guest_result"
 
       - name: Check secure-file ownership with split Linux credentials
         if: matrix.os == 'ubuntu-latest'
