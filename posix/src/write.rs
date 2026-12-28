@@ -50,10 +50,14 @@ fn matches_file(parent: BorrowedFd<'_>, name: &OsStr, pin: &File) -> io::Result<
             "could not identify the retained staged file: {error}"
         ))
     })?;
-    match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(current) => Ok(same_regular_file(&held, &current)),
-        Err(Errno::NOENT) => Ok(false),
-        Err(error) => Err(error.into()),
+    let current = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(same_regular_file(&held, &current))
+}
+
+fn stage_matches(parent: BorrowedFd<'_>, stage: &OsStr, pin: &File) -> io::Result<bool> {
+    match matches_file(parent, stage, pin) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result,
     }
 }
 
@@ -95,14 +99,14 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::
         // The guest uses POSIX fsync. File::sync_all requests F_FULLFSYNC on macOS.
         fs::fsync(&file)?;
         close(file)?;
-        if !matches_file(parent.as_fd(), stage.as_ref(), &pin)? {
+        if !stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
             return Err(io::Error::other("staged file changed before publication"));
         }
         fs::renameat(&parent, stage.as_str(), &parent, name)?;
         Ok(())
     })();
     if let Err(error) = published {
-        if matches_file(parent.as_fd(), stage.as_ref(), &pin)? {
+        if stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
             match fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(error) => return Err(error.into()),
@@ -142,6 +146,22 @@ fn settlement_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_stage_is_settled_but_missing_destination_reports_the_os_error() {
+        let parent = File::open(std::env::temp_dir()).unwrap();
+        let (stage, pin) = create_stage(parent.as_fd(), OsStr::new("report")).unwrap();
+        fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()).unwrap();
+        assert!(!stage_matches(parent.as_fd(), stage.as_ref(), &pin).unwrap());
+        let identity = matches_file(parent.as_fd(), stage.as_ref(), &pin);
+        let error = settlement_result(identity, Ok(()), Ok(())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error
+                .to_string()
+                .contains(&io::Error::from(Errno::NOENT).to_string())
+        );
+    }
 
     #[test]
     fn post_replacement_failures_name_the_step_and_preserve_the_cause() {
