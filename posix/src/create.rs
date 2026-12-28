@@ -211,20 +211,47 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
         settle(parent.as_fd(), name, expected)?;
         Ok(())
     })();
-    cleanup(parent.as_fd(), &stage, dir, identity.as_ref()).map_err(|error| {
-        if published {
-            after_publication("staging cleanup", error)
-        } else {
-            error
-        }
-    })?;
-    result
+    finish(
+        result,
+        cleanup(parent.as_fd(), &stage, dir, identity.as_ref()),
+        published,
+    )
+}
+
+fn finish(
+    result: Result<(), Failure>,
+    cleanup: io::Result<()>,
+    published: bool,
+) -> Result<(), Failure> {
+    let Err(cleanup) = cleanup else { return result };
+    let error = match result {
+        Err(Failure::Other(first)) => io::Error::new(
+            first.kind(),
+            format!("{first}. Staging cleanup also failed: {cleanup}"),
+        ),
+        Err(Failure::Exists) => io::Error::new(
+            cleanup.kind(),
+            format!("destination already exists. Staging cleanup failed: {cleanup}"),
+        ),
+        _ if published => after_publication("staging cleanup", cleanup),
+        _ => cleanup,
+    };
+    Err(error.into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_support::Fixture;
+
+    #[test]
+    fn reports_both_settlement_and_cleanup_errors() {
+        let first = after_publication("parent directory sync", io::Error::from(Errno::IO));
+        let cleanup = io::Error::from(Errno::ACCESS);
+        let expected = format!("{first}. Staging cleanup also failed: {cleanup}");
+        let result = finish(Err(first.into()), Err(cleanup), true);
+        assert!(matches!(result, Err(Failure::Other(error)) if error.to_string() == expected));
+    }
 
     #[test]
     fn settlement_error_keeps_the_published_file_and_identifies_the_failed_step() {
