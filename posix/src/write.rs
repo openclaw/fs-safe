@@ -61,27 +61,59 @@ fn stage_matches(parent: BorrowedFd<'_>, stage: &OsStr, pin: &File) -> io::Resul
     }
 }
 
-fn close(file: File) -> io::Result<()> {
+pub(super) fn close(file: File) -> io::Result<()> {
     // SAFETY: into_raw_fd transfers ownership of this descriptor exactly once.
     Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
 }
 
-pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::Result<()> {
+pub(super) fn open_parent(
+    root: &OsStr,
+    path: &OsStr,
+    name: &OsStr,
+    mkdir: bool,
+) -> io::Result<std::os::fd::OwnedFd> {
     if !is_child_basename(name.as_bytes()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid basename",
         ));
     }
-    let parent = super::directory::walk(open_root_directory(root)?, path, mkdir)?;
+    super::directory::walk(open_root_directory(root)?, path, mkdir)
+}
+
+pub(super) fn require_stdin(operation: &str) -> io::Result<()> {
     if !INHERITED_STDIN.load(Ordering::Relaxed) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "write requires an open stdin",
+            format!("{operation} requires an open stdin"),
         ));
     }
+    Ok(())
+}
+
+pub(super) fn open_input() -> io::Result<File> {
     // StdinLock can translate EBADF into EOF. File preserves the read error.
-    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    Ok(File::from(io::stdin().as_fd().try_clone_to_owned()?))
+}
+
+pub(super) fn fill_payload(
+    mut file: File,
+    input: &mut impl io::Read,
+    mode: Option<Mode>,
+) -> io::Result<()> {
+    io::copy(input, &mut file)?;
+    if let Some(mode) = mode {
+        fs::fchmod(&file, mode)?;
+    }
+    // The guest uses POSIX fsync. File::sync_all requests F_FULLFSYNC on macOS.
+    fs::fsync(&file)?;
+    close(file)
+}
+
+pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::Result<()> {
+    let parent = open_parent(root, path, name, mkdir)?;
+    require_stdin("write")?;
+    let mut input = open_input()?;
     let mode = match fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_file() => {
             Some(Mode::from_raw_mode(stat.st_mode))
@@ -91,14 +123,7 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::
     };
     let (stage, pin) = create_stage(parent.as_fd(), name)?;
     let published = (|| -> io::Result<()> {
-        let mut file = pin.try_clone()?;
-        io::copy(&mut input, &mut file)?;
-        if let Some(mode) = mode {
-            fs::fchmod(&file, mode)?;
-        }
-        // The guest uses POSIX fsync. File::sync_all requests F_FULLFSYNC on macOS.
-        fs::fsync(&file)?;
-        close(file)?;
+        fill_payload(pin.try_clone()?, &mut input, mode)?;
         if !stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
             return Err(io::Error::other("staged file changed before publication"));
         }

@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp","write"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write","create"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -116,6 +116,29 @@ names that step. Check the destination before retrying because the new contents
 may be visible, including on filesystems that change file identity across a
 rename. If the staging file cannot be identified for cleanup, the guest reports
 an error and retains its name.
+
+Use `fs-safe-guest create root parent basename mkdir` to publish a new regular
+file from stdin. The parent flag and input format match `write`. Create stages
+the bytes in a private directory, syncs and closes the payload, and publishes
+without replacing an existing name. The new file uses mode 0600 subject to the
+process umask. Exit 0 means success. Exit 17 with empty output means the
+destination already exists. Create requires an open stdin even for this check.
+It only reads the input when the destination is absent. Other failures return
+exit 1 with a diagnostic. A directory supplied as stdin is rejected before
+creating parent directories.
+Create publishes a nonblocking input stream only when it reaches EOF. If a
+read would block before EOF, it returns exit 1 and discards the staged bytes.
+The v0.29.1 Python guest can publish the available prefix in this case.
+If the payload exceeds the process file-size limit, create reports an error
+and removes the partial stage.
+If an error occurs after publication, check the destination before retrying.
+On Linux, when the filesystem rejects the no-replace rename capability, create
+checks the admitted destination's filesystem type. On 9p it rechecks the
+destination and returns exit 17 if it exists. If the name is absent, create
+returns exit 1 before publishing because an NFS-backed 9p mount can retain a
+second link after staging cleanup. Use a destination that supports atomic no-replace
+rename. Other Linux filesystems use the checked regular-file link fallback
+described above.
 
 ### Python source program
 
