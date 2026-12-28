@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -98,6 +98,14 @@ mode 0777 subject to the process umask and sync the final directory. Success
 produces no output. An empty directory argument selects the admitted root
 for either command. A missing root or another directory operation failure
 returns exit 1. A mkdirp failure can leave components already created.
+
+Pass `fs-safe-guest write root parent basename mkdir` with file contents on
+stdin. Pass `1` to create missing parent directories or `0` to require them
+to exist. Write uses a private sibling file, preserves an existing regular
+file's mode, syncs and closes the staged file before replacement, then syncs
+the parent directory. Success produces no output. A sync failure after
+replacement can leave the new contents published. If the staging file cannot
+be identified for cleanup, the guest reports an error and retains its name.
 
 ### Python source program
 

@@ -2,7 +2,9 @@ use std::os::fd::IntoRawFd;
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, OFlags};
+#[cfg(test)]
+use rustix::fs::Mode;
 
 use crate::unix::{
     borrowed, file_matches_child as matches, nonnegative_fd, os_error,
@@ -17,13 +19,12 @@ fn create(parent_fd: i32, name: &str) -> NativeResult<i32> {
     // Direct children need no F_GETPATH post-open traversal check. Hand off the
     // fd immediately: the TS owner records cleanup authority before any fstat,
     // chmod, write, or pathname verification can fail.
-    rustix::fs::openat(
+    fs_safe_posix::create_staged_file(
         borrowed(parent_fd),
-        name,
+        name.as_ref(),
         // Retain read authority for replaying completed one-shot input if
         // no-replace publication is unsupported; never reopen the stage name.
-        OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_bits_retain(0o600),
+        OFlags::RDWR,
     )
     .map(IntoRawFd::into_raw_fd)
     .map_err(|error| os_error(error, "create staged child"))

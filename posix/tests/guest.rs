@@ -9,7 +9,7 @@ fn reports_supported_operations() {
     let result = guest().arg("capabilities").output().unwrap();
     assert!(result.status.success());
     let operations = if cfg!(any(target_os = "linux", target_os = "macos")) {
-        r#"["read","readdir","mkdirp"]"#
+        r#"["read","readdir","mkdirp","write"]"#
     } else {
         "[]"
     };
@@ -17,7 +17,7 @@ fn reports_supported_operations() {
         String::from_utf8(result.stdout).unwrap(),
         format!("{{\"protocolVersion\":1,\"operations\":{operations}}}\n")
     );
-    assert!(!guest().arg("write").output().unwrap().status.success());
+    assert!(!guest().arg("create").output().unwrap().status.success());
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -232,5 +232,109 @@ mod unix {
         assert!(!root.join("new").exists());
         assert!(!root.join("notes/subdir").exists());
         assert!(!root.join("missing").exists());
+    }
+    fn write_command(root: &Path, parent: &str, name: &OsStr, mkdir: &str) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", r#"umask 027; exec "$@""#, "guest"])
+            .arg(guest().get_program())
+            .arg("write")
+            .arg(root)
+            .arg(parent)
+            .arg(name)
+            .arg(mkdir);
+        command
+    }
+
+    fn write(root: &Path, parent: &str, name: &OsStr, mkdir: &str, bytes: &[u8]) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let mut child = write_command(root, parent, name, mkdir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    #[test]
+    fn writes_literal_names_and_replaces_files_with_the_existing_mode() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        #[cfg(target_os = "linux")]
+        let name = OsStr::from_bytes(b"report 'week 1' \xff");
+        #[cfg(target_os = "macos")]
+        let name = OsStr::new("report 'week 1' é");
+        let target = root.join("notes/day").join(name);
+        let bytes = [0x00, 0x80, 0xff, b'\n'].repeat(34_000);
+
+        expect_error(write(root, "notes/day", name, "0", &[]), 1);
+        assert!(!root.join("notes").exists());
+        let result = write(root, "./notes//day", name, "1", &bytes);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(root.join("notes/day"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o750
+        );
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o751)).unwrap();
+        let mut original = fs::File::open(&target).unwrap();
+
+        let result = write(root, "notes/day", name, "0", &[]);
+        assert!(result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(fs::read(&target).unwrap().is_empty());
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o751
+        );
+        let mut previous = Vec::new();
+        original.read_to_end(&mut previous).unwrap();
+        assert_eq!(previous, bytes);
+        assert_eq!(fs::read_dir(root.join("notes/day")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn write_failures_clean_staging_and_keep_existing_contents() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let name = OsStr::new("report");
+        fs::write(root.join(name), b"original").unwrap();
+
+        let failed_input = write_command(root, "", name, "0")
+            .stdin(fs::File::open(root).unwrap())
+            .output()
+            .unwrap();
+        expect_error(failed_input, 1);
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        fs::create_dir(root.join("notes")).unwrap();
+        expect_error(write(root, "", OsStr::new("notes"), "0", b"draft"), 1);
+        assert!(root.join("notes").is_dir());
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+
+        expect_error(write(&root.join("missing"), "", name, "1", &[]), 1);
+        expect_error(write(root, "new", OsStr::new("notes/report"), "1", &[]), 1);
+        assert!(!root.join("missing").exists());
+        assert!(!root.join("new").exists());
     }
 }
