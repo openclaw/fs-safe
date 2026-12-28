@@ -19,6 +19,8 @@ impl From<io::Error> for Failure {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod copy;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod create;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod directory;
@@ -34,7 +36,7 @@ mod read {
     use std::ffi::OsStr;
     use std::fs::File;
     use std::io::Read;
-    use std::os::fd::AsFd;
+    use std::os::fd::{AsFd, BorrowedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
 
@@ -79,6 +81,23 @@ mod read {
         Ok(())
     }
 
+    pub(super) fn open_regular(
+        directory: BorrowedFd<'_>,
+        name: &OsStr,
+        operation: &str,
+    ) -> io::Result<(File, std::fs::Metadata)> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let file = File::from(rustix::fs::openat(directory, name, flags, Mode::empty())?);
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() > 1 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("{operation} requires a regular file with at most one link"),
+            ));
+        }
+        Ok((file, metadata))
+    }
+
     pub(super) fn run(
         root: &OsStr,
         parent: &OsStr,
@@ -92,18 +111,8 @@ mod read {
         let root = open_root_directory(root).map_err(io::Error::from)?;
         let directory = directory::walk(root, parent, false).map_err(lookup_error)?;
         let max = max.map(limit).transpose()?;
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-        let fd = rustix::fs::openat(directory.as_fd(), name, flags, Mode::empty())
-            .map_err(lookup_error)?;
-        let file = File::from(fd);
-        let metadata = file.metadata()?;
-        if !metadata.is_file() || metadata.nlink() > 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "read requires a regular file with at most one link",
-            )
-            .into());
-        }
+        let (file, metadata) =
+            open_regular(directory.as_fd(), name, "read").map_err(lookup_error)?;
         if max.is_some_and(|max| metadata.len() > max) {
             return Err(Failure::TooLarge);
         }
@@ -139,9 +148,19 @@ mod read {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn report_file_size_errors() -> io::Result<()> {
+    // Let EFBIG reach the staging cleanup path, as it does in the Python guest.
+    // SAFETY: SIG_IGN is a valid disposition in this single-operation process.
+    if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } == libc::SIG_ERR {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write","create"]"#;
+    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write","create","copy"]"#;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const OPERATIONS: &str = "[]";
 
@@ -170,12 +189,26 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, root, parent, name, mkdir] if command == "create" => {
-            // Let a file-size limit reach the create error and cleanup path as EFBIG.
-            // SAFETY: SIG_IGN is a valid disposition in this single-operation process.
-            if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } == libc::SIG_ERR {
-                return Err(io::Error::last_os_error().into());
-            }
+            report_file_size_errors()?;
             create::run(root, parent, name, mkdir == "1")?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        [
+            command,
+            src_root,
+            src_parent,
+            src_name,
+            dst_root,
+            dst_parent,
+            dst_name,
+            mkdir,
+        ] if command == "copy" => {
+            report_file_size_errors()?;
+            copy::run(
+                (src_root, src_parent, src_name),
+                (dst_root, dst_parent, dst_name),
+                mkdir == "1",
+            )?;
         }
         _ => {
             return Err(io::Error::new(
