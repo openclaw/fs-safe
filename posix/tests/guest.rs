@@ -482,4 +482,20 @@ mod unix {
         assert!(result.status.success());
         assert_eq!(fs::read(root.join("result")).unwrap(), b"complete");
     }
+
+    #[test]
+    fn create_reports_a_file_size_limit_and_discards_the_partial_stage() {
+        let root = Fixture::new();
+        let mut limited = Command::new("sh");
+        limited
+            .args(["-c", r#"ulimit -c 0 && ulimit -f 1 && exec "$@""#, "guest"])
+            .arg(guest().get_program())
+            .arg("create")
+            .arg(&root.0)
+            .args(["", "report", "0"]);
+        let result = send_payload(limited, &[b'x'; 8192]);
+        assert!(!result.stderr.is_empty());
+        expect_error(result, 1);
+        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
+    }
 }

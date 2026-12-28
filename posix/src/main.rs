@@ -170,6 +170,11 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, root, parent, name, mkdir] if command == "create" => {
+            // Let a file-size limit reach the create error and cleanup path as EFBIG.
+            // SAFETY: SIG_IGN is a valid disposition in this single-operation process.
+            if unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) } == libc::SIG_ERR {
+                return Err(io::Error::last_os_error().into());
+            }
             create::run(root, parent, name, mkdir == "1")?;
         }
         _ => {
