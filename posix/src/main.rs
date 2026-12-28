@@ -45,7 +45,7 @@ mod read {
     use std::os::unix::fs::MetadataExt;
 
     use fs_safe_posix::{is_child_basename, open_root_directory};
-    use rustix::fs::{Mode, OFlags};
+    use rustix::fs::Mode;
 
     fn lookup_error(error: impl Into<io::Error>) -> Failure {
         let error = error.into();
@@ -90,8 +90,15 @@ mod read {
         name: &OsStr,
         operation: &str,
     ) -> io::Result<(File, std::fs::Metadata)> {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let flags = fs_safe_posix::read_file_flags();
         let file = File::from(rustix::fs::openat(directory, name, flags, Mode::empty())?);
+        admit_regular(file, operation)
+    }
+
+    pub(super) fn admit_regular(
+        file: File,
+        operation: &str,
+    ) -> io::Result<(File, std::fs::Metadata)> {
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.nlink() > 1 {
             return Err(io::Error::new(

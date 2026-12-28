@@ -35,12 +35,32 @@ fn verify_snapshot(actual: &Stat, expected: &Stat) -> io::Result<()> {
     Ok(())
 }
 
-fn verify_name(parent: BorrowedFd<'_>, name: &OsStr, held: &Stat) -> io::Result<()> {
-    let named = inspect(parent, name)?;
-    if named.st_dev != held.st_dev || named.st_ino != held.st_ino || kind(&named) != kind(held) {
+fn same_entry(a: &Stat, b: &Stat) -> bool {
+    a.st_dev == b.st_dev && a.st_ino == b.st_ino && kind(a) == kind(b)
+}
+
+fn verify_identity(actual: &Stat, expected: &Stat) -> io::Result<()> {
+    if !same_entry(actual, expected) {
         return Err(io::Error::other("move entry identity changed"));
     }
     Ok(())
+}
+
+fn verify_name(parent: BorrowedFd<'_>, name: &OsStr, held: &Stat) -> io::Result<()> {
+    verify_identity(&inspect(parent, name)?, held)
+}
+
+fn source_file(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<File> {
+    let fd = fs_safe_posix::open_same_mount_read_component(parent, name).map_err(|error| {
+        let cause = io::Error::from(error);
+        io::Error::new(
+            cause.kind(),
+            format!("could not open same-mount source file: {cause}"),
+        )
+    })?;
+    verify_snapshot(&fs::fstat(&fd)?, expected)?;
+    let (file, _) = read::admit_regular(File::from(fd), "cross-device move")?;
+    Ok(file)
 }
 
 fn source_directory(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<OwnedFd> {
@@ -106,6 +126,36 @@ fn copy_link(
     Ok(fs::symlinkat(value.as_c_str(), dst, target)?)
 }
 
+fn cleanup_error(error: io::Error, result: io::Result<()>) -> io::Error {
+    match result {
+        Ok(()) => error,
+        Err(cleanup) => io::Error::new(
+            error.kind(),
+            format!("{error}. Move stage cleanup failed: {cleanup}"),
+        ),
+    }
+}
+
+fn create_tree_directory(parent: BorrowedFd<'_>, name: &OsStr, mode: Mode) -> io::Result<OwnedFd> {
+    fs::mkdirat(parent, name, mode)?;
+    let created = inspect(parent, name)?;
+    if !kind(&created).is_dir() {
+        return Err(io::Error::other("move stage is no longer a directory"));
+    }
+    match open_directory_component(parent, name) {
+        Ok(fd) => {
+            verify_identity(&fs::fstat(&fd)?, &created)?;
+            Ok(fd)
+        }
+        // The creation mode can deny its new owner read access. The entry is
+        // still empty, so remove the recorded identity without reopening it.
+        Err(error) => Err(cleanup_error(
+            error.into(),
+            remove::unlink_verified(parent, name, &created),
+        )),
+    }
+}
+
 fn copy_tree(source: OwnedFd, destination: OwnedFd, root: Entry) -> io::Result<Vec<Entry>> {
     let mut manifest = vec![root];
     let mut stack = vec![CopyDirectory::new(source, destination, 0)?];
@@ -122,14 +172,13 @@ fn copy_tree(source: OwnedFd, destination: OwnedFd, root: Entry) -> io::Result<V
         match kind(&expected) {
             FileType::Directory => {
                 let child = source_directory(src, &name, &expected)?;
-                fs::mkdirat(dst, &name, Mode::from_raw_mode(expected.st_mode))?;
-                let output = open_directory_component(dst, &name)?;
+                let output =
+                    create_tree_directory(dst, &name, Mode::from_raw_mode(expected.st_mode))?;
                 stack.push(CopyDirectory::new(child, output, index)?);
             }
             FileType::Symlink => copy_link(src, &name, dst, &name)?,
             FileType::RegularFile => {
-                let (file, _) = read::open_regular(src, &name, "cross-device move")?;
-                verify_snapshot(&fs::fstat(&file)?, &expected)?;
+                let file = source_file(src, &name, &expected)?;
                 let output = create_staged_file(dst, &name, OFlags::WRONLY)?;
                 copy::copy_payload(
                     file,
@@ -193,8 +242,7 @@ fn publish_file(
     target: &OsStr,
     expected: &Stat,
 ) -> io::Result<()> {
-    let (file, _) = read::open_regular(src, name, "cross-device move")?;
-    verify_snapshot(&fs::fstat(&file)?, expected)?;
+    let file = source_file(src, name, expected)?;
     let pin = write::publish(dst, target, ".openclaw-write-", |stage| {
         copy::copy_payload(file, Mode::from_raw_mode(expected.st_mode), stage)
     })?;
@@ -301,16 +349,15 @@ fn publish_directory_or_link(
         };
         let (manifest, held) = if let Some(source) = source {
             let mode = Mode::from_raw_mode(root.expected.st_mode);
-            fs::mkdirat(
-                &dir,
-                PAYLOAD,
+            let payload = create_tree_directory(
+                dir.as_fd(),
+                PAYLOAD.as_ref(),
                 if mode.is_empty() {
                     Mode::from(0o700)
                 } else {
                     mode
                 },
             )?;
-            let payload = open_directory_component(dir.as_fd(), PAYLOAD.as_ref())?;
             let manifest = copy_tree(source, payload.try_clone()?, root)?;
             (manifest, Some(payload))
         } else {
@@ -330,8 +377,10 @@ fn publish_directory_or_link(
     let (manifest, _pin, published) = match publication {
         Ok(value) => value,
         Err(error) => {
-            discard_stage(dst, &stage, dir.as_fd(), is_directory)?;
-            return Err(error);
+            return Err(cleanup_error(
+                error,
+                discard_stage(dst, &stage, dir.as_fd(), is_directory),
+            ));
         }
     };
     let settlement = verify_name(dst, target, &published);
@@ -362,6 +411,16 @@ fn cross_device(
     target: &OsStr,
 ) -> io::Result<()> {
     let expected = inspect(src, name)?;
+    match fs::statat(dst, target, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) if same_entry(&expected, &named) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cross-device move source and destination refer to the same entry",
+            ));
+        }
+        Ok(_) | Err(Errno::NOENT) => {}
+        Err(error) => return Err(error.into()),
+    }
     let manifest = match kind(&expected) {
         FileType::Directory | FileType::Symlink => {
             publish_directory_or_link(src, name, dst, target, expected)?
@@ -390,6 +449,38 @@ mod tests {
     use super::*;
     use crate::test_support::Fixture;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn fallback_refuses_identical_entries_before_staging() {
+        let fixture = Fixture::new();
+        let parent = fs_safe_posix::open_root_directory(fixture.0.as_os_str()).unwrap();
+        let name = OsStr::new("report");
+        std::fs::write(fixture.0.join(name), b"unchanged").unwrap();
+        let original = inspect(parent.as_fd(), name).unwrap();
+        let error = cross_device(parent.as_fd(), name, parent.as_fd(), name).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("same entry"));
+        assert!(directory::same_snapshot(
+            &original,
+            &inspect(parent.as_fd(), name).unwrap()
+        ));
+        assert_eq!(std::fs::read(fixture.0.join(name)).unwrap(), b"unchanged");
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn newly_created_directory_is_removed_if_its_mode_prevents_opening() {
+        // SAFETY: geteuid reads the current effective user ID.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let fixture = Fixture::new();
+        let parent = fs_safe_posix::open_root_directory(fixture.0.as_os_str()).unwrap();
+        let error =
+            create_tree_directory(parent.as_fd(), "entry".as_ref(), Mode::from(0o300)).unwrap_err();
+        assert_eq!(error.raw_os_error(), Some(libc::EACCES));
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 0);
+    }
 
     #[test]
     fn failed_destination_sync_retains_the_source() {

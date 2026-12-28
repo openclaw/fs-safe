@@ -28,7 +28,11 @@ fn verify(current: &Stat, expected: &Stat) -> io::Result<()> {
     Ok(())
 }
 
-fn unlink(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<()> {
+pub(super) fn unlink_verified(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    expected: &Stat,
+) -> io::Result<()> {
     verify(&inspect(parent, name)?, expected)?;
     let flags = if FileType::from_raw_mode(expected.st_mode).is_dir() {
         AtFlags::REMOVEDIR
@@ -74,7 +78,7 @@ fn open_child(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
 fn visit(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -> io::Result<Option<Directory>> {
     let expected = inspect(parent, name)?;
     if !recursive || !FileType::from_raw_mode(expected.st_mode).is_dir() {
-        unlink(parent, name, &expected)?;
+        unlink_verified(parent, name, &expected)?;
         return Ok(None);
     }
 
@@ -110,7 +114,7 @@ pub(super) fn remove_at(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -
         } else {
             let finished = stack.pop().unwrap();
             let containing = stack.last().map_or(parent, |entry| entry.fd.as_fd());
-            unlink(containing, &finished.name, &finished.expected)?;
+            unlink_verified(containing, &finished.name, &finished.expected)?;
         }
     }
 
