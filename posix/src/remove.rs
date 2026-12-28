@@ -56,6 +56,15 @@ fn descent_error(error: Errno) -> io::Error {
             format!("recursive remove requires openat2 with RESOLVE_NO_XDEV: {cause}"),
         );
     }
+    #[cfg(target_os = "linux")]
+    if cause.kind() == io::ErrorKind::PermissionDenied {
+        return io::Error::new(
+            cause.kind(),
+            format!(
+                "recursive remove could not open a directory with openat2 and RESOLVE_NO_XDEV: {cause}"
+            ),
+        );
+    }
     cause
 }
 
@@ -167,6 +176,13 @@ mod tests {
             assert_eq!(
                 descent_error(Errno::NOSYS).to_string(),
                 format!("recursive remove requires openat2 with RESOLVE_NO_XDEV: {cause}")
+            );
+            let cause = io::Error::from(Errno::PERM);
+            assert_eq!(
+                descent_error(Errno::PERM).to_string(),
+                format!(
+                    "recursive remove could not open a directory with openat2 and RESOLVE_NO_XDEV: {cause}"
+                )
             );
         }
     }

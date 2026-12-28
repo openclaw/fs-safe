@@ -163,7 +163,10 @@ nonempty trees. Final symlinks are unlinked as entries. Set `force` to `1` to
 tolerate missing entries after the root and parent open. Neither flag creates
 missing parents. Success returns exit 0 with empty stdout. Other failures
 return exit 1. Tree removal is incremental and can leave a partially removed
-tree. The admitted parent is synced after removal.
+tree. The admitted parent is synced after a completed removal. If an entry
+disappears during forced recursion, the helper returns success immediately,
+as in v0.29.1. Later siblings can remain and the final parent sync is skipped.
+Callers that require an absent tree should check it after forced removal.
 
 During recursive descent the standalone guest retains and checks directory
 identities and stays on the same mount at each directory open. Linux requires
