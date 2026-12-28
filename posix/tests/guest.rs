@@ -30,18 +30,23 @@ mod unix {
     use std::os::unix::fs::DirBuilderExt;
     use std::path::{Path, PathBuf};
     use std::process::Output;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     struct Fixture(PathBuf);
 
     impl Fixture {
         fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path =
-                std::env::temp_dir().join(format!("fs-safe-guest-{}-{nonce}", std::process::id()));
+            let path = std::env::temp_dir().join(format!(
+                "fs-safe-guest-{}-{nonce}-{sequence}",
+                std::process::id()
+            ));
             DirBuilder::new().mode(0o700).create(&path).unwrap();
             Self(path)
         }
