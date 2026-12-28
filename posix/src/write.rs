@@ -29,9 +29,11 @@ fn create_stage(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, F
     ))
 }
 
-fn matches_stage(parent: BorrowedFd<'_>, name: &str, pin: &File) -> io::Result<bool> {
+fn matches_file(parent: BorrowedFd<'_>, name: &OsStr, pin: &File) -> io::Result<bool> {
     let held = fs::fstat(pin).map_err(|error| {
-        io::Error::other(format!("could not identify staging file {name}: {error}"))
+        io::Error::other(format!(
+            "could not identify the retained staged file: {error}"
+        ))
     })?;
     match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(current) => Ok(same_regular_file(&held, &current)),
@@ -75,14 +77,14 @@ pub(super) fn run(
         }
         file.sync_all()?;
         close(file)?;
-        if !matches_stage(parent.as_fd(), &stage, &pin)? {
+        if !matches_file(parent.as_fd(), stage.as_ref(), &pin)? {
             return Err(io::Error::other("staged file changed before publication"));
         }
         fs::renameat(&parent, stage.as_str(), &parent, name)?;
         Ok(())
     })();
     if let Err(error) = published {
-        if matches_stage(parent.as_fd(), &stage, &pin)? {
+        if matches_file(parent.as_fd(), stage.as_ref(), &pin)? {
             match fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(error) => return Err(error.into()),
@@ -90,8 +92,14 @@ pub(super) fn run(
         }
         return Err(error);
     }
+    let published_identity = matches_file(parent.as_fd(), name, &pin);
     let closed = close(pin);
     let synced = fs::fsync(parent);
+    if !published_identity? {
+        return Err(io::Error::other(
+            "published file differs from the staged file",
+        ));
+    }
     closed?;
     Ok(synced?)
 }

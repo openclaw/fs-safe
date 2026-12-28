@@ -263,7 +263,7 @@ mod unix {
     #[test]
     fn writes_literal_names_and_replaces_files_with_the_existing_mode() {
         use std::io::Read;
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let fixture = Fixture::new();
         let root = &fixture.0;
@@ -306,6 +306,10 @@ mod unix {
         assert_eq!(
             fs::metadata(&target).unwrap().permissions().mode() & 0o777,
             0o751
+        );
+        assert_ne!(
+            original.metadata().unwrap().ino(),
+            fs::metadata(&target).unwrap().ino()
         );
         let mut previous = Vec::new();
         original.read_to_end(&mut previous).unwrap();
