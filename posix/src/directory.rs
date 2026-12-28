@@ -7,10 +7,13 @@ use fs_safe_posix::open_directory_component;
 use rustix::fs::{AtFlags, Dir, FileType, Mode};
 use rustix::io::Errno;
 
-pub(super) fn walk(mut dir: OwnedFd, path: &OsStr, create: bool) -> rustix::io::Result<OwnedFd> {
+pub(super) fn walk(mut dir: OwnedFd, path: &OsStr, create: bool) -> io::Result<OwnedFd> {
     let parts = path.as_bytes().split(|byte| *byte == b'/');
     if parts.clone().any(|part| part == b"..") {
-        return Err(Errno::INVAL);
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid parent directory: '..' is not allowed",
+        ));
     }
     for part in parts.filter(|part| !part.is_empty() && *part != b".") {
         let name = OsStr::from_bytes(part);
@@ -18,7 +21,7 @@ pub(super) fn walk(mut dir: OwnedFd, path: &OsStr, create: bool) -> rustix::io::
             Err(Errno::NOENT) if create => {
                 match rustix::fs::mkdirat(&dir, name, Mode::from(0o777)) {
                     Ok(()) | Err(Errno::EXIST) => open_directory_component(dir.as_fd(), name)?,
-                    Err(error) => return Err(error),
+                    Err(error) => return Err(error.into()),
                 }
             }
             result => result?,

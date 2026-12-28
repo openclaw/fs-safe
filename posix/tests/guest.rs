@@ -119,8 +119,13 @@ mod unix {
         let allowed = read(root, "notes", OsStr::new("report"), None);
         assert!(allowed.status.success());
         assert_eq!(allowed.stdout, b"hello");
+        let invalid_parent = read(root, "notes/../notes", OsStr::new("report"), None);
+        assert_eq!(
+            invalid_parent.stderr,
+            b"fs-safe-guest: invalid parent directory: '..' is not allowed\n"
+        );
+        expect_error(invalid_parent, 1);
         for (parent, name) in [
-            ("notes/../notes", "report"),
             ("", "notes/report"),
             ("notes-link", "report"),
             ("notes", "report-link"),
@@ -170,11 +175,8 @@ mod unix {
         if cfg!(target_os = "linux") {
             expected.push(r#"{"name": "raw-\udcff\udcc3", "isDirectory": false, "isFile": true}"#);
         }
-        assert!(json.starts_with('[') && json.ends_with("]\n"));
-        assert_eq!(json.matches(r#"{"name":"#).count(), expected.len());
-        for row in expected {
-            assert!(json.contains(row), "missing {row} in {json}");
-        }
+        expected.sort_by_key(|row| json.find(row));
+        assert_eq!(json, format!("[{}]\n", expected.join(", ")));
     }
 
     #[test]

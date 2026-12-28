@@ -88,7 +88,10 @@ past its limit during streaming.
 Pass `fs-safe-guest readdir root directory` to list immediate entries as a JSON
 array of `name`, `isDirectory`, and `isFile` fields. Entry order follows the
 filesystem. Symlinks and special files have both flags set to false. The
-listing preserves Unix filename bytes using the Python guest's JSON escaping.
+standalone executable decodes names as UTF-8 and emits each undecodable byte
+as a JSON low-surrogate escape (`\udc80` through `\udcff`). This matches
+the Python guest when its filesystem encoding is UTF-8. A Python guest
+configured with a different filesystem encoding can report different names.
 
 Pass `fs-safe-guest mkdirp root directory` to create missing components with
 mode 0777 subject to the process umask and sync the final directory. Success

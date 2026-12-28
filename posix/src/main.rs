@@ -31,13 +31,13 @@ mod read {
 
     use fs_safe_posix::{is_child_basename, open_root_directory};
     use rustix::fs::{Mode, OFlags};
-    use rustix::io::Errno;
 
-    fn lookup_error(error: Errno) -> Failure {
-        if error == Errno::NOENT {
+    fn lookup_error(error: impl Into<io::Error>) -> Failure {
+        let error = error.into();
+        if error.kind() == io::ErrorKind::NotFound {
             Failure::Missing
         } else {
-            Failure::Other(error.into())
+            Failure::Other(error)
         }
     }
 
@@ -148,7 +148,7 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
         [command, root, path] if command == "readdir" || command == "mkdirp" => {
             let root = fs_safe_posix::open_root_directory(root).map_err(io::Error::from)?;
             let mkdir = command == "mkdirp";
-            let dir = directory::walk(root, path, mkdir).map_err(io::Error::from)?;
+            let dir = directory::walk(root, path, mkdir)?;
             if mkdir {
                 rustix::fs::fsync(dir).map_err(io::Error::from)?;
             } else {
