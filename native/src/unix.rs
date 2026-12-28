@@ -620,7 +620,7 @@ pub fn owned_tree_removal_available(parent_fd: i32) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResult<OwnedFd> {
-    use rustix::fs::{ResolveFlags, openat2};
+    use std::os::unix::ffi::OsStrExt;
 
     if !crate::linux_open::openat2_available() {
         return Err(native_error(
@@ -628,17 +628,12 @@ pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResul
             "bounded cleanup requires openat2 with RESOLVE_NO_XDEV",
         ));
     }
-    openat2(
-        borrowed(parent_fd),
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV,
-    )
-    .map_err(|error| match error {
-        rustix::io::Errno::NOSYS => native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"),
-        error => os_error(error, "open owned cleanup child without mount crossing"),
-    })
+    let name = std::ffi::OsStr::from_bytes(name.to_bytes());
+    fs_safe_posix::open_same_mount_directory_component(borrowed(parent_fd), name)
+        .map_err(|error| match error {
+            rustix::io::Errno::NOSYS => native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"),
+            error => os_error(error, "open owned cleanup child without mount crossing"),
+        })
 }
 
 #[cfg(target_os = "android")]
@@ -656,15 +651,7 @@ pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResul
         .map_err(|error| os_error(error, "inspect owned cleanup parent mount"))?;
     let child_fs = rustix::fs::fstatfs(child.as_fd())
         .map_err(|error| os_error(error, "inspect owned cleanup child mount"))?;
-    // SAFETY: macOS fsid_t is exactly two initialized i32 values in statfs.
-    let same_mount = unsafe {
-        libc::memcmp(
-            (&parent_fs.f_fsid as *const libc::fsid_t).cast(),
-            (&child_fs.f_fsid as *const libc::fsid_t).cast(),
-            std::mem::size_of::<libc::fsid_t>(),
-        ) == 0
-    };
-    if !same_mount {
+    if !fs_safe_posix::same_mount(&parent_fs, &child_fs) {
         return Err(native_error("EXDEV", "owned tree cleanup cannot cross mounts"));
     }
     Ok(child)

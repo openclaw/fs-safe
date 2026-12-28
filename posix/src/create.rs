@@ -199,7 +199,7 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
         let error = io::Error::from(Errno::ISDIR);
         return Err(io::Error::new(error.kind(), format!("invalid create stdin: {error}")).into());
     }
-    let parent = write::open_parent(root, path, name, mkdir)?;
+    let parent = super::directory::open_parent(root, path, name, mkdir)?;
     // The released dispatcher requires the stream object before calling create.
     // A supplied stream is first consumed after the existing-name check.
     write::require_stdin("create")?;

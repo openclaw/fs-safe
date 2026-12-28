@@ -9,7 +9,7 @@ fn reports_supported_operations() {
     let result = guest().arg("capabilities").output().unwrap();
     assert!(result.status.success());
     let operations = if cfg!(any(target_os = "linux", target_os = "macos")) {
-        r#"["read","readdir","mkdirp","write","create","copy"]"#
+        r#"["read","readdir","mkdirp","write","create","copy","remove"]"#
     } else {
         "[]"
     };
@@ -502,6 +502,98 @@ mod unix {
         assert!(!result.stderr.is_empty());
         expect_error(result, 1);
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    fn remove(root: &Path, parent: &str, name: &OsStr, recursive: bool, force: bool) -> Output {
+        guest()
+            .arg("remove")
+            .arg(root)
+            .arg(parent)
+            .arg(name)
+            .arg(if recursive { "1" } else { "0" })
+            .arg(if force { "1" } else { "0" })
+            .output()
+            .unwrap()
+    }
+
+    fn removed(output: Output) {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn removes_only_the_named_leaf_and_accepts_empty_directories() {
+        let fixture = Fixture::new();
+        let root = fixture.0.as_path();
+        fs::write(root.join("original"), b"keep").unwrap();
+        fs::hard_link(root.join("original"), root.join("alias")).unwrap();
+        fs::create_dir(root.join("notes")).unwrap();
+        fs::write(root.join("notes/report"), b"keep").unwrap();
+        std::os::unix::fs::symlink("notes", root.join("notes-link")).unwrap();
+        removed(remove(root, "", "alias".as_ref(), false, false));
+        removed(remove(root, "", "notes-link".as_ref(), true, false));
+        assert_eq!(fs::read(root.join("original")).unwrap(), b"keep");
+        assert_eq!(fs::read(root.join("notes/report")).unwrap(), b"keep");
+        expect_error(remove(root, "", "notes".as_ref(), false, true), 1);
+        assert_eq!(fs::read(root.join("notes/report")).unwrap(), b"keep");
+        removed(remove(root, "./notes", "report".as_ref(), false, false));
+        removed(remove(root, "", "notes".as_ref(), false, false));
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn removes_nested_trees_and_preserves_siblings_with_literal_names() {
+        let fixture = Fixture::new();
+        let root = fixture.0.as_path();
+        let tree = root.join("tree");
+        let mut leaf = tree.clone();
+        for _ in 0..24 {
+            leaf.push("day");
+        }
+        fs::create_dir_all(&leaf).unwrap();
+        #[cfg(target_os = "linux")]
+        let name = OsStr::from_bytes(b"notes 'today'\n\xff");
+        #[cfg(target_os = "macos")]
+        let name = OsStr::new("notes 'today'\né");
+        fs::write(leaf.join(name), b"leaf").unwrap();
+        fs::create_dir(tree.join("empty")).unwrap();
+        fs::write(tree.join("first"), b"one").unwrap();
+        fs::write(root.join("kept"), b"keep").unwrap();
+        std::os::unix::fs::symlink("../kept", tree.join("link")).unwrap();
+        removed(remove(root, "", "tree".as_ref(), true, false));
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        assert_eq!(fs::read(root.join("kept")).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn force_requires_an_admitted_parent_and_a_valid_basename() {
+        let fixture = Fixture::new();
+        let root = fixture.0.as_path();
+        fs::create_dir(root.join("present")).unwrap();
+        fs::write(root.join("present/report"), b"kept").unwrap();
+        for recursive in [false, true] {
+            removed(remove(root, "present", "absent".as_ref(), recursive, true));
+            expect_error(
+                remove(root, "present", "absent".as_ref(), recursive, false),
+                1,
+            );
+            expect_error(remove(root, "absent", "leaf".as_ref(), recursive, true), 1);
+            expect_error(
+                remove(&root.join("absent"), "", "leaf".as_ref(), recursive, true),
+                1,
+            );
+            for invalid in ["", ".", "./report"] {
+                let result = remove(root, "present", invalid.as_ref(), recursive, true);
+                assert_eq!(result.stderr, b"fs-safe-guest: invalid basename\n");
+                expect_error(result, 1);
+            }
+        }
+        assert_eq!(fs::read(root.join("present/report")).unwrap(), b"kept");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 
     fn copy_command(

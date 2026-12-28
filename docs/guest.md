@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp","write","create","copy"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write","create","copy","remove"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -156,6 +156,21 @@ writer replaces it before that check, the earlier copy returns exit 1 and
 leaves the later writer's file in place. The v0.29.1 Python helper checks
 only the parent sync after replacement. Inspect the destination before
 retrying a reported post-replacement failure.
+
+Use `fs-safe-guest remove root parent basename recursive force` to unlink a
+leaf or remove an empty directory. Set `recursive` to `1` to also remove
+nonempty trees. Final symlinks are unlinked as entries. Set `force` to `1` to
+tolerate missing entries after the root and parent open. Neither flag creates
+missing parents. Success returns exit 0 with empty stdout. Other failures
+return exit 1. Tree removal is incremental and can leave a partially removed
+tree. The admitted parent is synced after removal.
+
+During recursive descent the standalone guest retains and checks directory
+identities and stays on the same mount at each directory open. Linux requires
+`openat2` with `RESOLVE_NO_XDEV`; an unavailable or denied call fails the
+operation. macOS compares the filesystem identifiers of the parent and opened
+child directories. The v0.29.1 Python helper can descend into nested mounts.
+The caller still owns admission of the root and parent above the entry.
 
 ### Python source program
 

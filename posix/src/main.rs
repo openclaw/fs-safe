@@ -24,6 +24,8 @@ mod copy;
 mod create;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod directory;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod remove;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
@@ -160,7 +162,7 @@ fn report_file_size_errors() -> io::Result<()> {
 
 fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write","create","copy"]"#;
+    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write","create","copy","remove"]"#;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const OPERATIONS: &str = "[]";
 
@@ -182,6 +184,10 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
             } else {
                 directory::list(dir, out)?;
             }
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        [command, root, parent, name, recursive, force] if command == "remove" => {
+            remove::run(root, parent, name, recursive == "1", force == "1")?;
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, root, parent, name, mkdir] if command == "write" => {
