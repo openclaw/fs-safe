@@ -50,7 +50,7 @@ fn verify_name(parent: BorrowedFd<'_>, name: &OsStr, held: &Stat) -> io::Result<
     verify_identity(&inspect(parent, name)?, held)
 }
 
-fn source_file(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<File> {
+fn source_file(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<(File, Stat)> {
     let fd = fs_safe_posix::open_same_mount_read_component(parent, name).map_err(|error| {
         let cause = io::Error::from(error);
         io::Error::new(
@@ -58,9 +58,10 @@ fn source_file(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Res
             format!("could not open same-mount source file: {cause}"),
         )
     })?;
-    verify_snapshot(&fs::fstat(&fd)?, expected)?;
+    let pinned = fs::fstat(&fd)?;
+    verify_snapshot(&pinned, expected)?;
     let (file, _) = read::admit_regular(File::from(fd), "cross-device move")?;
-    Ok(file)
+    Ok((file, pinned))
 }
 
 fn source_directory(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<OwnedFd> {
@@ -73,6 +74,50 @@ fn source_directory(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io
     })?;
     verify_snapshot(&fs::fstat(&fd)?, expected)?;
     Ok(fd)
+}
+
+fn copy_source_directory(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    expected: &Stat,
+    stage: &Stat,
+) -> io::Result<OwnedFd> {
+    if same_entry(expected, stage) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "cross-device move destination staging directory is inside the source tree",
+        ));
+    }
+    source_directory(parent, name, expected)
+}
+
+fn move_file_mode(source: &Stat, stage: &Stat) -> io::Result<Mode> {
+    let mode = Mode::from_raw_mode(source.st_mode);
+    if mode.intersects(Mode::SUID | Mode::SGID)
+        && (source.st_uid != stage.st_uid || source.st_gid != stage.st_gid)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cross-device move cannot preserve set-ID bits with different destination ownership",
+        ));
+    }
+    Ok(mode)
+}
+
+fn copy_move_file((source, pinned): (File, Stat), stage: File) -> io::Result<()> {
+    let mode = move_file_mode(&pinned, &fs::fstat(&stage)?)?;
+    if !mode.intersects(Mode::SUID | Mode::SGID) {
+        return copy::copy_payload(source, mode, stage);
+    }
+    // A filesystem may clear a set-ID bit on chmod without returning an error.
+    copy::copy_payload(source, mode, stage.try_clone()?)?;
+    if Mode::from_raw_mode(fs::fstat(&stage)?.st_mode) != mode {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "cross-device move could not preserve the source set-ID mode",
+        ));
+    }
+    write::close(stage)
 }
 
 fn after_publication(step: &str, error: io::Error) -> io::Error {
@@ -156,7 +201,12 @@ fn create_tree_directory(parent: BorrowedFd<'_>, name: &OsStr, mode: Mode) -> io
     }
 }
 
-fn copy_tree(source: OwnedFd, destination: OwnedFd, root: Entry) -> io::Result<Vec<Entry>> {
+fn copy_tree(
+    source: OwnedFd,
+    destination: OwnedFd,
+    root: Entry,
+    stage: &Stat,
+) -> io::Result<Vec<Entry>> {
     let mut manifest = vec![root];
     let mut stack = vec![CopyDirectory::new(source, destination, 0)?];
     while let Some(frame) = stack.last_mut() {
@@ -171,7 +221,7 @@ fn copy_tree(source: OwnedFd, destination: OwnedFd, root: Entry) -> io::Result<V
         let index = manifest.len();
         match kind(&expected) {
             FileType::Directory => {
-                let child = source_directory(src, &name, &expected)?;
+                let child = copy_source_directory(src, &name, &expected, stage)?;
                 let output =
                     create_tree_directory(dst, &name, Mode::from_raw_mode(expected.st_mode))?;
                 stack.push(CopyDirectory::new(child, output, index)?);
@@ -180,11 +230,7 @@ fn copy_tree(source: OwnedFd, destination: OwnedFd, root: Entry) -> io::Result<V
             FileType::RegularFile => {
                 let file = source_file(src, &name, &expected)?;
                 let output = create_staged_file(dst, &name, OFlags::WRONLY)?;
-                copy::copy_payload(
-                    file,
-                    Mode::from_raw_mode(expected.st_mode),
-                    File::from(output),
-                )?;
+                copy_move_file(file, File::from(output))?;
             }
             _ => return Err(unsupported_entry()),
         }
@@ -244,7 +290,7 @@ fn publish_file(
 ) -> io::Result<()> {
     let file = source_file(src, name, expected)?;
     let pin = write::publish(dst, target, ".openclaw-write-", |stage| {
-        copy::copy_payload(file, Mode::from_raw_mode(expected.st_mode), stage)
+        copy_move_file(file, stage)
     })?;
     if !write::matches_file(dst, target, &pin)
         .map_err(|e| after_publication("destination identity check", e))?
@@ -358,7 +404,7 @@ fn publish_directory_or_link(
                     mode
                 },
             )?;
-            let manifest = copy_tree(source, payload.try_clone()?, root)?;
+            let manifest = copy_tree(source, payload.try_clone()?, root, &fs::fstat(&dir)?)?;
             (manifest, Some(payload))
         } else {
             copy_link(src, name, dir.as_fd(), PAYLOAD.as_ref())?;
@@ -449,6 +495,52 @@ mod tests {
     use super::*;
     use crate::test_support::Fixture;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn move_modes_preserve_special_bits_only_for_matching_ownership() {
+        let fixture = Fixture::new();
+        let file = File::create(fixture.0.join("ordinary")).unwrap();
+        let stage = fs::fstat(file).unwrap();
+        for bits in [0o640, 0o4640, 0o2640, 0o6640] {
+            for (change_owner, change_group) in [(false, false), (true, false), (false, true)] {
+                let mut source = stage;
+                source.st_mode = (source.st_mode & !0o7777) | bits;
+                source.st_uid = source.st_uid.wrapping_add(u32::from(change_owner));
+                source.st_gid = source.st_gid.wrapping_add(u32::from(change_group));
+                let result = move_file_mode(&source, &stage);
+                if bits & 0o6000 != 0 && (change_owner || change_group) {
+                    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+                } else {
+                    assert_eq!(result.unwrap(), Mode::from_raw_mode(bits));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn directory_admission_excludes_the_retained_staging_identity() {
+        let fixture = Fixture::new();
+        let parent = fs_safe_posix::open_root_directory(fixture.0.as_os_str()).unwrap();
+        let dir = |name: &str| {
+            std::fs::create_dir(fixture.0.join(name)).unwrap();
+            open_directory_component(parent.as_fd(), name.as_ref()).unwrap()
+        };
+        let stage = dir("stage");
+        let source = dir("source");
+        let held = fs::fstat(&stage).unwrap();
+        let child = copy_source_directory(
+            parent.as_fd(),
+            "source".as_ref(),
+            &fs::fstat(source).unwrap(),
+            &held,
+        )
+        .unwrap();
+        assert!(!same_entry(&fs::fstat(child).unwrap(), &held));
+        let error =
+            copy_source_directory(parent.as_fd(), "stage".as_ref(), &held, &held).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("staging directory"));
+    }
 
     #[test]
     fn fallback_refuses_identical_entries_before_staging() {

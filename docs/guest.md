@@ -183,17 +183,22 @@ destination and source parents. A successful command exits 0 with empty stdout.
 Only a cross-device rename error starts the copy-and-remove fallback. It
 stages a complete regular file, symlink or directory at the destination before
 replacing the destination. Regular files must have a single link and retain
-their source mode. Symlinks retain their literal link text. Copied directories
-retain the source mode subject to the guest umask. A read-only directory is
+their source mode. A set-user-ID or set-group-ID file requires a stage with
+the same owner and group. If ownership differs or the filesystem clears the
+requested bits, the standalone move fails before publication. The v0.29.1
+Python helper offers no corresponding ownership check. Symlinks retain their
+literal link text. Copied directories retain the source mode subject to the
+guest umask. A read-only directory is
 staged under the destination parent and restored to its effective mode before
 the final rename. The helper never changes source permissions to obtain access.
 
 The standalone fallback applies the same mount boundary as recursive removal
 when opening source directories and regular files. It refuses a fallback whose
-source and destination already identify the same entry. Both checks precede
-publication. The fallback records source identities
-before copying and checks them before removing the source, including top-level
-regular files and symlinks. The v0.29.1 Python helper applies its manifest
+source and destination already identify the same entry. Directory copying
+also refuses to descend into the move's own staging directory. These checks
+precede publication. The fallback records source identities before copying and
+checks them before removing the source, including top-level regular files and
+symlinks. The v0.29.1 Python helper applies its manifest
 checks to directory moves and can traverse nested mounts. The standalone guest
 syncs the published destination parent before removing the source, then syncs
 the source parent. If the destination sync fails, the source remains. The
