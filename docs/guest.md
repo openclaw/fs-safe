@@ -68,6 +68,25 @@ policy does not apply. macOS and other errors retain their fail-closed behavior.
 
 ## Invocation protocol
 
+### Standalone read command
+
+Build the standalone Linux or macOS reader from this source checkout with
+`cargo build --release --locked -p fs-safe-posix --bin fs-safe-guest`.
+Install the resulting `target/release/fs-safe-guest` executable in the guest.
+It runs without Node.js, Python, or the native addon.
+
+`fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
+and `operations` (currently `["read"]` on Linux and macOS). Pass
+`fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
+The caller still owns root admission and process lifetime. A successful read
+writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
+opening the root. Exit 27 means the file exceeded the optional nonnegative
+decimal byte limit. A missing root or another failure has a different nonzero
+status. Discard stdout on every nonzero status, including when a file grew
+past its limit during streaming.
+
+### Python source program
+
 Pass the source through `python3 -c` and arguments as literal argv elements.
 Do not concatenate untrusted values into a shell command. Transport adapters
 that require a shell must apply their existing quoting rules to every element.

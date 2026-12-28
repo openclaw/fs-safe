@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Build a standalone guest reader from source to read files on Linux and macOS without Python.
+
 ## 0.32.0 - 2026-12-24
 
 - Preserve directory access on local Windows NTFS.
