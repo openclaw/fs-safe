@@ -102,9 +102,11 @@ returns exit 1. A mkdirp failure can leave components already created.
 Pass `fs-safe-guest write root parent basename mkdir` with file contents on
 stdin. Pass `1` to create missing parent directories or `0` to require them
 to exist. Write uses a private sibling file, preserves an existing regular
-file's mode, syncs and closes the staged file before replacement, then syncs
-the parent directory. Success produces no output. A sync failure after
-replacement can leave the new contents published. If the staging file cannot
+file's mode, and syncs and closes its writing descriptor before replacement.
+A second descriptor pins the staged file through publication or cleanup.
+After replacement, the guest closes the pin and syncs the parent directory.
+Success produces no output. An error after replacement can leave the new
+contents published. If the staging file cannot
 be identified for cleanup, the guest reports an error and retains its name.
 
 ### Python source program

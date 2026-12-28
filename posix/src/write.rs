@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use fs_safe_posix::{
     create_staged_file, is_child_basename, open_root_directory, same_regular_file,
 };
-use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, Stat};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
 fn create_stage(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, File)> {
@@ -29,12 +29,20 @@ fn create_stage(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, F
     ))
 }
 
-fn matches_stage(parent: BorrowedFd<'_>, name: &str, held: &Stat) -> rustix::io::Result<bool> {
+fn matches_stage(parent: BorrowedFd<'_>, name: &str, pin: &File) -> io::Result<bool> {
+    let held = fs::fstat(pin).map_err(|error| {
+        io::Error::other(format!("could not identify staging file {name}: {error}"))
+    })?;
     match fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(current) => Ok(same_regular_file(held, &current)),
+        Ok(current) => Ok(same_regular_file(&held, &current)),
         Err(Errno::NOENT) => Ok(false),
-        Err(error) => Err(error),
+        Err(error) => Err(error.into()),
     }
+}
+
+fn close(file: File) -> io::Result<()> {
+    // SAFETY: into_raw_fd transfers ownership of this descriptor exactly once.
+    Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
 }
 
 pub(super) fn run(
@@ -58,29 +66,23 @@ pub(super) fn run(
         Ok(_) | Err(Errno::NOENT) => None,
         Err(error) => return Err(error.into()),
     };
-    let (stage, mut file) = create_stage(parent.as_fd(), name)?;
-    let held = fs::fstat(&file).map_err(|error| {
-        io::Error::other(format!(
-            "could not identify staging file {stage} for cleanup: {error}"
-        ))
-    })?;
-    let publish = || -> io::Result<()> {
+    let (stage, pin) = create_stage(parent.as_fd(), name)?;
+    let published = (|| -> io::Result<()> {
+        let mut file = pin.try_clone()?;
         io::copy(input, &mut file)?;
         if let Some(mode) = mode {
             fs::fchmod(&file, mode)?;
         }
         file.sync_all()?;
-        // SAFETY: into_raw_fd transfers the sole ownership. A close failure
-        // must be reported before the staged bytes become the destination.
-        unsafe { rustix::io::try_close(file.into_raw_fd()) }?;
-        if !matches_stage(parent.as_fd(), &stage, &held)? {
+        close(file)?;
+        if !matches_stage(parent.as_fd(), &stage, &pin)? {
             return Err(io::Error::other("staged file changed before publication"));
         }
         fs::renameat(&parent, stage.as_str(), &parent, name)?;
         Ok(())
-    };
-    if let Err(error) = publish() {
-        if matches_stage(parent.as_fd(), &stage, &held)? {
+    })();
+    if let Err(error) = published {
+        if matches_stage(parent.as_fd(), &stage, &pin)? {
             match fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(error) => return Err(error.into()),
@@ -88,5 +90,8 @@ pub(super) fn run(
         }
         return Err(error);
     }
-    Ok(fs::fsync(parent)?)
+    let closed = close(pin);
+    let synced = fs::fsync(parent);
+    closed?;
+    Ok(synced?)
 }
