@@ -438,4 +438,48 @@ mod unix {
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
         assert!(root.join("input").exists());
     }
+
+    #[test]
+    fn create_requires_eof_to_publish_nonblocking_input() {
+        use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+        use std::io::{Write, pipe};
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        for bytes in [b"".as_slice(), b"prefix".as_slice()] {
+            let (reader, mut writer) = pipe().unwrap();
+            fcntl_setfl(&reader, fcntl_getfl(&reader).unwrap() | OFlags::NONBLOCK).unwrap();
+            writer.write_all(bytes).unwrap();
+            // Keep the writer open to produce WouldBlock, with a bounded release if the guest waits.
+            let (finished, receiver) = mpsc::channel::<()>();
+            let holder = std::thread::spawn(move || {
+                let _ = receiver.recv_timeout(Duration::from_secs(5));
+                drop(writer);
+            });
+            let result = payload_command("create", root, "", OsStr::new("result"), "0")
+                .stdin(reader)
+                .output()
+                .unwrap();
+            let _ = finished.send(());
+            holder.join().unwrap();
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("would block before publication")
+            );
+            expect_error(result, 1);
+            assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        }
+
+        let (reader, mut writer) = pipe().unwrap();
+        fcntl_setfl(&reader, fcntl_getfl(&reader).unwrap() | OFlags::NONBLOCK).unwrap();
+        writer.write_all(b"complete").unwrap();
+        drop(writer);
+        let result = payload_command("create", root, "", OsStr::new("result"), "0")
+            .stdin(reader)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        assert_eq!(fs::read(root.join("result")).unwrap(), b"complete");
+    }
 }

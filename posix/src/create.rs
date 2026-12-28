@@ -182,7 +182,13 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
             .map_err(io::Error::from)?;
         let expected = identity.insert(fs::fstat(&payload).map_err(io::Error::from)?);
         // Close the only payload descriptor before publication so NFS can retire its staging link.
-        write::fill_payload(File::from(payload), &mut input, None)?;
+        write::fill_payload(File::from(payload), &mut input, None).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(error.kind(), format!("create payload would block before publication: {error}. Supply the complete input and retry"))
+            } else {
+                error
+            }
+        })?;
         match fs::renameat_with(&dir, PAYLOAD, &parent, name, RenameFlags::NOREPLACE) {
             Ok(()) => published = true,
             Err(Errno::EXIST) => return Err(Failure::Exists),

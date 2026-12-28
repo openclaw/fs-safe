@@ -126,6 +126,9 @@ destination already exists. Create requires an open stdin even for this check.
 It only reads the input when the destination is absent. Other failures return
 exit 1 with a diagnostic. A directory supplied as stdin is rejected before
 creating parent directories.
+Create publishes a nonblocking input stream only when it reaches EOF. If a
+read would block before EOF, it returns exit 1 and discards the staged bytes.
+The v0.29.1 Python guest can publish the available prefix in this case.
 If an error occurs after publication, check the destination before retrying.
 On Linux, when the filesystem rejects the no-replace rename capability, create
 uses the checked regular-file link fallback described above.
