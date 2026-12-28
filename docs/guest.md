@@ -104,15 +104,18 @@ an open stdin. An empty pipe or an explicitly supplied `/dev/null` writes
 an empty file. A closed or unreadable stdin returns an error and preserves the
 destination. The Linux and macOS executable records whether fd 0 is open at
 load time, before Rust can reopen missing standard descriptors. Pass `1` to
-create missing parent directories or `0` to require them to exist. Write uses a private sibling file, preserves an existing regular
-file's mode, and syncs and closes its writing descriptor before replacement.
+create missing parent directories or `0` to require them to exist. Write
+creates a sibling staging file with mode 0600 subject to the process umask.
+Once the payload is written, the guest applies the existing regular file's
+mode, if any. It then syncs and closes its writing descriptor before replacement.
 A second descriptor pins the staged file through publication or cleanup.
 After replacement, the guest verifies the destination against the pin, closes
 the pin, and syncs the parent directory.
-Success produces no output. An error after replacement can leave the new
-contents published, including on filesystems that change file identity across
-a rename. If the staging file cannot
-be identified for cleanup, the guest reports an error and retains its name.
+Success produces no output. If a step after replacement fails, the diagnostic
+names that step. Check the destination before retrying because the new contents
+may be visible, including on filesystems that change file identity across a
+rename. If the staging file cannot be identified for cleanup, the guest reports
+an error and retains its name.
 
 ### Python source program
 

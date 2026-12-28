@@ -112,12 +112,60 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::
     }
     let published_identity = matches_file(parent.as_fd(), name, &pin);
     let closed = close(pin);
-    let synced = fs::fsync(parent);
-    if !published_identity? {
-        return Err(io::Error::other(
-            "published file differs from the staged file",
+    let synced = fs::fsync(parent).map_err(io::Error::from);
+    settlement_result(published_identity, closed, synced)
+}
+
+fn settlement_result(
+    identity: io::Result<bool>,
+    closed: io::Result<()>,
+    synced: io::Result<()>,
+) -> io::Result<()> {
+    let failure = |step: &str, error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "destination was replaced, but {step} failed: {error}. Check the destination before retrying"
+            ),
+        )
+    };
+    if !identity.map_err(|e| failure("destination identity check", e))? {
+        return Err(failure(
+            "destination identity check",
+            io::Error::other("published file differs from the staged file"),
         ));
     }
-    closed?;
-    Ok(synced?)
+    closed.map_err(|e| failure("staging descriptor close", e))?;
+    synced.map_err(|e| failure("parent directory sync", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn post_replacement_failures_name_the_step_and_preserve_the_cause() {
+        let os_error = || io::Error::from(Errno::IO);
+        let cause = os_error().to_string();
+        let check = |result: io::Result<()>, step: &str, expected: &str| {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!(
+                    "destination was replaced, but {step} failed: {expected}. Check the destination before retrying"
+                )
+            );
+        };
+        let identify = settlement_result(Err(os_error()), Ok(()), Ok(()));
+        check(identify, "destination identity check", &cause);
+        let mismatch = settlement_result(Ok(false), Ok(()), Ok(()));
+        check(
+            mismatch,
+            "destination identity check",
+            "published file differs from the staged file",
+        );
+        let close = settlement_result(Ok(true), Err(os_error()), Err(os_error()));
+        check(close, "staging descriptor close", &cause);
+        let sync = settlement_result(Ok(true), Ok(()), Err(os_error()));
+        check(sync, "parent directory sync", &cause);
+    }
 }

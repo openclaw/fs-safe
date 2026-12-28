@@ -335,6 +335,9 @@ mod unix {
                 .stdin(input)
                 .output()
                 .unwrap();
+            assert!(
+                !String::from_utf8_lossy(&failed_input.stderr).contains("destination was replaced")
+            );
             expect_error(failed_input, 1);
             assert_eq!(fs::read(root.join(name)).unwrap(), b"original");
             assert_eq!(fs::read_dir(root).unwrap().count(), 1);
