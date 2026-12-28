@@ -31,6 +31,14 @@ fn stat(parent: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<Stat> {
     fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
 }
 
+fn require_absent(parent: BorrowedFd<'_>, name: &OsStr) -> Result<(), Failure> {
+    match stat(parent, name) {
+        Ok(_) => Err(Failure::Exists),
+        Err(Errno::NOENT) => Ok(()),
+        Err(error) => Err(io::Error::from(error).into()),
+    }
+}
+
 fn same_directory(a: &Stat, b: &Stat) -> bool {
     a.st_dev == b.st_dev
         && a.st_ino == b.st_ino
@@ -152,6 +160,8 @@ fn link_payload(
 ) -> Result<(), Failure> {
     // On NFS-backed 9p, unlink can leave the destination with a second link.
     if fs_safe_posix::is_9p_filesystem(filesystem) {
+        // Shared 9p can reject rename flags before checking an occupied name.
+        require_absent(parent, name)?;
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "exclusive create requires atomic no-replace rename on 9p. Use a destination filesystem that supports it",
@@ -193,11 +203,7 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
     // The released dispatcher requires the stream object before calling create.
     // A supplied stream is first consumed after the existing-name check.
     write::require_stdin("create")?;
-    match stat(parent.as_fd(), name) {
-        Ok(_) => return Err(Failure::Exists),
-        Err(Errno::NOENT) => {}
-        Err(error) => return Err(io::Error::from(error).into()),
-    }
+    require_absent(parent.as_fd(), name)?;
     let mut input = CreateInput(write::open_input()?);
     let (stage, dir) = create_directory(parent.as_fd(), name)?;
     let mut identity = None;
@@ -329,7 +335,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn unsupported_rename_on_9p_leaves_the_destination_absent() {
+    fn unsupported_rename_on_9p_distinguishes_absence_from_collision() {
         let root = Fixture::new();
         let parent = File::open(&root.0).unwrap();
         let dest = OsStr::new("report");
@@ -353,7 +359,24 @@ mod tests {
         );
         assert!(!published && !root.0.join(dest).exists());
         assert_eq!(stat(dir.as_fd(), PAYLOAD.as_ref()).unwrap().st_nlink, 1);
+        std::fs::write(root.0.join(dest), b"original").unwrap();
+        let original = stat(parent.as_fd(), dest).unwrap();
+        let collision = link_payload(
+            dir.as_fd(),
+            parent.as_fd(),
+            dest,
+            &expected,
+            &filesystem,
+            &mut published,
+        );
+        assert!(matches!(collision, Err(Failure::Exists)));
+        assert!(!published);
         cleanup(parent.as_fd(), &stage, dir, Some(&expected)).unwrap();
-        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
+        assert_eq!(std::fs::read(root.0.join(dest)).unwrap(), b"original");
+        assert!(same_regular_file(
+            &original,
+            &stat(parent.as_fd(), dest).unwrap()
+        ));
     }
 }
