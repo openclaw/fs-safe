@@ -485,17 +485,22 @@ mod unix {
 
     #[test]
     fn create_reports_a_file_size_limit_and_discards_the_partial_stage() {
-        let root = Fixture::new();
-        let mut limited = Command::new("sh");
-        limited
+        let fixture = Fixture::new();
+        let root = fixture.0.join("root");
+        fs::create_dir(&root).unwrap();
+        let input = fixture.0.join("input");
+        fs::write(&input, [b'x'; 8192]).unwrap();
+        let result = Command::new("sh")
             .args(["-c", r#"ulimit -c 0 && ulimit -f 1 && exec "$@""#, "guest"])
             .arg(guest().get_program())
             .arg("create")
-            .arg(&root.0)
-            .args(["", "report", "0"]);
-        let result = send_payload(limited, &[b'x'; 8192]);
+            .arg(&root)
+            .args(["", "report", "0"])
+            .stdin(fs::File::open(input).unwrap())
+            .output()
+            .unwrap();
         assert!(!result.stderr.is_empty());
         expect_error(result, 1);
-        assert_eq!(fs::read_dir(&root.0).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
     }
 }
