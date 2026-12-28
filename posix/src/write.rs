@@ -75,7 +75,8 @@ pub(super) fn run(
         if let Some(mode) = mode {
             fs::fchmod(&file, mode)?;
         }
-        file.sync_all()?;
+        // The guest uses POSIX fsync. File::sync_all requests F_FULLFSYNC on macOS.
+        fs::fsync(&file)?;
         close(file)?;
         if !matches_file(parent.as_fd(), stage.as_ref(), &pin)? {
             return Err(io::Error::other("staged file changed before publication"));

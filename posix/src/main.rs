@@ -159,7 +159,10 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, root, parent, name, mkdir] if command == "write" => {
-            write::run(root, parent, name, mkdir == "1", &mut io::stdin().lock())?;
+            use std::os::fd::AsFd;
+            // StdinLock can translate EBADF into EOF and silently publish an empty file.
+            let mut input = std::fs::File::from(io::stdin().as_fd().try_clone_to_owned()?);
+            write::run(root, parent, name, mkdir == "1", &mut input)?;
         }
         _ => {
             return Err(io::Error::new(

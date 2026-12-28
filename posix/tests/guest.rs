@@ -324,13 +324,21 @@ mod unix {
         let name = OsStr::new("report");
         fs::write(root.join(name), b"original").unwrap();
 
-        let failed_input = write_command(root, "", name, "0")
-            .stdin(fs::File::open(root).unwrap())
-            .output()
-            .unwrap();
-        expect_error(failed_input, 1);
-        assert_eq!(fs::read(root.join(name)).unwrap(), b"original");
-        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        for input in [
+            fs::File::open(root).unwrap(),
+            fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap(),
+        ] {
+            let failed_input = write_command(root, "", name, "0")
+                .stdin(input)
+                .output()
+                .unwrap();
+            expect_error(failed_input, 1);
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"original");
+            assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        }
         fs::create_dir(root.join("notes")).unwrap();
         expect_error(write(root, "", OsStr::new("notes"), "0", b"draft"), 1);
         assert!(root.join("notes").is_dir());
