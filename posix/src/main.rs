@@ -26,6 +26,8 @@ mod create;
 mod directory;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod remove;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod rename;
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
@@ -162,7 +164,8 @@ fn report_file_size_errors() -> io::Result<()> {
 
 fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write","create","copy","remove"]"#;
+    const OPERATIONS: &str =
+        r#"["read","readdir","mkdirp","write","create","copy","remove","rename"]"#;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const OPERATIONS: &str = "[]";
 
@@ -208,13 +211,23 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
             dst_parent,
             dst_name,
             mkdir,
-        ] if command == "copy" => {
+        ] if command == "copy" || command == "rename" => {
             report_file_size_errors()?;
-            copy::run(
-                (src_root, src_parent, src_name),
-                (dst_root, dst_parent, dst_name),
-                mkdir == "1",
-            )?;
+            let source = (
+                src_root.as_os_str(),
+                src_parent.as_os_str(),
+                src_name.as_os_str(),
+            );
+            let destination = (
+                dst_root.as_os_str(),
+                dst_parent.as_os_str(),
+                dst_name.as_os_str(),
+            );
+            if command == "copy" {
+                copy::run(source, destination, mkdir == "1")?;
+            } else {
+                rename::run(source, destination, mkdir == "1")?;
+            }
         }
         _ => {
             return Err(io::Error::new(

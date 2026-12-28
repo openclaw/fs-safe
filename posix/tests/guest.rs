@@ -9,7 +9,7 @@ fn reports_supported_operations() {
     let result = guest().arg("capabilities").output().unwrap();
     assert!(result.status.success());
     let operations = if cfg!(any(target_os = "linux", target_os = "macos")) {
-        r#"["read","readdir","mkdirp","write","create","copy","remove"]"#
+        r#"["read","readdir","mkdirp","write","create","copy","remove","rename"]"#
     } else {
         "[]"
     };
@@ -612,14 +612,213 @@ mod unix {
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
     }
 
+    fn rename(
+        src: &Path,
+        source: &OsStr,
+        dst: &Path,
+        parent: &str,
+        target: &OsStr,
+        mkdir: bool,
+    ) -> Output {
+        transfer_command("rename", (src, "", source), (dst, parent, target), mkdir)
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn renames_entries_in_place_and_preserves_inode_and_link_semantics() {
+        use std::os::unix::fs::MetadataExt;
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let name = OsStr::new("report 'today'\n");
+        fs::write(root.join(name), b"new\0bytes").unwrap();
+        fs::hard_link(root.join(name), root.join("alias")).unwrap();
+        let inode = fs::metadata(root.join(name)).unwrap().ino();
+        removed(rename(
+            root,
+            name,
+            root,
+            "nested/day",
+            "report".as_ref(),
+            true,
+        ));
+        assert!(!root.join(name).exists());
+        assert_eq!(
+            fs::metadata(root.join("nested/day/report")).unwrap().ino(),
+            inode
+        );
+        assert_eq!(fs::read(root.join("alias")).unwrap(), b"new\0bytes");
+        std::os::unix::fs::symlink("alias", root.join("symbol")).unwrap();
+        fs::write(root.join("previous"), b"old").unwrap();
+        removed(rename(
+            root,
+            "symbol".as_ref(),
+            root,
+            "",
+            "previous".as_ref(),
+            false,
+        ));
+        assert_eq!(
+            fs::read_link(root.join("previous")).unwrap(),
+            Path::new("alias")
+        );
+        fs::create_dir(root.join("empty")).unwrap();
+        removed(rename(
+            root,
+            "nested".as_ref(),
+            root,
+            "",
+            "empty".as_ref(),
+            false,
+        ));
+        assert_eq!(
+            fs::metadata(root.join("empty/day/report")).unwrap().ino(),
+            inode
+        );
+        expect_error(
+            rename(
+                root,
+                "alias".as_ref(),
+                root,
+                "absent",
+                "report".as_ref(),
+                false,
+            ),
+            1,
+        );
+        assert!(!root.join("absent").exists());
+        for (src, dst) in [("./alias", "valid"), ("alias", "./valid")] {
+            let failure = rename(root, src.as_ref(), root, "unmade", dst.as_ref(), true);
+            assert_eq!(failure.stderr, b"fs-safe-guest: invalid basename\n");
+            expect_error(failure, 1);
+        }
+        assert!(!root.join("unmade").exists());
+        expect_error(
+            rename(
+                root,
+                "absent".as_ref(),
+                root,
+                "created",
+                "report".as_ref(),
+                true,
+            ),
+            1,
+        );
+        assert!(root.join("created").is_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires an explicitly supplied second filesystem"]
+    fn renames_across_real_filesystems() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let second = std::env::var_os("FS_SAFE_GUEST_RENAME_TEST_ROOT")
+            .expect("set the second filesystem fixture root");
+        let source = Fixture::new();
+        let destination = Fixture::under(Path::new(&second));
+        let (src, dst) = (&source.0, &destination.0);
+        assert_ne!(
+            fs::metadata(src).unwrap().dev(),
+            fs::metadata(dst).unwrap().dev()
+        );
+        let name = OsStr::from_bytes(b"from-\xff");
+        let bytes = b"\0multi-buffer\xff".repeat(24_000);
+        fs::write(src.join(name), &bytes).unwrap();
+        fs::set_permissions(src.join(name), fs::Permissions::from_mode(0o640)).unwrap();
+        fs::write(dst.join("previous"), b"older").unwrap();
+        removed(rename(src, name, dst, "", "previous".as_ref(), false));
+        assert!(!src.join(name).exists());
+        assert_eq!(fs::read(dst.join("previous")).unwrap(), bytes);
+        assert_eq!(
+            fs::metadata(dst.join("previous")).unwrap().mode() & 0o7777,
+            0o640
+        );
+
+        std::os::unix::fs::symlink("literal-target", src.join("link")).unwrap();
+        removed(rename(
+            src,
+            "link".as_ref(),
+            dst,
+            "",
+            "previous".as_ref(),
+            false,
+        ));
+        assert!(src.join("link").symlink_metadata().is_err());
+        assert_eq!(
+            fs::read_link(dst.join("previous")).unwrap(),
+            Path::new("literal-target")
+        );
+
+        let tree = src.join("tree");
+        fs::create_dir_all(tree.join("nested/empty")).unwrap();
+        fs::write(tree.join("nested/file"), &bytes).unwrap();
+        fs::set_permissions(tree.join("nested/file"), fs::Permissions::from_mode(0o604)).unwrap();
+        std::os::unix::fs::symlink("file", tree.join("nested/link")).unwrap();
+        fs::create_dir(dst.join("tree")).unwrap();
+        removed(rename(
+            src,
+            "tree".as_ref(),
+            dst,
+            "",
+            "tree".as_ref(),
+            false,
+        ));
+        assert!(!tree.exists());
+        assert!(dst.join("tree/nested/empty").is_dir());
+        assert_eq!(
+            fs::read_link(dst.join("tree/nested/link")).unwrap(),
+            Path::new("file")
+        );
+        assert_eq!(fs::read(dst.join("tree/nested/file")).unwrap(), bytes);
+        assert_eq!(
+            fs::metadata(dst.join("tree/nested/file")).unwrap().mode() & 0o7777,
+            0o604
+        );
+
+        fs::create_dir(&tree).unwrap();
+        fs::write(tree.join("first"), b"one").unwrap();
+        fs::hard_link(tree.join("first"), tree.join("second")).unwrap();
+        fs::write(dst.join("kept"), b"earlier destination").unwrap();
+        let failure = rename(src, "tree".as_ref(), dst, "", "kept".as_ref(), false);
+        assert!(String::from_utf8_lossy(&failure.stderr).contains("regular file"));
+        expect_error(failure, 1);
+        assert_eq!(fs::read(tree.join("second")).unwrap(), b"one");
+        assert_eq!(fs::read(dst.join("kept")).unwrap(), b"earlier destination");
+        assert_eq!(fs::read_dir(dst).unwrap().count(), 3);
+
+        if unsafe { libc::geteuid() } != 0 {
+            let locked = src.join("locked");
+            fs::create_dir(&locked).unwrap();
+            fs::write(locked.join("note"), b"complete").unwrap();
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+            let result = rename(&locked, "note".as_ref(), dst, "", "kept".as_ref(), false);
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("move destination was published")
+            );
+            expect_error(result, 1);
+            assert_eq!(fs::read(locked.join("note")).unwrap(), b"complete");
+            assert_eq!(fs::read(dst.join("kept")).unwrap(), b"complete");
+        }
+    }
+
     fn copy_command(
+        source: (&Path, &str, &OsStr),
+        destination: (&Path, &str, &OsStr),
+        mkdir: bool,
+    ) -> Command {
+        transfer_command("copy", source, destination, mkdir)
+    }
+
+    fn transfer_command(
+        operation: &str,
         (src_root, src_path, src_name): (&Path, &str, &OsStr),
         (dst_root, dst_path, dst_name): (&Path, &str, &OsStr),
         mkdir: bool,
     ) -> Command {
         let mut command = guest();
         command
-            .arg("copy")
+            .arg(operation)
             .arg(src_root)
             .arg(src_path)
             .arg(src_name)

@@ -56,6 +56,18 @@ pub fn open_same_mount_directory_component(
     )
 }
 
+#[cfg(target_os = "macos")]
+pub fn open_same_mount_directory_component(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+) -> Result<OwnedFd> {
+    let child = open_directory_component(parent, name)?;
+    if !same_mount(&rustix::fs::fstatfs(parent)?, &rustix::fs::fstatfs(&child)?) {
+        return Err(Errno::XDEV);
+    }
+    Ok(child)
+}
+
 pub fn create_staged_file(parent: BorrowedFd<'_>, name: &OsStr, access: OFlags) -> Result<OwnedFd> {
     if !is_child_basename(name.as_bytes()) || !matches!(access, OFlags::RDWR | OFlags::WRONLY) {
         return Err(Errno::INVAL);

@@ -534,6 +534,8 @@ jobs:
           chmod "$mode" "$mountpoint"
           rm -f -- "$mountpoint/sentinel"
 
+          FS_SAFE_GUEST_RENAME_TEST_ROOT="$mountpoint" cargo test --locked -p fs-safe-posix --test guest \
+            unix::renames_across_real_filesystems -- --exact --ignored
           TMPDIR="$mountpoint" cargo test --workspace --locked file_copy::btrfs_tests -- --ignored --test-threads=1
           FS_SAFE_CLONE_TEST_ROOT="$mountpoint" pnpm test test/clone.test.ts test/btrfs-file-copy.test.ts
           exit "$guest_result"

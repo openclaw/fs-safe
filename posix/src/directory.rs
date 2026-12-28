@@ -1,11 +1,54 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 use fs_safe_posix::{is_child_basename, open_directory_component, open_root_directory};
 use rustix::fs::{AtFlags, Dir, FileType, Mode};
 use rustix::io::Errno;
+
+pub(super) fn same_snapshot(a: &rustix::fs::Stat, b: &rustix::fs::Stat) -> bool {
+    a.st_dev == b.st_dev
+        && a.st_ino == b.st_ino
+        && a.st_mode == b.st_mode
+        && a.st_size == b.st_size
+        && a.st_mtime == b.st_mtime
+        && a.st_mtime_nsec == b.st_mtime_nsec
+        && a.st_ctime == b.st_ctime
+        && a.st_ctime_nsec == b.st_ctime_nsec
+}
+
+pub(super) fn open_parents(
+    (src_root, src_path, src_name): (&OsStr, &OsStr, &OsStr),
+    (dst_root, dst_path, dst_name): (&OsStr, &OsStr, &OsStr),
+    mkdir: bool,
+) -> io::Result<(OwnedFd, OwnedFd)> {
+    if !is_child_basename(src_name.as_bytes()) || !is_child_basename(dst_name.as_bytes()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid basename",
+        ));
+    }
+    let src_root = open_root_directory(src_root)?;
+    let dst_root = open_root_directory(dst_root)?;
+    let src_parent = walk(src_root, src_path, false)?;
+    let dst_parent = walk(dst_root, dst_path, mkdir)?;
+    Ok((src_parent, dst_parent))
+}
+
+pub(super) fn child_names(dir: BorrowedFd<'_>) -> io::Result<Vec<OsString>> {
+    // Duplicate the admitted descriptor. Reopening "." needs search permission
+    // even to enumerate an empty readable directory.
+    let mut names = Vec::new();
+    for child in Dir::new(dir.try_clone_to_owned()?)? {
+        let entry = child?;
+        let name = entry.file_name().to_bytes();
+        if !matches!(name, b"." | b"..") {
+            names.push(OsString::from_vec(name.to_vec()));
+        }
+    }
+    Ok(names)
+}
 
 pub(super) fn open_parent(
     root: &OsStr,

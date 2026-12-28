@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp","write","create","copy","remove"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write","create","copy","remove","rename"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -174,6 +174,26 @@ identities and stays on the same mount at each directory open. Linux requires
 operation. macOS compares the filesystem identifiers of the parent and opened
 child directories. The v0.29.1 Python helper can descend into nested mounts.
 The caller still owns admission of the root and parent above the entry.
+
+Use `fs-safe-guest rename srcRoot srcParent srcBasename dstRoot dstParent dstBasename mkdir`
+to move or replace an entry. Set `mkdir` to `1` to create missing destination
+parents. A same-filesystem rename preserves the entry itself and syncs the
+destination and source parents. A successful command exits 0 with empty stdout.
+
+Only a cross-device rename error starts the copy-and-remove fallback. It
+stages a complete regular file, symlink or directory at the destination before
+replacing the destination. Regular files must have a single link and retain
+their source mode. Symlinks retain their literal link text. Copied directories
+retain the source mode subject to the guest umask. The helper never changes
+source permissions to obtain access.
+
+The standalone fallback uses the same mount boundary as recursive removal
+while reading source directories and cleaning up. It records source identities
+before copying and checks them before removing the source, including top-level
+regular files and symlinks. The v0.29.1 Python helper applies its manifest
+checks to directory moves and can traverse nested mounts. Source cleanup or
+parent sync can fail after publication. Inspect both paths before retrying a
+reported post-publication failure.
 
 ### Python source program
 
