@@ -395,7 +395,7 @@ mod unix {
         let before = target.metadata().unwrap();
         assert_eq!(before.mode() & 0o777, 0o600);
         let existing = command("0")
-            .stdin(fs::File::open(root).unwrap())
+            .stdin(fs::File::options().write(true).open(&target).unwrap())
             .output()
             .unwrap();
         assert_eq!(existing.status.code(), Some(17));
@@ -417,7 +417,7 @@ mod unix {
     fn failed_create_cleans_up_the_private_stage_before_publication() {
         let fixture = Fixture::new();
         let root = &fixture.0;
-        let result = payload_command("create", root, "", OsStr::new("result"), "0")
+        let result = payload_command("create", root, "new/child", OsStr::new("result"), "1")
             .stdin(fs::File::open(root).unwrap())
             .output()
             .unwrap();
@@ -425,5 +425,17 @@ mod unix {
         assert!(!String::from_utf8_lossy(&result.stderr).contains("destination was created"));
         expect_error(result, 1);
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        let unreadable = fs::File::options()
+            .create_new(true)
+            .write(true)
+            .open(root.join("input"))
+            .unwrap();
+        let failed = payload_command("create", root, "", OsStr::new("result"), "0")
+            .stdin(unreadable)
+            .output()
+            .unwrap();
+        expect_error(failed, 1);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        assert!(root.join("input").exists());
     }
 }

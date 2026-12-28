@@ -157,6 +157,13 @@ fn settle(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<(
 }
 
 pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Result<(), Failure> {
+    // CPython rejects a directory stdin at startup, before creating any parents.
+    let input_mode = fs::fstat(io::stdin().as_fd())
+        .map_err(io::Error::from)?
+        .st_mode;
+    if fs::FileType::from_raw_mode(input_mode).is_dir() {
+        return Err(io::Error::from(Errno::ISDIR).into());
+    }
     let parent = write::open_parent(root, path, name, mkdir)?;
     // The released dispatcher requires the stream object before calling create.
     // A supplied stream is first consumed after the existing-name check.
@@ -210,14 +217,7 @@ mod tests {
         std::fs::write(root.0.join("payload"), b"complete").unwrap();
         std::fs::write(root.0.join("other"), b"different").unwrap();
         let other = stat(parent.as_fd(), "other".as_ref()).unwrap();
-        fs::renameat_with(
-            &parent,
-            "payload",
-            &parent,
-            "result",
-            RenameFlags::NOREPLACE,
-        )
-        .unwrap();
+        fs::renameat(&parent, "payload", &parent, "result").unwrap();
         let error = settle(parent.as_fd(), "result".as_ref(), &other).unwrap_err();
         assert!(
             error

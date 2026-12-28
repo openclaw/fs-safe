@@ -124,7 +124,8 @@ without replacing an existing name. The new file uses mode 0600 subject to the
 process umask. Exit 0 means success. Exit 17 with empty output means the
 destination already exists. Create requires an open stdin even for this check.
 It only reads the input when the destination is absent. Other failures return
-exit 1 with a diagnostic.
+exit 1 with a diagnostic. A directory supplied as stdin is rejected before
+creating parent directories.
 If an error occurs after publication, check the destination before retrying.
 On Linux, when the filesystem rejects the no-replace rename capability, create
 uses the checked regular-file link fallback described above.
