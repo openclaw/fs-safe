@@ -1,0 +1,236 @@
+use std::process::Command;
+
+fn guest() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_fs-safe-guest"))
+}
+
+#[test]
+fn reports_supported_operations() {
+    let result = guest().arg("capabilities").output().unwrap();
+    assert!(result.status.success());
+    let operations = if cfg!(any(target_os = "linux", target_os = "macos")) {
+        r#"["read","readdir","mkdirp"]"#
+    } else {
+        "[]"
+    };
+    assert_eq!(
+        String::from_utf8(result.stdout).unwrap(),
+        format!("{{\"protocolVersion\":1,\"operations\":{operations}}}\n")
+    );
+    assert!(!guest().arg("write").output().unwrap().status.success());
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::fs::{self, DirBuilder};
+    #[cfg(target_os = "linux")]
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::path::{Path, PathBuf};
+    use std::process::Output;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+            let nonce = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "fs-safe-guest-{}-{nonce}-{sequence}",
+                std::process::id()
+            ));
+            DirBuilder::new().mode(0o700).create(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn read(root: &Path, parent: &str, name: &OsStr, max: Option<&str>) -> Output {
+        guest()
+            .arg("read")
+            .arg(root)
+            .arg(parent)
+            .arg(name)
+            .args(max)
+            .output()
+            .unwrap()
+    }
+
+    fn expect_error(output: Output, code: i32) {
+        assert_eq!(output.status.code(), Some(code));
+        assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn reads_bytes_within_the_admitted_root_and_limit() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let parent = root.join("notes").join("day");
+        fs::create_dir_all(&parent).unwrap();
+        #[cfg(target_os = "linux")]
+        let name = OsStr::from_bytes(b"report-\xff");
+        #[cfg(target_os = "macos")]
+        let name = OsStr::new("report-é");
+        let bytes = [0x00, 0xff, 0x80, 0x0a].repeat(17_000);
+        fs::write(parent.join(name), &bytes).unwrap();
+        let empty = OsStr::new("empty");
+        fs::write(root.join(empty), []).unwrap();
+
+        for max in [None, Some("68000"), Some("18446744073709551616")] {
+            let result = read(root, "./notes//day/.", name, max);
+            assert!(result.status.success());
+            assert_eq!(result.stdout, bytes);
+        }
+        let result = read(root, "", empty, Some("0"));
+        assert!(result.status.success());
+        assert!(result.stdout.is_empty());
+        expect_error(read(root, "notes/day", name, Some("67999")), 27);
+        expect_error(read(root, "notes/day", name, Some("-1")), 1);
+        expect_error(read(root, "not-created", empty, None), 2);
+        expect_error(read(root, "notes", empty, None), 2);
+        expect_error(read(&root.join("not-created"), "", empty, None), 1);
+    }
+
+    #[test]
+    fn refuses_unsupported_paths_and_entries_without_output() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let notes = root.join("notes");
+        fs::create_dir(&notes).unwrap();
+        fs::write(notes.join("report"), b"hello").unwrap();
+        fs::write(notes.join("draft"), b"draft").unwrap();
+        fs::hard_link(notes.join("draft"), notes.join("draft-copy")).unwrap();
+        std::os::unix::fs::symlink("report", notes.join("report-link")).unwrap();
+        std::os::unix::fs::symlink("notes", root.join("notes-link")).unwrap();
+
+        let allowed = read(root, "notes", OsStr::new("report"), None);
+        assert!(allowed.status.success());
+        assert_eq!(allowed.stdout, b"hello");
+        let invalid_parent = read(root, "notes/../notes", OsStr::new("report"), None);
+        assert_eq!(
+            invalid_parent.stderr,
+            b"fs-safe-guest: invalid parent directory: '..' is not allowed\n"
+        );
+        expect_error(invalid_parent, 1);
+        for (parent, name) in [
+            ("", "notes/report"),
+            ("notes-link", "report"),
+            ("notes", "report-link"),
+            ("notes", "draft"),
+            ("", "notes"),
+        ] {
+            expect_error(read(root, parent, OsStr::new(name), None), 1);
+        }
+    }
+    fn directory(command: &str, root: &Path, path: &str) -> Output {
+        guest().arg(command).arg(root).arg(path).output().unwrap()
+    }
+
+    #[test]
+    fn lists_immediate_entry_kinds_and_preserves_names() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let empty = directory("readdir", root, "");
+        assert!(empty.status.success());
+        assert_eq!(empty.stdout, b"[]\n");
+
+        let parent = root.join("notes");
+        fs::create_dir_all(parent.join("day")).unwrap();
+        fs::write(parent.join("day/nested"), b"inside").unwrap();
+        fs::write(parent.join("line\n\"\\\u{7f}🐾"), []).unwrap();
+        std::os::unix::fs::symlink("day", parent.join("link")).unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(parent.join("pipe"))
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        #[cfg(target_os = "linux")]
+        fs::write(parent.join(OsStr::from_bytes(b"raw-\xff\xc3")), []).unwrap();
+
+        let listing = directory("readdir", root, "./notes//.");
+        assert!(listing.status.success());
+        let json = String::from_utf8(listing.stdout).unwrap();
+        let mut expected = vec![
+            r#"{"name": "day", "isDirectory": true, "isFile": false}"#,
+            r#"{"name": "line\n\"\\\u007f\ud83d\udc3e", "isDirectory": false, "isFile": true}"#,
+            r#"{"name": "link", "isDirectory": false, "isFile": false}"#,
+            r#"{"name": "pipe", "isDirectory": false, "isFile": false}"#,
+        ];
+        if cfg!(target_os = "linux") {
+            expected.push(r#"{"name": "raw-\udcff\udcc3", "isDirectory": false, "isFile": true}"#);
+        }
+        expected.sort_by_key(|row| json.find(row));
+        assert_eq!(json, format!("[{}]\n", expected.join(", ")));
+    }
+
+    #[test]
+    fn creates_missing_directories_with_the_child_umask_and_preserves_existing_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        fs::create_dir(root.join("notes")).unwrap();
+        fs::set_permissions(root.join("notes"), fs::Permissions::from_mode(0o711)).unwrap();
+        for path in ["./notes//day/year/.", "notes/day/year", ""] {
+            let result = Command::new("sh")
+                .args(["-c", r#"umask 027; exec "$@""#, "guest"])
+                .arg(guest().get_program())
+                .arg("mkdirp")
+                .arg(root)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(result.stdout.is_empty());
+        }
+        for (path, mode) in [
+            ("notes", 0o711),
+            ("notes/day", 0o750),
+            ("notes/day/year", 0o750),
+        ] {
+            assert_eq!(
+                fs::metadata(root.join(path)).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn directory_operations_report_errors_without_accepting_a_partial_listing() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        fs::create_dir(root.join("notes")).unwrap();
+        fs::write(root.join("entry"), []).unwrap();
+        std::os::unix::fs::symlink("notes", root.join("link")).unwrap();
+        for cmd in ["mkdirp", "readdir"] {
+            expect_error(directory(cmd, &root.join("missing"), ""), 1);
+            for path in ["new/../notes", "entry/subdir", "link/subdir"] {
+                expect_error(directory(cmd, root, path), 1);
+            }
+        }
+        expect_error(directory("readdir", root, "missing"), 1);
+        assert!(!root.join("new").exists());
+        assert!(!root.join("notes/subdir").exists());
+        assert!(!root.join("missing").exists());
+    }
+}

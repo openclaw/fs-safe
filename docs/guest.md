@@ -68,15 +68,15 @@ policy does not apply. macOS and other errors retain their fail-closed behavior.
 
 ## Invocation protocol
 
-### Standalone read command
+### Standalone guest commands
 
-Build the standalone Linux or macOS reader from this source checkout with
+Build the standalone Linux or macOS executable from this source checkout with
 `cargo build --release --locked -p fs-safe-posix --bin fs-safe-guest`.
 Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -84,6 +84,20 @@ opening the root. Exit 27 means the file exceeded the optional nonnegative
 decimal byte limit. A missing root or another failure has a different nonzero
 status. Discard stdout on every nonzero status, including when a file grew
 past its limit during streaming.
+
+Pass `fs-safe-guest readdir root directory` to list immediate entries as a JSON
+array of `name`, `isDirectory`, and `isFile` fields. Entry order follows the
+filesystem. Symlinks and special files have both flags set to false. The
+standalone executable decodes names as UTF-8 and emits each undecodable byte
+as a JSON low-surrogate escape (`\udc80` through `\udcff`). This matches
+the Python guest when its filesystem encoding is UTF-8. A Python guest
+configured with a different filesystem encoding can report different names.
+
+Pass `fs-safe-guest mkdirp root directory` to create missing components with
+mode 0777 subject to the process umask and sync the final directory. Success
+produces no output. An empty directory argument selects the admitted root
+for either command. A missing root or another directory operation failure
+returns exit 1. A mkdirp failure can leave components already created.
 
 ### Python source program
 
