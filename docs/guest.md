@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp","write","create"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write","create","copy"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -139,6 +139,23 @@ returns exit 1 before publishing because an NFS-backed 9p mount can retain a
 second link after staging cleanup. Use a destination that supports atomic no-replace
 rename. Other Linux filesystems use the checked regular-file link fallback
 described above.
+
+Use `fs-safe-guest copy srcRoot srcParent srcBasename dstRoot dstParent dstBasename mkdir`
+to atomically replace the destination with a completed copy of a regular file.
+The source must have at most one link. Pass `1` to create missing destination
+parents or `0` to require them to exist. The guest opens both roots and walks
+both parents before opening the source file. If the source leaf is missing,
+directories created for the destination can remain. The guest writes the payload to a mode-0600
+sibling staging file subject to umask. The v0.29.1 Python helper uses the source
+mode for this intermediate file. The standalone guest applies source permissions
+after the complete payload arrives, syncs the file, replaces the destination,
+and syncs its parent. An error before replacement leaves the
+previous destination intact. After replacement, the standalone guest checks
+that the published name still identifies its own staged file. If a second
+writer replaces it before that check, the earlier copy returns exit 1 and
+leaves the later writer's file in place. The v0.29.1 Python helper checks
+only the parent sync after replacement. Inspect the destination before
+retrying a reported post-replacement failure.
 
 ### Python source program
 

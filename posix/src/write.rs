@@ -1,7 +1,7 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
-use std::os::fd::{AsFd, BorrowedFd, IntoRawFd};
+use std::os::fd::{AsFd, BorrowedFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,10 +25,14 @@ ctor::declarative::ctor! {
     }
 }
 
-fn create_stage(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, File)> {
+fn create_stage(
+    parent: BorrowedFd<'_>,
+    target: &OsStr,
+    prefix: &str,
+) -> io::Result<(String, File)> {
     for _ in 0..128 {
         let suffix = getrandom::u64().map_err(io::Error::other)? & 0xffff_ffff_ffff;
-        let name = format!(".openclaw-write-{suffix:012x}");
+        let name = format!("{prefix}{suffix:012x}");
         if OsStr::new(&name) == target {
             continue;
         }
@@ -121,9 +125,20 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::
         Ok(_) | Err(Errno::NOENT) => None,
         Err(error) => return Err(error.into()),
     };
-    let (stage, pin) = create_stage(parent.as_fd(), name)?;
+    replace(parent, name, ".openclaw-write-", |file| {
+        fill_payload(file, &mut input, mode)
+    })
+}
+
+pub(super) fn replace(
+    parent: OwnedFd,
+    name: &OsStr,
+    stage_prefix: &str,
+    fill: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<()> {
+    let (stage, pin) = create_stage(parent.as_fd(), name, stage_prefix)?;
     let published = (|| -> io::Result<()> {
-        fill_payload(pin.try_clone()?, &mut input, mode)?;
+        fill(pin.try_clone()?)?;
         if !stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
             return Err(io::Error::other("staged file changed before publication"));
         }
@@ -139,6 +154,10 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::
         }
         return Err(error);
     }
+    settle_replacement(parent, name, pin)
+}
+
+fn settle_replacement(parent: OwnedFd, name: &OsStr, pin: File) -> io::Result<()> {
     let published_identity = matches_file(parent.as_fd(), name, &pin);
     let closed = close(pin);
     let synced = fs::fsync(parent).map_err(io::Error::from);
@@ -173,9 +192,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_partial_copy_keeps_its_stage_private_and_the_previous_destination_visible() {
+        use crate::test_support::Fixture;
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::new();
+        let target = fixture.0.join("report");
+        std::fs::write(&target, b"previous").unwrap();
+        let parent = open_root_directory(fixture.0.as_os_str()).unwrap();
+        replace(
+            parent,
+            OsStr::new("report"),
+            ".openclaw-copy-",
+            |mut stage| {
+                stage.write_all(b"first ")?;
+                assert_eq!(stage.metadata()?.permissions().mode() & 0o7777 & !0o600, 0);
+                assert_eq!(std::fs::read(&target)?, b"previous");
+                fill_payload(stage, &mut &b"second"[..], Some(Mode::from(0o644)))
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"first second");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            0o644
+        );
+    }
+
+    #[test]
+    fn a_later_replacement_survives_settlement_of_the_earlier_copy() {
+        use crate::test_support::Fixture;
+
+        let fixture = Fixture::new();
+        let parent = open_root_directory(fixture.0.as_os_str()).unwrap();
+        let name = OsStr::new("report");
+        let (stage, first) = create_stage(parent.as_fd(), name, ".openclaw-copy-").unwrap();
+        fill_payload(first.try_clone().unwrap(), &mut &b"first"[..], None).unwrap();
+        fs::renameat(&parent, stage.as_str(), &parent, name).unwrap();
+        replace(
+            parent.try_clone().unwrap(),
+            name,
+            ".openclaw-copy-",
+            |file| fill_payload(file, &mut &b"second"[..], None),
+        )
+        .unwrap();
+        let error = settle_replacement(parent, name, first).unwrap_err();
+        assert!(error.to_string().contains("destination identity check"));
+        assert!(
+            error
+                .to_string()
+                .contains("Check the destination before retrying")
+        );
+        assert_eq!(std::fs::read(fixture.0.join(name)).unwrap(), b"second");
+        assert_eq!(std::fs::read_dir(&fixture.0).unwrap().count(), 1);
+    }
+
+    #[test]
     fn missing_stage_is_settled_but_missing_destination_reports_the_os_error() {
         let parent = File::open(std::env::temp_dir()).unwrap();
-        let (stage, pin) = create_stage(parent.as_fd(), OsStr::new("report")).unwrap();
+        let (stage, pin) =
+            create_stage(parent.as_fd(), OsStr::new("report"), ".openclaw-write-").unwrap();
         fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()).unwrap();
         assert!(!stage_matches(parent.as_fd(), stage.as_ref(), &pin).unwrap());
         let identity = matches_file(parent.as_fd(), stage.as_ref(), &pin);

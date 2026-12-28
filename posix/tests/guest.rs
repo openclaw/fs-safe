@@ -9,7 +9,7 @@ fn reports_supported_operations() {
     let result = guest().arg("capabilities").output().unwrap();
     assert!(result.status.success());
     let operations = if cfg!(any(target_os = "linux", target_os = "macos")) {
-        r#"["read","readdir","mkdirp","write","create"]"#
+        r#"["read","readdir","mkdirp","write","create","copy"]"#
     } else {
         "[]"
     };
@@ -502,5 +502,117 @@ mod unix {
         assert!(!result.stderr.is_empty());
         expect_error(result, 1);
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    fn copy_command(
+        (src_root, src_path, src_name): (&Path, &str, &OsStr),
+        (dst_root, dst_path, dst_name): (&Path, &str, &OsStr),
+        mkdir: bool,
+    ) -> Command {
+        let mut command = guest();
+        command
+            .arg("copy")
+            .arg(src_root)
+            .arg(src_path)
+            .arg(src_name)
+            .arg(dst_root)
+            .arg(dst_path)
+            .arg(dst_name)
+            .arg(if mkdir { "1" } else { "0" });
+        command
+    }
+
+    #[test]
+    fn copies_complete_regular_files_and_applies_the_source_mode() {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let from = Fixture::new();
+        let to = Fixture::new();
+        #[cfg(target_os = "linux")]
+        let name = OsStr::from_bytes(b"report 'week 1' \xff");
+        #[cfg(target_os = "macos")]
+        let name = OsStr::new("report 'week 1' é");
+        let source = (from.0.as_path(), "", name);
+        let dest = (
+            to.0.as_path(),
+            "./notes//today",
+            OsStr::new("saved\\report"),
+        );
+        let src_path = from.0.join(name);
+        let dst_path = to.0.join("notes/today").join(dest.2);
+        let bytes = [0, 0xff, 0x80, b'\n'].repeat(34_000);
+        fs::write(&src_path, &bytes).unwrap();
+        fs::set_permissions(&src_path, fs::Permissions::from_mode(0o641)).unwrap();
+        expect_error(copy_command(source, dest, false).output().unwrap(), 1);
+        assert!(!to.0.join("notes").exists());
+
+        let result = copy_command(source, dest, true).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        assert!(result.stdout.is_empty());
+        assert_eq!(fs::read(&dst_path).unwrap(), bytes);
+        assert_eq!(fs::metadata(&dst_path).unwrap().mode() & 0o7777, 0o641);
+        fs::set_permissions(&dst_path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut original = fs::File::open(&dst_path).unwrap();
+        fs::write(&src_path, []).unwrap();
+        let result = copy_command(source, dest, false).output().unwrap();
+        assert!(result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(fs::read(&dst_path).unwrap().is_empty());
+        assert_eq!(fs::metadata(&dst_path).unwrap().mode() & 0o7777, 0o641);
+        assert_ne!(
+            fs::metadata(&dst_path).unwrap().ino(),
+            original.metadata().unwrap().ino()
+        );
+        let mut previous = Vec::new();
+        original.read_to_end(&mut previous).unwrap();
+        assert_eq!(previous, bytes);
+        assert_eq!(fs::read_dir(dst_path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn copy_failures_preserve_the_destination_and_settle_staging() {
+        let from = Fixture::new();
+        let to = Fixture::new();
+        let source = (from.0.as_path(), "", OsStr::new("report"));
+        let dest = (to.0.as_path(), "out", OsStr::new("saved"));
+        expect_error(
+            copy_command((source.0, "absent", source.2), dest, true)
+                .output()
+                .unwrap(),
+            1,
+        );
+        assert!(!to.0.join("out").exists());
+        expect_error(copy_command(source, dest, true).output().unwrap(), 1);
+        assert!(to.0.join("out").is_dir());
+        assert_eq!(fs::read_dir(to.0.join("out")).unwrap().count(), 0);
+
+        fs::write(from.0.join("report"), [b'x'; 8192]).unwrap();
+        fs::write(to.0.join("out/saved"), b"original").unwrap();
+        let copy = copy_command(source, dest, false);
+        let result = Command::new("sh")
+            .args(["-c", r#"ulimit -c 0 && ulimit -f 1 && exec "$@""#, "guest"])
+            .arg(copy.get_program())
+            .args(copy.get_args())
+            .output()
+            .unwrap();
+        assert!(!result.stderr.is_empty());
+        expect_error(result, 1);
+        assert_eq!(fs::read(to.0.join("out/saved")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(to.0.join("out")).unwrap().count(), 1);
+
+        fs::create_dir(to.0.join("out/folder")).unwrap();
+        expect_error(
+            copy_command(source, (dest.0, dest.1, OsStr::new("folder")), false)
+                .output()
+                .unwrap(),
+            1,
+        );
+        assert!(to.0.join("out/folder").is_dir());
+        assert_eq!(fs::read_dir(to.0.join("out")).unwrap().count(), 2);
     }
 }
