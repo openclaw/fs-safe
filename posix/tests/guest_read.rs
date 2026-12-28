@@ -98,4 +98,31 @@ mod unix {
         expect_error(read(root, "notes", empty, None), 2);
         expect_error(read(&root.join("not-created"), "", empty, None), 1);
     }
+
+    #[test]
+    fn refuses_unsupported_paths_and_entries_without_output() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let notes = root.join("notes");
+        fs::create_dir(&notes).unwrap();
+        fs::write(notes.join("report"), b"hello").unwrap();
+        fs::write(notes.join("draft"), b"draft").unwrap();
+        fs::hard_link(notes.join("draft"), notes.join("draft-copy")).unwrap();
+        std::os::unix::fs::symlink("report", notes.join("report-link")).unwrap();
+        std::os::unix::fs::symlink("notes", root.join("notes-link")).unwrap();
+
+        let allowed = read(root, "notes", OsStr::new("report"), None);
+        assert!(allowed.status.success());
+        assert_eq!(allowed.stdout, b"hello");
+        for (parent, name) in [
+            ("notes/../notes", "report"),
+            ("", "notes/report"),
+            ("notes-link", "report"),
+            ("notes", "report-link"),
+            ("notes", "draft"),
+            ("", "notes"),
+        ] {
+            expect_error(read(root, parent, OsStr::new(name), None), 1);
+        }
+    }
 }
