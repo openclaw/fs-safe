@@ -44,3 +44,10 @@ pub fn same_regular_file(held: &rustix::fs::Stat, named: &rustix::fs::Stat) -> b
         && held.st_dev == named.st_dev
         && held.st_ino == named.st_ino
 }
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn no_replace_unsupported(error: Errno) -> bool {
+    matches!(error, Errno::INVAL | Errno::NOSYS)
+        || error == Errno::NOTSUP
+        || error == Errno::OPNOTSUPP
+}

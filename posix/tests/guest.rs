@@ -9,7 +9,7 @@ fn reports_supported_operations() {
     let result = guest().arg("capabilities").output().unwrap();
     assert!(result.status.success());
     let operations = if cfg!(any(target_os = "linux", target_os = "macos")) {
-        r#"["read","readdir","mkdirp","write"]"#
+        r#"["read","readdir","mkdirp","write","create"]"#
     } else {
         "[]"
     };
@@ -21,42 +21,18 @@ fn reports_supported_operations() {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod support;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
+    use super::support::Fixture;
     use super::*;
     use std::ffi::OsStr;
-    use std::fs::{self, DirBuilder};
+    use std::fs;
     #[cfg(target_os = "linux")]
     use std::os::unix::ffi::OsStrExt;
-    use std::os::unix::fs::DirBuilderExt;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::Output;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    struct Fixture(PathBuf);
-
-    impl Fixture {
-        fn new() -> Self {
-            static NEXT: AtomicUsize = AtomicUsize::new(0);
-            let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-            let nonce = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let path = std::env::temp_dir().join(format!(
-                "fs-safe-guest-{}-{nonce}-{sequence}",
-                std::process::id()
-            ));
-            DirBuilder::new().mode(0o700).create(&path).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            fs::remove_dir_all(&self.0).unwrap();
-        }
-    }
 
     fn read(root: &Path, parent: &str, name: &OsStr, max: Option<&str>) -> Output {
         guest()
@@ -233,12 +209,18 @@ mod unix {
         assert!(!root.join("notes/subdir").exists());
         assert!(!root.join("missing").exists());
     }
-    fn write_command(root: &Path, parent: &str, name: &OsStr, mkdir: &str) -> Command {
+    fn payload_command(
+        operation: &str,
+        root: &Path,
+        parent: &str,
+        name: &OsStr,
+        mkdir: &str,
+    ) -> Command {
         let mut command = Command::new("sh");
         command
             .args(["-c", r#"umask 027; exec "$@""#, "guest"])
             .arg(guest().get_program())
-            .arg("write")
+            .arg(operation)
             .arg(root)
             .arg(parent)
             .arg(name)
@@ -247,10 +229,14 @@ mod unix {
     }
 
     fn write(root: &Path, parent: &str, name: &OsStr, mkdir: &str, bytes: &[u8]) -> Output {
+        send_payload(payload_command("write", root, parent, name, mkdir), bytes)
+    }
+
+    fn send_payload(mut command: Command, bytes: &[u8]) -> Output {
         use std::io::Write;
         use std::process::Stdio;
 
-        let mut child = write_command(root, parent, name, mkdir)
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -331,7 +317,7 @@ mod unix {
                 .open(root.join(name))
                 .unwrap(),
         ] {
-            let failed_input = write_command(root, "", name, "0")
+            let failed_input = payload_command("write", root, "", name, "0")
                 .stdin(input)
                 .output()
                 .unwrap();
@@ -372,12 +358,65 @@ mod unix {
         assert_eq!(fs::read(root.join(name)).unwrap(), b"prior");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 
-        let empty = write_command(root, "", name, "0")
+        let empty = payload_command("write", root, "", name, "0")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
         assert!(empty.status.success());
         assert!(empty.stdout.is_empty());
         assert!(fs::read(root.join(name)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn create_publishes_complete_private_files_and_preserves_existing_entries() {
+        use std::os::unix::fs::MetadataExt;
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        #[cfg(target_os = "linux")]
+        let name = OsStr::from_bytes(b"notes '\xff'");
+        #[cfg(target_os = "macos")]
+        let name = OsStr::new("notes 'é'");
+        let target = root.join("work/day").join(name);
+        let command = |mkdir| payload_command("create", root, "work/day", name, mkdir);
+        expect_error(command("0").output().unwrap(), 1);
+        assert!(!root.join("work").exists());
+        let bytes = [0, 0xff, b'\n'].repeat(40_000);
+        let created = send_payload(command("1"), &bytes);
+        assert!(
+            created.status.success(),
+            "{}",
+            String::from_utf8_lossy(&created.stderr)
+        );
+        assert!(created.stdout.is_empty() && created.stderr.is_empty());
+        let before = target.metadata().unwrap();
+        assert_eq!(before.mode() & 0o777, 0o600);
+        let existing = command("0")
+            .stdin(fs::File::open(root).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(existing.status.code(), Some(17));
+        assert!(existing.stderr.is_empty() && existing.stdout.is_empty());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert_eq!(target.metadata().unwrap().ino(), before.ino());
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+        let empty = payload_command("create", root, "", OsStr::new("empty"), "0")
+            .output()
+            .unwrap();
+        assert!(empty.status.success());
+        assert!(fs::read(root.join("empty")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_create_cleans_up_the_private_stage_before_publication() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let result = payload_command("create", root, "", OsStr::new("result"), "0")
+            .stdin(fs::File::open(root).unwrap())
+            .output()
+            .unwrap();
+        assert!(!result.stderr.is_empty());
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("destination was created"));
+        expect_error(result, 1);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
     }
 }

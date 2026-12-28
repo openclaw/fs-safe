@@ -265,8 +265,7 @@ pub(crate) const RENAME_NOREPLACE_UNSUPPORTED: &str = "FS_SAFE_INTERNAL_RENAME_N
 
 fn no_replace_error(error: rustix::io::Errno) -> crate::NativeError {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if matches!(error, rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS)
-        || error == rustix::io::Errno::NOTSUP || error == rustix::io::Errno::OPNOTSUPP {
+    if fs_safe_posix::no_replace_unsupported(error) {
         // VFS requires EINVAL for unsupported flags (rename(2), VFS rename docs).
         // Flags are fixed here. Sibling regular-file publication has no other
         // EINVAL cause; even an invalid directory ancestry is a definite rejection.

@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 enum Failure {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Exists,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     Missing,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     TooLarge,
@@ -17,7 +19,12 @@ impl From<io::Error> for Failure {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod create;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod directory;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod write;
 
@@ -134,7 +141,7 @@ mod read {
 
 fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write"]"#;
+    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write","create"]"#;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const OPERATIONS: &str = "[]";
 
@@ -161,6 +168,10 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
         [command, root, parent, name, mkdir] if command == "write" => {
             write::run(root, parent, name, mkdir == "1")?;
         }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        [command, root, parent, name, mkdir] if command == "create" => {
+            create::run(root, parent, name, mkdir == "1")?;
+        }
         _ => {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -177,6 +188,8 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match run(&args, &mut io::stdout().lock()) {
         Ok(()) => ExitCode::SUCCESS,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        Err(Failure::Exists) => ExitCode::from(17),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Err(Failure::Missing) => ExitCode::from(2),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
