@@ -96,7 +96,11 @@ pub(super) fn open_input() -> io::Result<File> {
     Ok(File::from(io::stdin().as_fd().try_clone_to_owned()?))
 }
 
-pub(super) fn fill_payload(mut file: File, input: &mut File, mode: Option<Mode>) -> io::Result<()> {
+pub(super) fn fill_payload(
+    mut file: File,
+    input: &mut impl io::Read,
+    mode: Option<Mode>,
+) -> io::Result<()> {
     io::copy(input, &mut file)?;
     if let Some(mode) = mode {
         fs::fchmod(&file, mode)?;

@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use fs_safe_posix::{create_staged_file, open_directory_component, same_regular_file};
@@ -10,6 +10,22 @@ use rustix::io::Errno;
 use super::{Failure, write};
 
 const PAYLOAD: &str = "payload";
+
+// Keep stdin on read(2). File-to-file io::copy can splice a pipe, which
+// ignores O_NONBLOCK on older Linux kernels and waits past the caller's boundary.
+struct CreateInput(File);
+
+impl Read for CreateInput {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                io::Error::new(error.kind(), format!("create payload would block before publication: {error}. Supply the complete input and retry"))
+            } else {
+                error
+            }
+        })
+    }
+}
 
 fn stat(parent: BorrowedFd<'_>, name: &OsStr) -> rustix::io::Result<Stat> {
     fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -173,7 +189,7 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
         Err(Errno::NOENT) => {}
         Err(error) => return Err(io::Error::from(error).into()),
     }
-    let mut input = write::open_input()?;
+    let mut input = CreateInput(write::open_input()?);
     let (stage, dir) = create_directory(parent.as_fd(), name)?;
     let mut identity = None;
     let mut published = false;
@@ -182,13 +198,7 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
             .map_err(io::Error::from)?;
         let expected = identity.insert(fs::fstat(&payload).map_err(io::Error::from)?);
         // Close the only payload descriptor before publication so NFS can retire its staging link.
-        write::fill_payload(File::from(payload), &mut input, None).map_err(|error| {
-            if error.kind() == io::ErrorKind::WouldBlock {
-                io::Error::new(error.kind(), format!("create payload would block before publication: {error}. Supply the complete input and retry"))
-            } else {
-                error
-            }
-        })?;
+        write::fill_payload(File::from(payload), &mut input, None)?;
         match fs::renameat_with(&dir, PAYLOAD, &parent, name, RenameFlags::NOREPLACE) {
             Ok(()) => published = true,
             Err(Errno::EXIST) => return Err(Failure::Exists),
