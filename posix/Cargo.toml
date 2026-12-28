@@ -15,4 +15,6 @@ path = "src/main.rs"
 rustix = { version = "1.1.6", features = ["fs", "try_close"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+ctor = { version = "1.0.15", default-features = false }
 getrandom = "0.4.4"
+libc = "0.2.190"

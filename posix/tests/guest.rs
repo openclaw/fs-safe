@@ -349,4 +349,32 @@ mod unix {
         assert!(!root.join("missing").exists());
         assert!(!root.join("new").exists());
     }
+    #[test]
+    fn distinguishes_missing_stdin_from_an_explicit_empty_stream() {
+        let fixture = Fixture::new();
+        let root = &fixture.0;
+        let name = OsStr::new("report");
+        fs::write(root.join(name), b"prior").unwrap();
+        let missing = Command::new("sh")
+            .args(["-c", r#"exec 0<&-; exec "$@""#, "guest"])
+            .arg(guest().get_program())
+            .arg("write")
+            .arg(root)
+            .arg("")
+            .arg(name)
+            .arg("0")
+            .output()
+            .unwrap();
+        expect_error(missing, 1);
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"prior");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+
+        let empty = write_command(root, "", name, "0")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(empty.status.success());
+        assert!(empty.stdout.is_empty());
+        assert!(fs::read(root.join(name)).unwrap().is_empty());
+    }
 }

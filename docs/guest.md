@@ -100,8 +100,11 @@ for either command. A missing root or another directory operation failure
 returns exit 1. A mkdirp failure can leave components already created.
 
 Pass `fs-safe-guest write root parent basename mkdir` with file contents on
-stdin. Pass `1` to create missing parent directories or `0` to require them
-to exist. Write uses a private sibling file, preserves an existing regular
+an open stdin. An empty pipe or an explicitly supplied `/dev/null` writes
+an empty file. A closed or unreadable stdin returns an error and preserves the
+destination. The Linux and macOS executable records whether fd 0 is open at
+load time, before Rust can reopen missing standard descriptors. Pass `1` to
+create missing parent directories or `0` to require them to exist. Write uses a private sibling file, preserves an existing regular
 file's mode, and syncs and closes its writing descriptor before replacement.
 A second descriptor pins the staged file through publication or cleanup.
 After replacement, the guest verifies the destination against the pin, closes

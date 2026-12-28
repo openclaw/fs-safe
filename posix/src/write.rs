@@ -1,14 +1,29 @@
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use fs_safe_posix::{
     create_staged_file, is_child_basename, open_root_directory, same_regular_file,
 };
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
+
+static INHERITED_STDIN: AtomicBool = AtomicBool::new(false);
+
+ctor::declarative::ctor! {
+    // Rust startup replaces a closed fd 0 with /dev/null before main. Record
+    // its original presence so an absent input cannot publish an empty file.
+    #[ctor(unsafe)]
+    fn record_inherited_stdin() {
+        // SAFETY: F_GETFD accepts any integer fd and needs no variadic argument.
+        // This loader callback uses only a POSIX query and a static atomic.
+        let flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD) };
+        INHERITED_STDIN.store(flags >= 0, Ordering::Relaxed);
+    }
+}
 
 fn create_stage(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, File)> {
     for _ in 0..128 {
@@ -47,13 +62,7 @@ fn close(file: File) -> io::Result<()> {
     Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
 }
 
-pub(super) fn run(
-    root: &OsStr,
-    path: &OsStr,
-    name: &OsStr,
-    mkdir: bool,
-    input: &mut impl Read,
-) -> io::Result<()> {
+pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::Result<()> {
     if !is_child_basename(name.as_bytes()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -61,6 +70,14 @@ pub(super) fn run(
         ));
     }
     let parent = super::directory::walk(open_root_directory(root)?, path, mkdir)?;
+    if !INHERITED_STDIN.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "write requires an open stdin",
+        ));
+    }
+    // StdinLock can translate EBADF into EOF. File preserves the read error.
+    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
     let mode = match fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_file() => {
             Some(Mode::from_raw_mode(stat.st_mode))
@@ -71,7 +88,7 @@ pub(super) fn run(
     let (stage, pin) = create_stage(parent.as_fd(), name)?;
     let published = (|| -> io::Result<()> {
         let mut file = pin.try_clone()?;
-        io::copy(input, &mut file)?;
+        io::copy(&mut input, &mut file)?;
         if let Some(mode) = mode {
             fs::fchmod(&file, mode)?;
         }
