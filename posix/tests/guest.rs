@@ -575,6 +575,29 @@ mod unix {
     }
 
     #[test]
+    fn copy_rejects_both_invalid_basenames_before_creating_destination_parents() {
+        let fixture = Fixture::new();
+        let root = fixture.0.as_path();
+        fs::write(root.join("report"), b"original").unwrap();
+        for invalid in [".", "./report", "reports/final"] {
+            for (source, destination) in [(invalid, "saved"), ("report", invalid)] {
+                let result = copy_command(
+                    (root, "", OsStr::new(source)),
+                    (root, "new/parent", OsStr::new(destination)),
+                    true,
+                )
+                .output()
+                .unwrap();
+                assert_eq!(result.stderr, b"fs-safe-guest: invalid basename\n");
+                expect_error(result, 1);
+                assert!(!root.join("new").exists());
+            }
+        }
+        assert_eq!(fs::read(root.join("report")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
     fn copy_failures_preserve_the_destination_and_settle_staging() {
         let from = Fixture::new();
         let to = Fixture::new();
