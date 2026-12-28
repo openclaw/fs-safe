@@ -3,9 +3,24 @@ use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 
-use fs_safe_posix::open_directory_component;
+use fs_safe_posix::{is_child_basename, open_directory_component, open_root_directory};
 use rustix::fs::{AtFlags, Dir, FileType, Mode};
 use rustix::io::Errno;
+
+pub(super) fn open_parent(
+    root: &OsStr,
+    path: &OsStr,
+    name: &OsStr,
+    mkdir: bool,
+) -> io::Result<OwnedFd> {
+    if !is_child_basename(name.as_bytes()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid basename",
+        ));
+    }
+    walk(open_root_directory(root)?, path, mkdir)
+}
 
 pub(super) fn walk(mut dir: OwnedFd, path: &OsStr, create: bool) -> io::Result<OwnedFd> {
     let parts = path.as_bytes().split(|byte| *byte == b'/');

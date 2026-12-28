@@ -26,6 +26,36 @@ pub fn open_directory_component(parent: BorrowedFd<'_>, name: &OsStr) -> Result<
     rustix::fs::openat(parent, name, directory_flags(), Mode::empty())
 }
 
+#[cfg(target_os = "macos")]
+pub fn same_mount(parent_fs: &rustix::fs::StatFs, child_fs: &rustix::fs::StatFs) -> bool {
+    // SAFETY: macOS fsid_t is exactly two initialized i32 values in statfs.
+    unsafe {
+        libc::memcmp(
+            (&parent_fs.f_fsid as *const libc::fsid_t).cast(),
+            (&child_fs.f_fsid as *const libc::fsid_t).cast(),
+            std::mem::size_of::<libc::fsid_t>(),
+        ) == 0
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_same_mount_directory_component(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+) -> Result<OwnedFd> {
+    use rustix::fs::ResolveFlags;
+    if name != "." && !is_child_basename(name.as_bytes()) {
+        return Err(Errno::INVAL);
+    }
+    rustix::fs::openat2(
+        parent,
+        name,
+        directory_flags(),
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV,
+    )
+}
+
 pub fn create_staged_file(parent: BorrowedFd<'_>, name: &OsStr, access: OFlags) -> Result<OwnedFd> {
     if !is_child_basename(name.as_bytes()) || !matches!(access, OFlags::RDWR | OFlags::WRONLY) {
         return Err(Errno::INVAL);

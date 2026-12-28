@@ -2,12 +2,9 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, IntoRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use fs_safe_posix::{
-    create_staged_file, is_child_basename, open_root_directory, same_regular_file,
-};
+use fs_safe_posix::{create_staged_file, same_regular_file};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
@@ -70,21 +67,6 @@ pub(super) fn close(file: File) -> io::Result<()> {
     Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
 }
 
-pub(super) fn open_parent(
-    root: &OsStr,
-    path: &OsStr,
-    name: &OsStr,
-    mkdir: bool,
-) -> io::Result<std::os::fd::OwnedFd> {
-    if !is_child_basename(name.as_bytes()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid basename",
-        ));
-    }
-    super::directory::walk(open_root_directory(root)?, path, mkdir)
-}
-
 pub(super) fn require_stdin(operation: &str) -> io::Result<()> {
     if !INHERITED_STDIN.load(Ordering::Relaxed) {
         return Err(io::Error::new(
@@ -115,7 +97,7 @@ pub(super) fn fill_payload(
 }
 
 pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::Result<()> {
-    let parent = open_parent(root, path, name, mkdir)?;
+    let parent = super::directory::open_parent(root, path, name, mkdir)?;
     require_stdin("write")?;
     let mut input = open_input()?;
     let mode = match fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -190,6 +172,7 @@ fn settlement_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs_safe_posix::open_root_directory;
 
     #[test]
     fn a_partial_copy_keeps_its_stage_private_and_the_previous_destination_visible() {
