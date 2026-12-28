@@ -186,7 +186,7 @@ fn remove_copied(source: BorrowedFd<'_>, manifest: &[Entry]) -> io::Result<()> {
     Ok(())
 }
 
-fn move_file(
+fn publish_file(
     src: BorrowedFd<'_>,
     name: &OsStr,
     dst: BorrowedFd<'_>,
@@ -206,8 +206,7 @@ fn move_file(
             io::Error::other("published file differs from the staged file"),
         ));
     }
-    write::close(pin).map_err(|e| after_publication("stage descriptor close", e))?;
-    unlink_source(src, name, expected).map_err(|e| after_publication("source cleanup", e))
+    write::close(pin).map_err(|e| after_publication("stage descriptor close", e))
 }
 
 fn discard_stage(
@@ -231,13 +230,62 @@ fn remove_empty_stage(parent: BorrowedFd<'_>, name: &str, dir: BorrowedFd<'_>) -
     Ok(fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?)
 }
 
-fn move_directory_or_link(
+// A directory without owner write permission may be renamed within its parent,
+// but moving it out of the private wrapper can require permission to update "..".
+fn publish_directory(
+    dir: BorrowedFd<'_>,
+    payload: BorrowedFd<'_>,
+    dst: BorrowedFd<'_>,
+    target: &OsStr,
+    zero_mode: bool,
+) -> io::Result<()> {
+    let held = fs::fstat(payload)?;
+    verify_name(dir, PAYLOAD.as_ref(), &held)?;
+    let mode = if zero_mode {
+        Mode::empty()
+    } else {
+        Mode::from_raw_mode(held.st_mode)
+    };
+    if mode.contains(Mode::WUSR) {
+        return Ok(fs::renameat(dir, PAYLOAD, dst, target)?);
+    }
+    let (slot, placeholder) = create::create_directory(dst, target, ".openclaw-move-")?;
+    let mut transferred = false;
+    let publication = (|| -> io::Result<()> {
+        fs::fchmod(payload, Mode::from(0o700))?;
+        verify_name(dst, slot.as_ref(), &fs::fstat(&placeholder)?)?;
+        verify_name(dir, PAYLOAD.as_ref(), &held)?;
+        fs::renameat(dir, PAYLOAD, dst, slot.as_str())?;
+        transferred = true;
+        fs::fchmod(payload, mode)?;
+        if Mode::from_raw_mode(fs::fstat(payload)?.st_mode) != mode {
+            return Err(io::Error::other(
+                "could not restore the staged directory mode",
+            ));
+        }
+        verify_name(dst, slot.as_ref(), &held)?;
+        Ok(fs::renameat(dst, slot.as_str(), dst, target)?)
+    })();
+    if let Err(error) = publication {
+        if transferred {
+            verify_name(dst, slot.as_ref(), &held)?;
+            fs::fchmod(payload, Mode::from(0o700))?;
+            remove::remove_at(dst, slot.as_ref(), true)?;
+        } else {
+            remove_empty_stage(dst, &slot, placeholder.as_fd())?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn publish_directory_or_link(
     src: BorrowedFd<'_>,
     name: &OsStr,
     dst: BorrowedFd<'_>,
     target: &OsStr,
     expected: Stat,
-) -> io::Result<()> {
+) -> io::Result<Vec<Entry>> {
     let is_directory = kind(&expected).is_dir();
     let source = if is_directory {
         Some(source_directory(src, name, &expected)?)
@@ -272,31 +320,25 @@ fn move_directory_or_link(
         verify_name(dst, stage.as_ref(), &fs::fstat(&dir)?)?;
         let payload = inspect(dir.as_fd(), PAYLOAD.as_ref())?;
         if let Some(fd) = &held {
-            verify_name(dir.as_fd(), PAYLOAD.as_ref(), &fs::fstat(fd)?)?;
+            let zero_mode = Mode::from_raw_mode(manifest[0].expected.st_mode).is_empty();
+            publish_directory(dir.as_fd(), fd.as_fd(), dst, target, zero_mode)?;
+        } else {
+            fs::renameat(&dir, PAYLOAD, dst, target)?;
         }
-        fs::renameat(&dir, PAYLOAD, dst, target)?;
         Ok((manifest, held, payload))
     })();
-    let (manifest, held, published) = match publication {
+    let (manifest, _pin, published) = match publication {
         Ok(value) => value,
         Err(error) => {
             discard_stage(dst, &stage, dir.as_fd(), is_directory)?;
             return Err(error);
         }
     };
-    let settlement = (|| -> io::Result<()> {
-        verify_name(dst, target, &published)?;
-        if let Some(fd) = held
-            && Mode::from_raw_mode(manifest[0].expected.st_mode).is_empty()
-        {
-            fs::fchmod(fd, Mode::empty())?;
-        }
-        Ok(())
-    })();
+    let settlement = verify_name(dst, target, &published);
     let cleanup = remove_empty_stage(dst, &stage, dir.as_fd());
     settlement.map_err(|e| after_publication("destination settlement", e))?;
     cleanup.map_err(|e| after_publication("stage cleanup", e))?;
-    remove_copied(src, &manifest).map_err(|e| after_publication("source cleanup", e))
+    Ok(manifest)
 }
 
 pub(super) fn run(
@@ -320,14 +362,27 @@ fn cross_device(
     target: &OsStr,
 ) -> io::Result<()> {
     let expected = inspect(src, name)?;
-    match kind(&expected) {
+    let manifest = match kind(&expected) {
         FileType::Directory | FileType::Symlink => {
-            move_directory_or_link(src, name, dst, target, expected)?
+            publish_directory_or_link(src, name, dst, target, expected)?
         }
-        FileType::RegularFile => move_file(src, name, dst, target, &expected)?,
+        FileType::RegularFile => {
+            publish_file(src, name, dst, target, &expected)?;
+            vec![Entry {
+                name: name.to_owned(),
+                expected,
+                subtree_end: 1,
+            }]
+        }
         _ => return Err(unsupported_entry()),
-    }
-    sync_parents(src, dst)
+    };
+    settle_fallback(src, dst, &manifest)
+}
+
+fn settle_fallback(src: BorrowedFd<'_>, dst: BorrowedFd<'_>, manifest: &[Entry]) -> io::Result<()> {
+    fs::fsync(dst).map_err(|e| after_publication("destination parent sync", e.into()))?;
+    remove_copied(src, manifest).map_err(|e| after_publication("source cleanup", e))?;
+    fs::fsync(src).map_err(|e| after_publication("source parent sync", e.into()))
 }
 
 #[cfg(test)]
@@ -335,6 +390,54 @@ mod tests {
     use super::*;
     use crate::test_support::Fixture;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn failed_destination_sync_retains_the_source() {
+        let fixture = Fixture::new();
+        let src = fs_safe_posix::open_root_directory(fixture.0.as_os_str()).unwrap();
+        let name = OsStr::new("source");
+        std::fs::write(fixture.0.join(name), b"retain").unwrap();
+        let entry = Entry {
+            name: name.to_owned(),
+            expected: inspect(src.as_fd(), name).unwrap(),
+            subtree_end: 1,
+        };
+        let (unsyncable, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let err = settle_fallback(src.as_fd(), unsyncable.as_fd(), &[entry]).unwrap_err();
+        assert!(err.to_string().contains("destination parent sync"));
+        assert_eq!(std::fs::read(fixture.0.join(name)).unwrap(), b"retain");
+    }
+
+    #[test]
+    fn fallback_publishes_empty_read_only_directories_with_their_effective_mode() {
+        let source = Fixture::new();
+        let destination = Fixture::new();
+        let src = fs_safe_posix::open_root_directory(source.0.as_os_str()).unwrap();
+        let dst = fs_safe_posix::open_root_directory(destination.0.as_os_str()).unwrap();
+        for (name, mode) in [("readable", 0o555), ("owner", 0o400)] {
+            use std::os::unix::fs::DirBuilderExt;
+            let reference = destination.0.join("reference");
+            std::fs::DirBuilder::new()
+                .mode(mode)
+                .create(&reference)
+                .unwrap();
+            let effective = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o7777;
+            std::fs::remove_dir(reference).unwrap();
+            let entry = source.0.join(name);
+            std::fs::create_dir(&entry).unwrap();
+            std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(mode)).unwrap();
+            let result = cross_device(src.as_fd(), name.as_ref(), dst.as_fd(), name.as_ref());
+            if entry.exists() {
+                std::fs::set_permissions(&entry, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            result.unwrap();
+            let installed = destination.0.join(name);
+            let actual = std::fs::metadata(&installed).unwrap().permissions().mode() & 0o7777;
+            std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(actual, effective);
+            assert!(!entry.exists());
+        }
+    }
 
     #[test]
     fn fallback_preserves_file_modes_links_and_nested_contents() {

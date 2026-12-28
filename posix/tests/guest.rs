@@ -786,6 +786,32 @@ mod unix {
         assert_eq!(fs::read(dst.join("kept")).unwrap(), b"earlier destination");
         assert_eq!(fs::read_dir(dst).unwrap().count(), 3);
 
+        for mode in [0o555, 0o400] {
+            use std::os::unix::fs::DirBuilderExt;
+            let reference = dst.join("reference");
+            fs::DirBuilder::new().mode(mode).create(&reference).unwrap();
+            let effective = fs::metadata(&reference).unwrap().mode() & 0o7777;
+            fs::remove_dir(&reference).unwrap();
+            let from = src.join("readonly");
+            fs::create_dir(&from).unwrap();
+            fs::set_permissions(&from, fs::Permissions::from_mode(mode)).unwrap();
+            let out = rename(
+                src,
+                "readonly".as_ref(),
+                dst,
+                "",
+                "readonly".as_ref(),
+                false,
+            );
+            if from.exists() {
+                fs::set_permissions(&from, fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            removed(out);
+            let to = dst.join("readonly");
+            assert_eq!(fs::metadata(&to).unwrap().mode() & 0o7777, effective);
+            fs::remove_dir(&to).unwrap();
+        }
+        // SAFETY: geteuid reads the current process credential and takes no arguments.
         if unsafe { libc::geteuid() } != 0 {
             let locked = src.join("locked");
             fs::create_dir(&locked).unwrap();

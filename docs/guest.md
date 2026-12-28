@@ -184,16 +184,20 @@ Only a cross-device rename error starts the copy-and-remove fallback. It
 stages a complete regular file, symlink or directory at the destination before
 replacing the destination. Regular files must have a single link and retain
 their source mode. Symlinks retain their literal link text. Copied directories
-retain the source mode subject to the guest umask. The helper never changes
-source permissions to obtain access.
+retain the source mode subject to the guest umask. A read-only directory is
+staged under the destination parent and restored to its effective mode before
+the final rename. The helper never changes source permissions to obtain access.
 
 The standalone fallback uses the same mount boundary as recursive removal
 while reading source directories and cleaning up. It records source identities
 before copying and checks them before removing the source, including top-level
 regular files and symlinks. The v0.29.1 Python helper applies its manifest
-checks to directory moves and can traverse nested mounts. Source cleanup or
-parent sync can fail after publication. Inspect both paths before retrying a
-reported post-publication failure.
+checks to directory moves and can traverse nested mounts. The standalone guest
+syncs the published destination parent before removing the source, then syncs
+the source parent. If the destination sync fails, the source remains. The
+Python helper starts source cleanup before syncing either parent. A directory
+move does not sync every directory in the copied tree or provide a recursive
+crash transaction. Inspect both paths after a reported post-publication failure.
 
 ### Python source program
 
