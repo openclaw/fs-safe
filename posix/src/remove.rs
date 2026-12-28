@@ -82,9 +82,10 @@ fn visit(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -> io::Result<Op
 
     let fd = open_child(parent, name)?;
     verify(&fs::fstat(&fd)?, &expected)?;
-    // Finish the directory listing before modifying it, as in the guest protocol.
+    // List the admitted descriptor before modifying the directory. Reopening
+    // "." would require search permission even for an empty readable directory.
     let mut children = Vec::new();
-    for child in Dir::read_from(&fd)? {
+    for child in Dir::new(fd.try_clone()?)? {
         let entry = child?;
         let bytes = entry.file_name().to_bytes();
         if !matches!(bytes, b"." | b"..") {

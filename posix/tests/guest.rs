@@ -546,6 +546,22 @@ mod unix {
     }
 
     #[test]
+    fn removes_readable_empty_directory_without_search_permission() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = Fixture::new();
+        let entry = fixture.0.join("empty");
+        fs::create_dir(&entry).unwrap();
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o400)).unwrap();
+        let output = remove(&fixture.0, "", "empty".as_ref(), true, false);
+        if entry.exists() {
+            fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        removed(output);
+        assert!(!entry.exists());
+    }
+
+    #[test]
     fn removes_nested_trees_and_preserves_siblings_with_literal_names() {
         let fixture = Fixture::new();
         let root = fixture.0.as_path();
