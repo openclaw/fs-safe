@@ -81,13 +81,17 @@ pub(super) fn open_parent(
     super::directory::walk(open_root_directory(root)?, path, mkdir)
 }
 
-pub(super) fn open_input(operation: &str) -> io::Result<File> {
+pub(super) fn require_stdin(operation: &str) -> io::Result<()> {
     if !INHERITED_STDIN.load(Ordering::Relaxed) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("{operation} requires an open stdin"),
         ));
     }
+    Ok(())
+}
+
+pub(super) fn open_input() -> io::Result<File> {
     // StdinLock can translate EBADF into EOF. File preserves the read error.
     Ok(File::from(io::stdin().as_fd().try_clone_to_owned()?))
 }
@@ -104,7 +108,8 @@ pub(super) fn fill_payload(mut file: File, input: &mut File, mode: Option<Mode>)
 
 pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::Result<()> {
     let parent = open_parent(root, path, name, mkdir)?;
-    let mut input = open_input("write")?;
+    require_stdin("write")?;
+    let mut input = open_input()?;
     let mode = match fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_file() => {
             Some(Mode::from_raw_mode(stat.st_mode))

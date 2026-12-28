@@ -30,8 +30,11 @@ fn same_directory(a: &Stat, b: &Stat) -> bool {
 fn remove_directory(parent: BorrowedFd<'_>, name: &str, held: &Stat) -> io::Result<()> {
     match stat(parent, name.as_ref()) {
         Ok(current) if same_directory(held, &current) => {
-            fs::unlinkat(parent, name, AtFlags::REMOVEDIR)?;
-            fs::fsync(parent)?;
+            match fs::unlinkat(parent, name, AtFlags::REMOVEDIR) {
+                Ok(()) => fs::fsync(parent)?,
+                Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(_) | Err(Errno::NOENT) => {}
         Err(error) => return Err(error.into()),
@@ -81,7 +84,10 @@ fn cleanup(
             if expected.is_some_and(|s| same_regular_file(s, &payload))
                 && payload.st_nlink == 1 =>
         {
-            fs::unlinkat(&dir, PAYLOAD, AtFlags::empty())?;
+            match fs::unlinkat(&dir, PAYLOAD, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         // A changed payload or an unsettled link pair stays available for reconciliation.
         Ok(_) => return Ok(()),
@@ -152,12 +158,15 @@ fn settle(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<(
 
 pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Result<(), Failure> {
     let parent = write::open_parent(root, path, name, mkdir)?;
-    let mut input = write::open_input("create")?;
+    // The released dispatcher requires the stream object before calling create.
+    // A supplied stream is first consumed after the existing-name check.
+    write::require_stdin("create")?;
     match stat(parent.as_fd(), name) {
         Ok(_) => return Err(Failure::Exists),
         Err(Errno::NOENT) => {}
         Err(error) => return Err(io::Error::from(error).into()),
     }
+    let mut input = write::open_input()?;
     let (stage, dir) = create_directory(parent.as_fd(), name)?;
     let mut identity = None;
     let mut published = false;

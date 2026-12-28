@@ -246,6 +246,19 @@ mod unix {
         child.wait_with_output().unwrap()
     }
 
+    fn closed_stdin(operation: &str, root: &Path, name: &OsStr) -> Output {
+        Command::new("sh")
+            .args(["-c", r#"exec 0<&-; exec "$@""#, "guest"])
+            .arg(guest().get_program())
+            .arg(operation)
+            .arg(root)
+            .arg("")
+            .arg(name)
+            .arg("0")
+            .output()
+            .unwrap()
+    }
+
     #[test]
     fn writes_literal_names_and_replaces_files_with_the_existing_mode() {
         use std::io::Read;
@@ -344,16 +357,7 @@ mod unix {
         let root = &fixture.0;
         let name = OsStr::new("report");
         fs::write(root.join(name), b"prior").unwrap();
-        let missing = Command::new("sh")
-            .args(["-c", r#"exec 0<&-; exec "$@""#, "guest"])
-            .arg(guest().get_program())
-            .arg("write")
-            .arg(root)
-            .arg("")
-            .arg(name)
-            .arg("0")
-            .output()
-            .unwrap();
+        let missing = closed_stdin("write", root, name);
         expect_error(missing, 1);
         assert_eq!(fs::read(root.join(name)).unwrap(), b"prior");
         assert_eq!(fs::read_dir(root).unwrap().count(), 1);
@@ -397,6 +401,9 @@ mod unix {
         assert_eq!(existing.status.code(), Some(17));
         assert!(existing.stderr.is_empty() && existing.stdout.is_empty());
         assert_eq!(fs::read(&target).unwrap(), bytes);
+        let missing = closed_stdin("create", target.parent().unwrap(), name);
+        assert!(!missing.stderr.is_empty());
+        expect_error(missing, 1);
         assert_eq!(target.metadata().unwrap().ino(), before.ino());
         assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
         let empty = payload_command("create", root, "", OsStr::new("empty"), "0")
