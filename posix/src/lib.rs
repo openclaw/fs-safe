@@ -25,3 +25,22 @@ pub fn open_directory_component(parent: BorrowedFd<'_>, name: &OsStr) -> Result<
     }
     rustix::fs::openat(parent, name, directory_flags(), Mode::empty())
 }
+
+pub fn create_staged_file(parent: BorrowedFd<'_>, name: &OsStr, access: OFlags) -> Result<OwnedFd> {
+    if !is_child_basename(name.as_bytes()) || !matches!(access, OFlags::RDWR | OFlags::WRONLY) {
+        return Err(Errno::INVAL);
+    }
+    rustix::fs::openat(
+        parent,
+        name,
+        access | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from(0o600),
+    )
+}
+
+pub fn same_regular_file(held: &rustix::fs::Stat, named: &rustix::fs::Stat) -> bool {
+    rustix::fs::FileType::from_raw_mode(held.st_mode).is_file()
+        && rustix::fs::FileType::from_raw_mode(named.st_mode).is_file()
+        && held.st_dev == named.st_dev
+        && held.st_ino == named.st_ino
+}

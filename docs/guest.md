@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -98,6 +98,24 @@ mode 0777 subject to the process umask and sync the final directory. Success
 produces no output. An empty directory argument selects the admitted root
 for either command. A missing root or another directory operation failure
 returns exit 1. A mkdirp failure can leave components already created.
+
+Pass `fs-safe-guest write root parent basename mkdir` with file contents on
+an open stdin. An empty pipe or an explicitly supplied `/dev/null` writes
+an empty file. A closed or unreadable stdin returns an error and preserves the
+destination. The Linux and macOS executable records whether fd 0 is open at
+load time, before Rust can reopen missing standard descriptors. Pass `1` to
+create missing parent directories or `0` to require them to exist. Write
+creates a sibling staging file with mode 0600 subject to the process umask.
+Once the payload is written, the guest applies the existing regular file's
+mode, if any. It then syncs and closes its writing descriptor before replacement.
+A second descriptor pins the staged file through publication or cleanup.
+After replacement, the guest verifies the destination against the pin, closes
+the pin, and syncs the parent directory.
+Success produces no output. If a step after replacement fails, the diagnostic
+names that step. Check the destination before retrying because the new contents
+may be visible, including on filesystems that change file identity across a
+rename. If the staging file cannot be identified for cleanup, the guest reports
+an error and retains its name.
 
 ### Python source program
 

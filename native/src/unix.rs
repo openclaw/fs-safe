@@ -507,10 +507,7 @@ pub(crate) fn file_matches_child(parent_fd: i32, name: &str, file_fd: i32) -> Na
     let parent_fd = nonnegative_fd(parent_fd, "inspect staged child")?;
     let current = rustix::fs::statat(borrowed(parent_fd), name, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|error| os_error(error, "inspect staged child"))?;
-    Ok(FileType::from_raw_mode(created.st_mode).is_file()
-        && FileType::from_raw_mode(current.st_mode).is_file()
-        && created.st_dev == current.st_dev
-        && created.st_ino == current.st_ino)
+    Ok(fs_safe_posix::same_regular_file(&created, &current))
 }
 
 pub(crate) fn remove_matching_child(

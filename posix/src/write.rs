@@ -1,0 +1,191 @@
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, IntoRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use fs_safe_posix::{
+    create_staged_file, is_child_basename, open_root_directory, same_regular_file,
+};
+use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
+use rustix::io::Errno;
+
+static INHERITED_STDIN: AtomicBool = AtomicBool::new(false);
+
+ctor::declarative::ctor! {
+    // Rust startup replaces a closed fd 0 with /dev/null before main. Record
+    // its original presence so an absent input cannot publish an empty file.
+    #[ctor(unsafe)]
+    fn record_inherited_stdin() {
+        // SAFETY: F_GETFD accepts any integer fd and needs no variadic argument.
+        // This loader callback uses only a POSIX query and a static atomic.
+        let flags = unsafe { libc::fcntl(libc::STDIN_FILENO, libc::F_GETFD) };
+        INHERITED_STDIN.store(flags >= 0, Ordering::Relaxed);
+    }
+}
+
+fn create_stage(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, File)> {
+    for _ in 0..128 {
+        let suffix = getrandom::u64().map_err(io::Error::other)? & 0xffff_ffff_ffff;
+        let name = format!(".openclaw-write-{suffix:012x}");
+        if OsStr::new(&name) == target {
+            continue;
+        }
+        match create_staged_file(parent, name.as_ref(), OFlags::WRONLY) {
+            Ok(fd) => return Ok((name, File::from(fd))),
+            Err(Errno::EXIST) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a staging file",
+    ))
+}
+
+fn matches_file(parent: BorrowedFd<'_>, name: &OsStr, pin: &File) -> io::Result<bool> {
+    let held = fs::fstat(pin).map_err(|error| {
+        io::Error::other(format!(
+            "could not identify the retained staged file: {error}"
+        ))
+    })?;
+    let current = fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(same_regular_file(&held, &current))
+}
+
+fn stage_matches(parent: BorrowedFd<'_>, stage: &OsStr, pin: &File) -> io::Result<bool> {
+    match matches_file(parent, stage, pin) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result,
+    }
+}
+
+fn close(file: File) -> io::Result<()> {
+    // SAFETY: into_raw_fd transfers ownership of this descriptor exactly once.
+    Ok(unsafe { rustix::io::try_close(file.into_raw_fd()) }?)
+}
+
+pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> io::Result<()> {
+    if !is_child_basename(name.as_bytes()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid basename",
+        ));
+    }
+    let parent = super::directory::walk(open_root_directory(root)?, path, mkdir)?;
+    if !INHERITED_STDIN.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "write requires an open stdin",
+        ));
+    }
+    // StdinLock can translate EBADF into EOF. File preserves the read error.
+    let mut input = File::from(io::stdin().as_fd().try_clone_to_owned()?);
+    let mode = match fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode).is_file() => {
+            Some(Mode::from_raw_mode(stat.st_mode))
+        }
+        Ok(_) | Err(Errno::NOENT) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let (stage, pin) = create_stage(parent.as_fd(), name)?;
+    let published = (|| -> io::Result<()> {
+        let mut file = pin.try_clone()?;
+        io::copy(&mut input, &mut file)?;
+        if let Some(mode) = mode {
+            fs::fchmod(&file, mode)?;
+        }
+        // The guest uses POSIX fsync. File::sync_all requests F_FULLFSYNC on macOS.
+        fs::fsync(&file)?;
+        close(file)?;
+        if !stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
+            return Err(io::Error::other("staged file changed before publication"));
+        }
+        fs::renameat(&parent, stage.as_str(), &parent, name)?;
+        Ok(())
+    })();
+    if let Err(error) = published {
+        if stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
+            match fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        return Err(error);
+    }
+    let published_identity = matches_file(parent.as_fd(), name, &pin);
+    let closed = close(pin);
+    let synced = fs::fsync(parent).map_err(io::Error::from);
+    settlement_result(published_identity, closed, synced)
+}
+
+fn settlement_result(
+    identity: io::Result<bool>,
+    closed: io::Result<()>,
+    synced: io::Result<()>,
+) -> io::Result<()> {
+    let failure = |step: &str, error: io::Error| {
+        io::Error::new(
+            error.kind(),
+            format!(
+                "destination was replaced, but {step} failed: {error}. Check the destination before retrying"
+            ),
+        )
+    };
+    if !identity.map_err(|e| failure("destination identity check", e))? {
+        return Err(failure(
+            "destination identity check",
+            io::Error::other("published file differs from the staged file"),
+        ));
+    }
+    closed.map_err(|e| failure("staging descriptor close", e))?;
+    synced.map_err(|e| failure("parent directory sync", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_stage_is_settled_but_missing_destination_reports_the_os_error() {
+        let parent = File::open(std::env::temp_dir()).unwrap();
+        let (stage, pin) = create_stage(parent.as_fd(), OsStr::new("report")).unwrap();
+        fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()).unwrap();
+        assert!(!stage_matches(parent.as_fd(), stage.as_ref(), &pin).unwrap());
+        let identity = matches_file(parent.as_fd(), stage.as_ref(), &pin);
+        let error = settlement_result(identity, Ok(()), Ok(())).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(
+            error
+                .to_string()
+                .contains(&io::Error::from(Errno::NOENT).to_string())
+        );
+    }
+
+    #[test]
+    fn post_replacement_failures_name_the_step_and_preserve_the_cause() {
+        let os_error = || io::Error::from(Errno::IO);
+        let cause = os_error().to_string();
+        let check = |result: io::Result<()>, step: &str, expected: &str| {
+            assert_eq!(
+                result.unwrap_err().to_string(),
+                format!(
+                    "destination was replaced, but {step} failed: {expected}. Check the destination before retrying"
+                )
+            );
+        };
+        let identify = settlement_result(Err(os_error()), Ok(()), Ok(()));
+        check(identify, "destination identity check", &cause);
+        let mismatch = settlement_result(Ok(false), Ok(()), Ok(()));
+        check(
+            mismatch,
+            "destination identity check",
+            "published file differs from the staged file",
+        );
+        let close = settlement_result(Ok(true), Err(os_error()), Err(os_error()));
+        check(close, "staging descriptor close", &cause);
+        let sync = settlement_result(Ok(true), Ok(()), Err(os_error()));
+        check(sync, "parent directory sync", &cause);
+    }
+}

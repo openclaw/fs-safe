@@ -18,6 +18,8 @@ impl From<io::Error> for Failure {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod directory;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod write;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod read {
@@ -132,7 +134,7 @@ mod read {
 
 fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const OPERATIONS: &str = r#"["read","readdir","mkdirp"]"#;
+    const OPERATIONS: &str = r#"["read","readdir","mkdirp","write"]"#;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const OPERATIONS: &str = "[]";
 
@@ -154,6 +156,10 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
             } else {
                 directory::list(dir, out)?;
             }
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        [command, root, parent, name, mkdir] if command == "write" => {
+            write::run(root, parent, name, mkdir == "1")?;
         }
         _ => {
             return Err(io::Error::new(
