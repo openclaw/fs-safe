@@ -17,6 +17,9 @@ impl From<io::Error> for Failure {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod directory;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod read {
     use super::*;
     use std::ffi::OsStr;
@@ -26,7 +29,7 @@ mod read {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
 
-    use fs_safe_posix::{is_child_basename, open_directory_component, open_root_directory};
+    use fs_safe_posix::{is_child_basename, open_root_directory};
     use rustix::fs::{Mode, OFlags};
     use rustix::io::Errno;
 
@@ -77,17 +80,8 @@ mod read {
         if !is_child_basename(name.as_bytes()) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid basename").into());
         }
-        let mut directory = open_root_directory(root).map_err(io::Error::from)?;
-        let components = parent.as_bytes().split(|byte| *byte == b'/');
-        if components.clone().any(|part| part == b"..") {
-            return Err(
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid parent directory").into(),
-            );
-        }
-        for part in components.filter(|part| !part.is_empty() && *part != b".") {
-            directory = open_directory_component(directory.as_fd(), OsStr::from_bytes(part))
-                .map_err(lookup_error)?;
-        }
+        let root = open_root_directory(root).map_err(io::Error::from)?;
+        let directory = directory::walk(root, parent, false).map_err(lookup_error)?;
         let max = max.map(limit).transpose()?;
         let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
         let fd = rustix::fs::openat(directory.as_fd(), name, flags, Mode::empty())
@@ -138,7 +132,7 @@ mod read {
 
 fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    const OPERATIONS: &str = r#"["read"]"#;
+    const OPERATIONS: &str = r#"["read","readdir","mkdirp"]"#;
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     const OPERATIONS: &str = "[]";
 
@@ -149,6 +143,17 @@ fn run(args: &[OsString], out: &mut impl Write) -> Result<(), Failure> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         [command, root, parent, name, tail @ ..] if command == "read" && tail.len() <= 1 => {
             read::run(root, parent, name, tail.first(), out)?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        [command, root, path] if command == "readdir" || command == "mkdirp" => {
+            let root = fs_safe_posix::open_root_directory(root).map_err(io::Error::from)?;
+            let mkdir = command == "mkdirp";
+            let dir = directory::walk(root, path, mkdir).map_err(io::Error::from)?;
+            if mkdir {
+                rustix::fs::fsync(dir).map_err(io::Error::from)?;
+            } else {
+                directory::list(dir, out)?;
+            }
         }
         _ => {
             return Err(io::Error::new(

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Build a standalone guest reader from source to read files on Linux and macOS without Python.
+- Build a standalone guest executable from source to read files, list entries, and create directories on Linux and macOS without Python.
 
 ## 0.32.0 - 2026-12-24
 
