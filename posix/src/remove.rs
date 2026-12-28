@@ -1,9 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt;
 
-use rustix::fs::{self, AtFlags, Dir, FileType, Stat};
+use rustix::fs::{self, AtFlags, FileType, Stat};
 use rustix::io::Errno;
 
 use super::directory;
@@ -29,7 +28,11 @@ fn verify(current: &Stat, expected: &Stat) -> io::Result<()> {
     Ok(())
 }
 
-fn unlink(parent: BorrowedFd<'_>, name: &OsStr, expected: &Stat) -> io::Result<()> {
+pub(super) fn unlink_verified(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    expected: &Stat,
+) -> io::Result<()> {
     verify(&inspect(parent, name)?, expected)?;
     let flags = if FileType::from_raw_mode(expected.st_mode).is_dir() {
         AtFlags::REMOVEDIR
@@ -68,39 +71,20 @@ fn descent_error(error: Errno) -> io::Error {
     cause
 }
 
-#[cfg(target_os = "linux")]
 fn open_child(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
     fs_safe_posix::open_same_mount_directory_component(parent, name).map_err(descent_error)
-}
-
-#[cfg(target_os = "macos")]
-fn open_child(parent: BorrowedFd<'_>, name: &OsStr) -> io::Result<OwnedFd> {
-    let child = fs_safe_posix::open_directory_component(parent, name)?;
-    if !fs_safe_posix::same_mount(&fs::fstatfs(parent)?, &fs::fstatfs(&child)?) {
-        return Err(descent_error(Errno::XDEV));
-    }
-    Ok(child)
 }
 
 fn visit(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -> io::Result<Option<Directory>> {
     let expected = inspect(parent, name)?;
     if !recursive || !FileType::from_raw_mode(expected.st_mode).is_dir() {
-        unlink(parent, name, &expected)?;
+        unlink_verified(parent, name, &expected)?;
         return Ok(None);
     }
 
     let fd = open_child(parent, name)?;
     verify(&fs::fstat(&fd)?, &expected)?;
-    // List the admitted descriptor before modifying the directory. Reopening
-    // "." would require search permission even for an empty readable directory.
-    let mut children = Vec::new();
-    for child in Dir::new(fd.try_clone()?)? {
-        let entry = child?;
-        let bytes = entry.file_name().to_bytes();
-        if !matches!(bytes, b"." | b"..") {
-            children.push(OsString::from_vec(bytes.to_vec()));
-        }
-    }
+    let children = directory::child_names(fd.as_fd())?;
     Ok(Some(Directory {
         name: name.to_owned(),
         fd,
@@ -118,7 +102,7 @@ fn check_directories(root_parent: BorrowedFd<'_>, stack: &[Directory]) -> io::Re
     Ok(())
 }
 
-fn remove_at(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -> io::Result<()> {
+pub(super) fn remove_at(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -> io::Result<()> {
     let mut stack: Vec<_> = visit(parent, name, recursive)?.into_iter().collect();
     while !stack.is_empty() {
         check_directories(parent, &stack)?;
@@ -130,7 +114,7 @@ fn remove_at(parent: BorrowedFd<'_>, name: &OsStr, recursive: bool) -> io::Resul
         } else {
             let finished = stack.pop().unwrap();
             let containing = stack.last().map_or(parent, |entry| entry.fd.as_fd());
-            unlink(containing, &finished.name, &finished.expected)?;
+            unlink_verified(containing, &finished.name, &finished.expected)?;
         }
     }
 

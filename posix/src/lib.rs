@@ -38,22 +38,48 @@ pub fn same_mount(parent_fs: &rustix::fs::StatFs, child_fs: &rustix::fs::StatFs)
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn open_same_mount_directory_component(
     parent: BorrowedFd<'_>,
     name: &OsStr,
 ) -> Result<OwnedFd> {
-    use rustix::fs::ResolveFlags;
     if name != "." && !is_child_basename(name.as_bytes()) {
         return Err(Errno::INVAL);
     }
+    open_same_mount(parent, name, directory_flags())
+}
+
+pub fn read_file_flags() -> OFlags {
+    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn open_same_mount_read_component(parent: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd> {
+    if !is_child_basename(name.as_bytes()) {
+        return Err(Errno::INVAL);
+    }
+    open_same_mount(parent, name, read_file_flags())
+}
+
+#[cfg(target_os = "linux")]
+fn open_same_mount(parent: BorrowedFd<'_>, name: &OsStr, flags: OFlags) -> Result<OwnedFd> {
+    use rustix::fs::ResolveFlags;
     rustix::fs::openat2(
         parent,
         name,
-        directory_flags(),
+        flags,
         Mode::empty(),
         ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV,
     )
+}
+
+#[cfg(target_os = "macos")]
+fn open_same_mount(parent: BorrowedFd<'_>, name: &OsStr, flags: OFlags) -> Result<OwnedFd> {
+    let child = rustix::fs::openat(parent, name, flags, Mode::empty())?;
+    if !same_mount(&rustix::fs::fstatfs(parent)?, &rustix::fs::fstatfs(&child)?) {
+        return Err(Errno::XDEV);
+    }
+    Ok(child)
 }
 
 pub fn create_staged_file(parent: BorrowedFd<'_>, name: &OsStr, access: OFlags) -> Result<OwnedFd> {

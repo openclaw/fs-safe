@@ -40,15 +40,7 @@ fn require_absent(parent: BorrowedFd<'_>, name: &OsStr) -> Result<(), Failure> {
 }
 
 fn same_directory(a: &Stat, b: &Stat) -> bool {
-    a.st_dev == b.st_dev
-        && a.st_ino == b.st_ino
-        && a.st_mode == b.st_mode
-        && a.st_size == b.st_size
-        && a.st_mtime == b.st_mtime
-        && a.st_mtime_nsec == b.st_mtime_nsec
-        && a.st_ctime == b.st_ctime
-        && a.st_ctime_nsec == b.st_ctime_nsec
-        && fs::FileType::from_raw_mode(a.st_mode).is_dir()
+    super::directory::same_snapshot(a, b) && fs::FileType::from_raw_mode(a.st_mode).is_dir()
 }
 
 fn remove_directory(parent: BorrowedFd<'_>, name: &str, held: &Stat) -> io::Result<()> {
@@ -66,10 +58,14 @@ fn remove_directory(parent: BorrowedFd<'_>, name: &str, held: &Stat) -> io::Resu
     Ok(())
 }
 
-fn create_directory(parent: BorrowedFd<'_>, target: &OsStr) -> io::Result<(String, OwnedFd)> {
+pub(super) fn create_directory(
+    parent: BorrowedFd<'_>,
+    target: &OsStr,
+    prefix: &str,
+) -> io::Result<(String, OwnedFd)> {
     for _ in 0..128 {
         let suffix = getrandom::u64().map_err(io::Error::other)? & 0xffff_ffff_ffff;
-        let name = format!(".openclaw-create-{suffix:012x}");
+        let name = format!("{prefix}{suffix:012x}");
         if OsStr::new(&name) == target {
             continue;
         }
@@ -205,7 +201,7 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
     write::require_stdin("create")?;
     require_absent(parent.as_fd(), name)?;
     let mut input = CreateInput(write::open_input()?);
-    let (stage, dir) = create_directory(parent.as_fd(), name)?;
+    let (stage, dir) = create_directory(parent.as_fd(), name, ".openclaw-create-")?;
     let mut identity = None;
     let mut published = false;
     let result = (|| -> Result<(), Failure> {
@@ -309,7 +305,7 @@ mod tests {
         }
         let dest = OsStr::new("report");
         for (bytes, collision) in [(b"first".as_slice(), false), (b"second".as_slice(), true)] {
-            let (name, dir) = create_directory(parent.as_fd(), dest).unwrap();
+            let (name, dir) = create_directory(parent.as_fd(), dest, ".openclaw-create-").unwrap();
             std::fs::write(root.0.join(&name).join(PAYLOAD), bytes).unwrap();
             let expected = stat(dir.as_fd(), PAYLOAD.as_ref()).unwrap();
             let mut published = false;
@@ -339,7 +335,7 @@ mod tests {
         let root = Fixture::new();
         let parent = File::open(&root.0).unwrap();
         let dest = OsStr::new("report");
-        let (stage, dir) = create_directory(parent.as_fd(), dest).unwrap();
+        let (stage, dir) = create_directory(parent.as_fd(), dest, ".openclaw-create-").unwrap();
         std::fs::write(root.0.join(&stage).join(PAYLOAD), b"complete").unwrap();
         let expected = stat(dir.as_fd(), PAYLOAD.as_ref()).unwrap();
         let mut filesystem = fs::fstatfs(&parent).unwrap();

@@ -76,7 +76,7 @@ Install the resulting `target/release/fs-safe-guest` executable in the guest.
 It runs without Node.js, Python, or the native addon.
 
 `fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
-and `operations` (currently `["read","readdir","mkdirp","write","create","copy","remove"]` on Linux and macOS). Pass
+and `operations` (currently `["read","readdir","mkdirp","write","create","copy","remove","rename"]` on Linux and macOS). Pass
 `fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
 The caller still owns root admission and process lifetime. A successful read
 writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
@@ -175,6 +175,37 @@ operation. macOS compares the filesystem identifiers of the parent and opened
 child directories. The v0.29.1 Python helper can descend into nested mounts.
 The caller still owns admission of the root and parent above the entry.
 
+Use `fs-safe-guest rename srcRoot srcParent srcBasename dstRoot dstParent dstBasename mkdir`
+to move or replace an entry. Set `mkdir` to `1` to create missing destination
+parents. A same-filesystem rename preserves the entry itself and syncs the
+destination and source parents. A successful command exits 0 with empty stdout.
+
+Only a cross-device rename error starts the copy-and-remove fallback. It
+stages a complete regular file, symlink or directory at the destination before
+replacing the destination. Regular files must have a single link and retain
+their source mode. A set-user-ID or set-group-ID file requires a stage with
+the same owner and group. If ownership differs or the filesystem clears the
+requested bits, the standalone move fails before publication. The v0.29.1
+Python helper offers no corresponding ownership check. Symlinks retain their
+literal link text. Copied directories retain the source mode subject to the
+guest umask. A read-only directory is
+staged under the destination parent and restored to its effective mode before
+the final rename. The helper never changes source permissions to obtain access.
+
+The standalone fallback applies the same mount boundary as recursive removal
+when opening source directories and regular files. It refuses a fallback whose
+source and destination already identify the same entry. Directory copying
+also refuses to descend into the move's own staging directory. These checks
+precede publication. The fallback records source identities before copying and
+checks them before removing the source, including top-level regular files and
+symlinks. The v0.29.1 Python helper applies its manifest
+checks to directory moves and can traverse nested mounts. The standalone guest
+syncs the published destination parent before removing the source, then syncs
+the source parent. If the destination sync fails, the source remains. The
+Python helper starts source cleanup before syncing either parent. A directory
+move does not sync every directory in the copied tree or provide a recursive
+crash transaction. Inspect both paths after a reported post-publication failure.
+
 ### Python source program
 
 Pass the source through `python3 -c` and arguments as literal argv elements.
@@ -254,9 +285,10 @@ descriptor. Reading a mode-000 source still requires sufficient OS privileges;
 the guest does not change source permissions to gain access. A permission error
 after publication preserves the source and published copy for reconciliation.
 Source changes can leave the published destination and some or all
-of the source. Regular-file and symlink move fallbacks unlink the source
-pathname after publication; they do not perform the directory manifest's
-identity checks. Directory cleanup also has check-to-unlink race windows.
+of the source. The Python guest unlinks regular-file and symlink sources
+after publication without applying the directory manifest's identity checks.
+The standalone guest checks the identities of all three source kinds before
+removal. Directory cleanup has check-to-unlink race windows.
 These mechanics do not promise content integrity against same-UID peers.
 
 ## Failure, cancellation, and budgets

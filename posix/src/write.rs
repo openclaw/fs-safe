@@ -45,7 +45,7 @@ fn create_stage(
     ))
 }
 
-fn matches_file(parent: BorrowedFd<'_>, name: &OsStr, pin: &File) -> io::Result<bool> {
+pub(super) fn matches_file(parent: BorrowedFd<'_>, name: &OsStr, pin: &File) -> io::Result<bool> {
     let held = fs::fstat(pin).map_err(|error| {
         io::Error::other(format!(
             "could not identify the retained staged file: {error}"
@@ -118,25 +118,35 @@ pub(super) fn replace(
     stage_prefix: &str,
     fill: impl FnOnce(File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (stage, pin) = create_stage(parent.as_fd(), name, stage_prefix)?;
+    let pin = publish(parent.as_fd(), name, stage_prefix, fill)?;
+    settle_replacement(parent, name, pin)
+}
+
+pub(super) fn publish(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    stage_prefix: &str,
+    fill: impl FnOnce(File) -> io::Result<()>,
+) -> io::Result<File> {
+    let (stage, pin) = create_stage(parent, name, stage_prefix)?;
     let published = (|| -> io::Result<()> {
         fill(pin.try_clone()?)?;
-        if !stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
+        if !stage_matches(parent, stage.as_ref(), &pin)? {
             return Err(io::Error::other("staged file changed before publication"));
         }
-        fs::renameat(&parent, stage.as_str(), &parent, name)?;
+        fs::renameat(parent, stage.as_str(), parent, name)?;
         Ok(())
     })();
     if let Err(error) = published {
-        if stage_matches(parent.as_fd(), stage.as_ref(), &pin)? {
-            match fs::unlinkat(&parent, stage.as_str(), AtFlags::empty()) {
+        if stage_matches(parent, stage.as_ref(), &pin)? {
+            match fs::unlinkat(parent, stage.as_str(), AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(error) => return Err(error.into()),
             }
         }
         return Err(error);
     }
-    settle_replacement(parent, name, pin)
+    Ok(pin)
 }
 
 fn settle_replacement(parent: OwnedFd, name: &OsStr, pin: File) -> io::Result<()> {
