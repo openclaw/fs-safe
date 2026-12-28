@@ -490,7 +490,7 @@ pub(crate) fn create_exclusive_target(root_fd: i32, rel_path: &str) -> NativeRes
 }
 
 pub(crate) fn validate_child_basename(name: &str) -> NativeResult<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+    if !fs_safe_posix::is_child_basename(name.as_bytes()) {
         return Err(native_error(
             "EINVAL",
             "staging requires one direct-child basename",
@@ -652,13 +652,10 @@ pub(crate) fn open_cleanup_directory(_parent_fd: i32, _name: &CStr) -> NativeRes
 
 #[cfg(target_os = "macos")]
 pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResult<OwnedFd> {
-    let child = rustix::fs::openat(
-        borrowed(parent_fd),
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| os_error(error, "open owned cleanup child"))?;
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(name.to_bytes());
+    let child = fs_safe_posix::open_directory_component(borrowed(parent_fd), name)
+        .map_err(|error| os_error(error, "open owned cleanup child"))?;
     let parent_fs = rustix::fs::fstatfs(borrowed(parent_fd))
         .map_err(|error| os_error(error, "inspect owned cleanup parent mount"))?;
     let child_fs = rustix::fs::fstatfs(child.as_fd())
