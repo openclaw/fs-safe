@@ -147,8 +147,16 @@ fn link_payload(
     parent: BorrowedFd<'_>,
     name: &OsStr,
     expected: &Stat,
+    filesystem: &fs::StatFs,
     published: &mut bool,
 ) -> Result<(), Failure> {
+    // On NFS-backed 9p, unlink can leave the destination with a second link.
+    if fs_safe_posix::is_9p_filesystem(filesystem) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "exclusive create requires atomic no-replace rename on 9p. Use a destination filesystem that supports it",
+        ).into());
+    }
     verify(dir, PAYLOAD.as_ref(), expected, Some(1))?;
     match fs::linkat(dir, PAYLOAD, parent, name, AtFlags::empty()) {
         Ok(()) => *published = true,
@@ -178,7 +186,8 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
         .map_err(io::Error::from)?
         .st_mode;
     if fs::FileType::from_raw_mode(input_mode).is_dir() {
-        return Err(io::Error::from(Errno::ISDIR).into());
+        let error = io::Error::from(Errno::ISDIR);
+        return Err(io::Error::new(error.kind(), format!("invalid create stdin: {error}")).into());
     }
     let parent = write::open_parent(root, path, name, mkdir)?;
     // The released dispatcher requires the stream object before calling create.
@@ -204,7 +213,15 @@ pub(super) fn run(root: &OsStr, path: &OsStr, name: &OsStr, mkdir: bool) -> Resu
             Err(Errno::EXIST) => return Err(Failure::Exists),
             #[cfg(target_os = "linux")]
             Err(error) if fs_safe_posix::no_replace_unsupported(error) => {
-                link_payload(dir.as_fd(), parent.as_fd(), name, expected, &mut published)?;
+                let filesystem = fs::fstatfs(&parent).map_err(io::Error::from)?;
+                link_payload(
+                    dir.as_fd(),
+                    parent.as_fd(),
+                    name,
+                    expected,
+                    &filesystem,
+                    &mut published,
+                )?;
             }
             Err(error) => return Err(io::Error::from(error).into()),
         }
@@ -280,13 +297,24 @@ mod tests {
     fn checked_link_fallback_publishes_once_and_leaves_an_existing_file_in_place() {
         let root = Fixture::new();
         let parent = File::open(&root.0).unwrap();
+        let filesystem = fs::fstatfs(&parent).unwrap();
+        if fs_safe_posix::is_9p_filesystem(&filesystem) {
+            return;
+        }
         let dest = OsStr::new("report");
         for (bytes, collision) in [(b"first".as_slice(), false), (b"second".as_slice(), true)] {
             let (name, dir) = create_directory(parent.as_fd(), dest).unwrap();
             std::fs::write(root.0.join(&name).join(PAYLOAD), bytes).unwrap();
             let expected = stat(dir.as_fd(), PAYLOAD.as_ref()).unwrap();
             let mut published = false;
-            let result = link_payload(dir.as_fd(), parent.as_fd(), dest, &expected, &mut published);
+            let result = link_payload(
+                dir.as_fd(),
+                parent.as_fd(),
+                dest,
+                &expected,
+                &filesystem,
+                &mut published,
+            );
             assert_eq!(published, !collision);
             if collision {
                 assert!(matches!(result, Err(Failure::Exists)));
@@ -297,5 +325,35 @@ mod tests {
             assert_eq!(std::fs::read(root.0.join(dest)).unwrap(), b"first");
             assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 1);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unsupported_rename_on_9p_leaves_the_destination_absent() {
+        let root = Fixture::new();
+        let parent = File::open(&root.0).unwrap();
+        let dest = OsStr::new("report");
+        let (stage, dir) = create_directory(parent.as_fd(), dest).unwrap();
+        std::fs::write(root.0.join(&stage).join(PAYLOAD), b"complete").unwrap();
+        let expected = stat(dir.as_fd(), PAYLOAD.as_ref()).unwrap();
+        let mut filesystem = fs::fstatfs(&parent).unwrap();
+        filesystem.f_type = 0x0102_1997;
+        let mut published = false;
+        let result = link_payload(
+            dir.as_fd(),
+            parent.as_fd(),
+            dest,
+            &expected,
+            &filesystem,
+            &mut published,
+        );
+        assert!(
+            matches!(result, Err(Failure::Other(error)) if error.kind() == io::ErrorKind::Unsupported
+            && error.to_string().contains("requires atomic no-replace rename on 9p"))
+        );
+        assert!(!published && !root.0.join(dest).exists());
+        assert_eq!(stat(dir.as_fd(), PAYLOAD.as_ref()).unwrap().st_nlink, 1);
+        cleanup(parent.as_fd(), &stage, dir, Some(&expected)).unwrap();
+        assert_eq!(std::fs::read_dir(&root.0).unwrap().count(), 0);
     }
 }

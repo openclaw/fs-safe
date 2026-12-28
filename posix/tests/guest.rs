@@ -421,7 +421,7 @@ mod unix {
             .stdin(fs::File::open(root).unwrap())
             .output()
             .unwrap();
-        assert!(!result.stderr.is_empty());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("invalid create stdin"));
         assert!(!String::from_utf8_lossy(&result.stderr).contains("destination was created"));
         expect_error(result, 1);
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);

@@ -133,7 +133,11 @@ If the payload exceeds the process file-size limit, create reports an error
 and removes the partial stage.
 If an error occurs after publication, check the destination before retrying.
 On Linux, when the filesystem rejects the no-replace rename capability, create
-uses the checked regular-file link fallback described above.
+checks the admitted destination's filesystem type. On 9p it returns exit 1
+before publishing, because an NFS-backed 9p mount can retain a second link
+after staging cleanup. Use a destination that supports atomic no-replace
+rename. Other Linux filesystems use the checked regular-file link fallback
+described above.
 
 ### Python source program
 

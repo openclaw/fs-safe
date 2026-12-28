@@ -51,3 +51,8 @@ pub fn no_replace_unsupported(error: Errno) -> bool {
         || error == Errno::NOTSUP
         || error == Errno::OPNOTSUPP
 }
+
+#[cfg(target_os = "linux")]
+pub fn is_9p_filesystem(info: &rustix::fs::StatFs) -> bool {
+    info.f_type == 0x0102_1997
+}
