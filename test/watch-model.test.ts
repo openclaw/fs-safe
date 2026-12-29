@@ -5,7 +5,7 @@ import { root } from "../src/root.js";
 import { watch } from "../src/watch.js";
 import { watchBinding } from "../src/watch-native.js";
 import { sequences } from "../scripts/watch-stress/model-operations.mjs";
-import { runTransitions } from "../scripts/watch-stress/model-transitions.mjs";
+import { recordNativeLoss, runTransitions } from "../scripts/watch-stress/model-transitions.mjs";
 import { runSequence } from "../scripts/watch-stress/model.mjs";
 
 it.each([1, 42, 702])("keeps an invalidation-only cache coherent (poll seed %i)", async seed => {
@@ -83,8 +83,12 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
   expect(passes).toBe(4); // Count from creation, excluding filesystem-dependent setup.
 }, 30_000);
 
-it.each(["normal", "leak", "late content", "spurious overflow"])("checks an independent subscription through retirement (%s)", async scenario => {
-  let retired = false, leak: (() => void) | undefined;
+it.each(["normal", "leak", "late content", "spurious overflow", "backend loss", "lost recreation"])("checks an independent subscription through retirement (%s)", async scenario => {
+  let directory = "", retired = false, leak: (() => void) | undefined;
+  const observedRoot: typeof root = async (name, defaults) => {
+    directory = await fs.realpath(name);
+    return root(name, defaults);
+  };
   const observed: string[] = [];
   const observe: typeof watch = (capability, options) => {
     const scope = options.scopes[0];
@@ -95,7 +99,19 @@ it.each(["normal", "leak", "late content", "spurious overflow"])("checks an inde
         if (event.changes) {
           observed.push(retired ? "after" : "before");
           if (scenario === "late content") return content();
-          if (scenario === "spurious overflow") return options.onInvalidate({ reason: "overflow" });
+          if (scenario === "spurious overflow") {
+            options.onInvalidate({ reason: "overflow" });
+            // A later loss cannot explain an earlier undetailed callback.
+            recordNativeLoss(directory, "reconciled");
+            return;
+          }
+          if (scenario === "backend loss" || scenario === "lost recreation") {
+            if (observed.length === 1) {
+              recordNativeLoss(directory, "reconciled");
+              return options.onInvalidate({ reason: "overflow" });
+            }
+            if (scenario === "lost recreation") return;
+          }
         }
         options.onInvalidate(event);
       } });
@@ -109,10 +125,12 @@ it.each(["normal", "leak", "late content", "spurious overflow"])("checks an inde
       }
     } };
   };
-  const result = runTransitions({ root, watch: observe }, 264, { mode: "poll" });
-  if (scenario === "normal") {
+  const result = runTransitions({ root: observedRoot, watch: observe }, 264, { mode: "poll" });
+  if (scenario === "normal" || scenario === "backend loss") {
     await expect(result).resolves.toMatchObject({ overflows: 0 });
-    expect(observed).toEqual(["after"]);
+    expect(observed).toEqual(scenario === "normal" ? ["after"] : ["after", "after"]);
+  } else if (scenario === "lost recreation") {
+    await expect(result).rejects.toThrow("second subscription missed recreation");
   } else {
     await expect(result).rejects.toThrow(scenario === "leak" ? "cross-subscription invalidation" : "second subscription missed deletion");
   }

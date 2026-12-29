@@ -7,10 +7,10 @@ import { createRenameWriter } from "./rename-writer.mjs";
 
 const lossObservers = new Map();
 export function recordNativeLoss(root, phase) {
-  if (phase === "received") {
-    const observer = lossObservers.get(root);
-    if (observer) observer.losses++;
-  }
+  const observer = lossObservers.get(root);
+  if (!observer) return;
+  if (phase === "received") observer.losses++;
+  if (phase === "reconciled") observer.reconciled++;
 }
 
 // Native-only diagnosis separates transport latency from the bounded guarded
@@ -21,7 +21,7 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
   const steady = path.join("other", "steady");
   const writer = createRenameWriter();
   let canonical, failure;
-  const native = { losses: 0 }, opaqueNames = [];
+  const native = { losses: 0, reconciled: 0 }, opaqueNames = [];
   const owners = new Set(), events = [], health = [];
   const observed = new Set(), expected = new Map(), cache = new Map();
   let stage = "setup", pending = false, callbackError, owner, checks = 0;
@@ -121,7 +121,7 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     await checkpoint("missing baseline");
     const unrelated = [];
     const other = watch(capability, { mode, scopes: [{ path: steady, kind: "entry" }], intervalMs: 60_000,
-      onInvalidate: event => { unrelated.push(event); } });
+      onInvalidate: event => { unrelated.push({ ...event, reconciled: native.reconciled }); } });
     owners.add(other); await other.ready;
     const baseline = unrelated.shift();
     assert.equal(baseline?.reason, "reconcile", "missing second subscription baseline");
@@ -197,22 +197,34 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
       await fs.unlink(bad);
       checks++;
     }
+    // Join the last primary owner before attributing Root-wide loss to the survivor.
+    await owner.close(); owners.delete(owner);
     if (mode === "poll") await other.reconcile();
     await delay(100);
     assert.equal(other.health().failure, undefined, "other subscription failed closed");
     assert.ok(["ready", "reconciling"].includes(other.health().state), "other subscription stopped");
     assert.deepEqual(unrelated, [], "cross-subscription invalidation");
     stage = "second subscription deletion";
-    const lossesBefore = native.losses;
+    const lossesBefore = native.reconciled;
     await fs.unlink(full(steady));
-    // A late content hint cannot stand in for deletion. Only a fresh transport
-    // loss can legitimately replace the structural detail with an overflow.
-    const deleted = () => unrelated.some(event =>
-      event.reason === "overflow" ? native.losses > lossesBefore :
-        event.changes?.some(change => change.path === steady && change.type === "structural"));
-    for (let pass = 0; pass < passes && !deleted(); pass++) await advance(other);
-    assert.equal(other.health().failure, undefined, stage);
-    assert.ok(deleted(), "second subscription missed deletion");
+    async function structuralChange(since) {
+      for (let pass = 0; pass < passes; pass++) {
+        await advance(other);
+        assert.equal(other.health().failure, undefined, stage);
+        if (unrelated.slice(since).some(event => event.changes?.some(change =>
+          change.path === steady && change.type === "structural"))) return true;
+      }
+      return false;
+    }
+    if (!await structuralChange(0)) {
+      // Watch publishes loss immediately after updating its guarded snapshot.
+      // Require a fresh structural change to prove it observed the missing file.
+      assert.ok(unrelated.some(event => event.reason === "overflow" && event.reconciled > lossesBefore), "second subscription missed deletion");
+      stage = "second subscription recreation";
+      const since = unrelated.length;
+      await fs.writeFile(full(steady), "recreated", { flag: "wx" });
+      assert.ok(await structuralChange(since), "second subscription missed recreation");
+    }
     checks++;
     assert.equal(health.some(value => value.state === "unavailable"), features.undecodable);
     return { checks, features, maxPendingPaths, invalidations: events.length, overflows: events.filter(event => event.reason === "overflow").length, ...writer.metrics };
