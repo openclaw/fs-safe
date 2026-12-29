@@ -10,6 +10,7 @@ export default {
     include: [
       "test/pipe.test.ts",
       "test/realpath.test.ts",
+      "test/regular-file-append-encoding.test.ts",
       "test/root-read-responsive.test.ts",
       "test/root-read-admission-order.test.ts",
       "test/root-read-final-fence.test.ts",
