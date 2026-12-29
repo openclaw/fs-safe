@@ -18,8 +18,17 @@ expect_status() {
   test ! -s output
 }
 
-"$guest" capabilities
-printf '\000'
+capabilities=$("$guest" capabilities)
+printf '%s\000' "$capabilities"
+shift 3
+for legacy in "$@"; do
+  if [ "$capabilities" = "$legacy" ]; then
+    printf '\000'
+    sha256sum "$guest" | cut -d' ' -f1
+    exit 0
+  fi
+done
+
 "$guest" mkdirp /work/root nested
 printf 'created\000\377\n' >initial
 "$guest" create /work/root nested item 0 <initial
