@@ -38,6 +38,7 @@ const result = execFileSync("docker", ["run", "--rm", "-i", "--network=none", "-
 const [capabilities, listing, installedElfSha256] = result.trim().split("\0");
 const { protocolVersion, operations } = JSON.parse(capabilities);
 assert.equal(protocolVersion, 1);
+assert(Array.isArray(operations), "expected an array of guest operations");
 for (const name of ["read", "readdir", "mkdirp", "write", "create", "copy", "remove"]) {
   assert(operations.includes(name), `missing guest operation: ${name}`);
 }
