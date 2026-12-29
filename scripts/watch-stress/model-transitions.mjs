@@ -10,7 +10,7 @@ export function recordNativeLoss(root, phase) {
   const observer = lossObservers.get(root);
   if (!observer) return;
   if (phase === "received") observer.losses++;
-  if (phase === "reconciled") observer.reconciled++;
+  if (phase === "reconciled") observer.reconciled = true;
 }
 
 // Native-only diagnosis separates transport latency from the bounded guarded
@@ -21,7 +21,7 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
   const steady = path.join("other", "steady");
   const writer = createRenameWriter();
   let canonical, failure;
-  const native = { losses: 0, reconciled: 0 }, opaqueNames = [];
+  const native = { losses: 0, reconciled: false }, opaqueNames = [];
   const owners = new Set(), events = [], health = [];
   const observed = new Set(), expected = new Map(), cache = new Map();
   let stage = "setup", pending = false, callbackError, owner, checks = 0;
@@ -99,6 +99,8 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
         exclude: entry => excluded(entry.path),
         onHealth: value => { health.push(value); },
         onInvalidate: event => {
+          // The reconciled loss hook runs immediately before the affected callback.
+          native.reconciled = false;
           try {
             if (event.reason === "overflow") {
               const differences = new Set([...cache.keys(), ...expected.keys()].filter(name => cache.get(name) !== expected.get(name))).size;
@@ -120,8 +122,13 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     await subscribe().ready;
     await checkpoint("missing baseline");
     const unrelated = [];
+    let confirmedLosses = 0;
     const other = watch(capability, { mode, scopes: [{ path: steady, kind: "entry" }], intervalMs: 60_000,
-      onInvalidate: event => { unrelated.push({ ...event, reconciled: native.reconciled }); } });
+      onInvalidate: event => {
+        if (native.reconciled && event.reason === "overflow") confirmedLosses++;
+        else unrelated.push(event);
+        native.reconciled = false;
+      } });
     owners.add(other); await other.ready;
     const baseline = unrelated.shift();
     assert.equal(baseline?.reason, "reconcile", "missing second subscription baseline");
@@ -205,7 +212,7 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     assert.ok(["ready", "reconciling"].includes(other.health().state), "other subscription stopped");
     assert.deepEqual(unrelated, [], "cross-subscription invalidation");
     stage = "second subscription deletion";
-    const lossesBefore = native.reconciled;
+    const lossesBefore = confirmedLosses;
     await fs.unlink(full(steady));
     async function structuralChange(since) {
       for (let pass = 0; pass < passes; pass++) {
@@ -217,14 +224,17 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
       return false;
     }
     if (!await structuralChange(0)) {
-      // Watch publishes loss immediately after updating its guarded snapshot.
-      // Require a fresh structural change to prove it observed the missing file.
-      assert.ok(unrelated.some(event => event.reason === "overflow" && event.reconciled > lossesBefore), "second subscription missed deletion");
+      // A coarse notice cannot identify a snapshot. Prove the survivor is
+      // still delivering changes with a separate operation after the loss.
+      assert.ok(confirmedLosses > lossesBefore, "second subscription missed deletion");
       stage = "second subscription recreation";
       const since = unrelated.length;
       await fs.writeFile(full(steady), "recreated", { flag: "wx" });
       assert.ok(await structuralChange(since), "second subscription missed recreation");
     }
+    await other.close(); owners.delete(other);
+    assert.ok(unrelated.every(event => event.changes?.length && event.changes.every(change =>
+      change.path === steady)), "second subscription received unrelated change");
     checks++;
     assert.equal(health.some(value => value.state === "unavailable"), features.undecodable);
     return { checks, features, maxPendingPaths, invalidations: events.length, overflows: events.filter(event => event.reason === "overflow").length, ...writer.metrics };
