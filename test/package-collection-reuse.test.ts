@@ -134,20 +134,21 @@ it("keeps actual Git source identity clean when producing and restoring the work
     }
     return bundle;
   };
-  const verify = (bundle: string, root: string) => verifyPackedInput({ directory: bundle,
-    rootPkg, hostPkg: nativePkg, source: packageProofSource(root), host });
+  const verify = (bundle: string, root: string, expected = actualSource) => {
+    const source = packageProofSource(root);
+    expect(source).toEqual(expected);
+    return verifyPackedInput({ directory: bundle, rootPkg, hostPkg: nativePkg, source, host });
+  };
   const producerBundle = await restoreBundle(producerRoot, output!);
-  expect(packageProofSource(producerRoot)).toEqual(actualSource);
   await expect(verify(producerBundle, producerRoot)).resolves.toEqual(input.manifest);
   git(directory, ["clone", "--local", "--no-hardlinks", producerRoot, consumerRoot]);
   expect(packageProofSource(consumerRoot)).toEqual(actualSource);
   const consumerBundle = await restoreBundle(consumerRoot, restored!);
-  expect(packageProofSource(consumerRoot)).toEqual(actualSource);
   await expect(verify(consumerBundle, consumerRoot)).resolves.toEqual(input.manifest);
 
   await writeFile(join(consumerRoot, "unknown-output.json"), "{}\n");
-  expect(packageProofSource(consumerRoot)).toEqual({ ...actualSource, dirty: true });
-  await expect(verify(consumerBundle, consumerRoot)).rejects.toThrow("clean source checkout");
+  await expect(verify(consumerBundle, consumerRoot, { ...actualSource, dirty: true }))
+    .rejects.toThrow("clean source checkout");
 });
 
 it.each(["commit", "tree", "dirty"] as const)("rejects a different or dirty consumer %s", async key => {
