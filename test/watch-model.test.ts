@@ -82,3 +82,41 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
     .rejects.toThrow("lost invalidation: missing descendant plus sibling churn");
   expect(passes).toBe(4); // Count from creation, excluding filesystem-dependent setup.
 }, 30_000);
+
+it.each(["delay", "leak", "drop"])("isolates a second subscription through retirement (%s)", async scenario => {
+  let retire: (() => void) | undefined, retired = false, delivered = 0;
+  const observe: typeof watch = (capability, options) => {
+    const scope = options.scopes[0];
+    if (scope?.kind === "entry") {
+      const notify = options.onInvalidate;
+      if (scenario === "leak") {
+        retire = () => notify({ reason: "event", changes: [{ path: scope.path, type: "content" }] });
+      }
+      return watch(capability, { ...options, onInvalidate(event) {
+        if (!event.changes) return notify(event);
+        if (scenario === "drop") return;
+        if (!retired && scenario === "delay") {
+          retire = () => notify(event);
+          return;
+        }
+        delivered++;
+        notify(event);
+      } });
+    }
+    const owner = watch(capability, options);
+    return { ...owner, async close() {
+      await owner.close();
+      if (!retired) {
+        retired = true;
+        retire?.();
+      }
+    } };
+  };
+  const result = runTransitions({ root, watch: observe }, 264, { mode: "poll" });
+  if (scenario === "delay") {
+    await expect(result).resolves.toMatchObject({ overflows: 0 });
+    expect(delivered).toBeGreaterThan(0);
+  } else {
+    await expect(result).rejects.toThrow(scenario === "leak" ? "cross-subscription invalidation" : "second subscription lost its own write");
+  }
+}, 30_000);

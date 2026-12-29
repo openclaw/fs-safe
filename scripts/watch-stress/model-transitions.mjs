@@ -18,6 +18,7 @@ export function recordNativeLoss(root, phase) {
 export async function runTransitions({ root, watch }, seed, { mode, maxPendingPaths = 2 + seed % 7, nativeOnly = false, passes = nativeOnly && mode === "events" ? 400 : 4 } = {}) {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "watch-transitions-"));
   const full = name => path.join(temporary, name);
+  const steady = path.join("other", "steady");
   const writer = createRenameWriter();
   let canonical, failure;
   const native = { losses: 0 }, opaqueNames = [];
@@ -30,7 +31,7 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     lossObservers.set(canonical, native);
     await fs.mkdir(full("anchor"));
     await fs.mkdir(full("other"));
-    await fs.writeFile(full("other/steady"), "unchanged");
+    await fs.writeFile(full(steady), "unchanged");
     await fs.writeFile(full("anchor/Caf\u00e9"), "probe");
     const probe = await fs.stat(full("anchor/Caf\u00e9"), { bigint: true });
     for (const [feature, name] of [["caseAlias", "anchor/CAF\u00c9"], ["normalizationAlias", "anchor/Cafe\u0301"]]) {
@@ -117,12 +118,12 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     await subscribe().ready;
     await checkpoint("missing baseline");
     const unrelated = [];
-    const other = watch(capability, { mode, scopes: [{ path: path.join("other", "steady"), kind: "entry" }], intervalMs: 60_000,
+    const other = watch(capability, { mode, scopes: [{ path: steady, kind: "entry" }], intervalMs: 60_000,
       onInvalidate: event => { unrelated.push(event); } });
     owners.add(other); await other.ready;
-    await fs.writeFile(full("other/steady"), "drain setup activity");
-    for (let pass = 0; pass < 8; pass++) { await delay(25); if (mode === "poll") await other.reconcile(); }
-    unrelated.length = 0;
+    const baseline = unrelated.shift();
+    assert.equal(baseline?.reason, "reconcile", "missing second subscription baseline");
+    assert.equal(baseline.changes, undefined);
     const churn = async () => {
       for (let i = 0; i < 12 + seed % 13; i++) {
         const sibling = full(`anchor/sibling-${i}`);
@@ -199,6 +200,10 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     assert.equal(other.health().failure, undefined, "other subscription failed closed");
     assert.ok(["ready", "reconciling"].includes(other.health().state), "other subscription stopped");
     assert.deepEqual(unrelated, [], "cross-subscription invalidation");
+    await fs.writeFile(full(steady), "still observed");
+    await other.reconcile();
+    assert.ok(unrelated.some(event => event.changes?.some(change => change.path === steady)), "second subscription lost its own write");
+    checks++;
     assert.equal(health.some(value => value.state === "unavailable"), features.undecodable);
     return { checks, features, maxPendingPaths, invalidations: events.length, overflows: events.filter(event => event.reason === "overflow").length, ...writer.metrics };
   } catch (cause) {
