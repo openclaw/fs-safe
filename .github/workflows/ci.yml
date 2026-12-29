@@ -772,15 +772,30 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: guest-source
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
+      - name: Select heads with the seven-operation guest
+        if: github.event_name == 'pull_request'
+        id: guest_scope
+        working-directory: guest-source
+        run: |
+          if git merge-base --is-ancestor c0eb9d76949a5ed59cc819c24bae82d7794d6e71 HEAD; then
+            echo 'eligible=true' >> "$GITHUB_OUTPUT"
+          else
+            test "$?" -eq 1
+            echo 'This PR head predates the seven-operation guest. Its existing GNU binding checks still apply.'
+          fi
+
       - name: Package and test the detached Linux guest
+        if: github.event_name != 'pull_request' || steps.guest_scope.outputs.eligible == 'true'
         working-directory: guest-source
         env:
           FS_SAFE_EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: node scripts/qualify-linux-guest.mjs ${{ matrix.target }}
+        run: node ../scripts/qualify-linux-guest.mjs ${{ matrix.target }}
 
       - name: Upload tested standalone guest candidate
+        if: github.event_name != 'pull_request' || steps.guest_scope.outputs.eligible == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fs-safe-guest-${{ matrix.target }}-${{ github.event.pull_request.head.sha || github.sha }}-attempt-${{ github.run_attempt }}

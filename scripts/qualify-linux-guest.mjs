@@ -35,12 +35,13 @@ const result = execFileSync("docker", ["run", "--rm", "-i", "--network=none", "-
   input: readFileSync(new URL("./test-detached-linux-guest.sh", import.meta.url)),
   stdio: ["pipe", "pipe", "inherit"], encoding: "utf8",
 });
-const [capabilities, installedElfSha256] = result.trim().split("\n");
+const [capabilities, listing, installedElfSha256] = result.trim().split("\0");
 const { protocolVersion, operations } = JSON.parse(capabilities);
 assert.equal(protocolVersion, 1);
 for (const name of ["read", "readdir", "mkdirp", "write", "create", "copy", "remove"]) {
   assert(operations.includes(name), `missing guest operation: ${name}`);
 }
+assert.deepEqual(JSON.parse(listing), [{ name: "item", isDirectory: false, isFile: true }]);
 assert.equal(installedElfSha256, elfSha256);
 const receipt = {
   repository: process.env.GITHUB_REPOSITORY, run: process.env.GITHUB_RUN_ID,

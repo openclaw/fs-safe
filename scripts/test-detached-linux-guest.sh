@@ -19,6 +19,7 @@ expect_status() {
 }
 
 "$guest" capabilities
+printf '\000'
 "$guest" mkdirp /work/root nested
 printf 'created\000\377\n' >initial
 "$guest" create /work/root nested item 0 <initial
@@ -29,9 +30,8 @@ printf 'rewritten\377\000\n' >expected
 "$guest" read /work/root nested item "$(wc -c <expected)" >output
 cmp expected output
 expect_status 27 "$guest" read /work/root nested item 1
-"$guest" readdir /work/root nested >output
-printf '[{"name": "item", "isDirectory": false, "isFile": true}]\n' >listing
-cmp listing output
+"$guest" readdir /work/root nested
+printf '\000'
 "$guest" copy /work/root nested item /work/root . copy 0
 cmp expected root/copy
 "$guest" remove /work/root . copy 0 0
