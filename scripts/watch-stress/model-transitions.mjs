@@ -226,15 +226,17 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
       }
       return false;
     }
+    const deleted = await structuralChange(steady, 0);
     let recoveryStart = Infinity;
-    if (!await structuralChange(steady, 0)) {
-      assert.ok(confirmedLosses > lossesBefore, "second subscription missed deletion");
+    if (confirmedLosses > lossesBefore) {
       // A late deletion hint can still describe steady. Only a fresh change
       // under a previously untouched parent proves delivery after that loss.
       stage = "second subscription recovery";
       recoveryStart = unrelated.length;
       await fs.writeFile(full(recovery), "probe", { flag: "wx" });
       assert.ok(await structuralChange(recovery, recoveryStart), "second subscription missed recovery");
+    } else {
+      assert.ok(deleted, "second subscription missed deletion");
     }
     await other.close(); owners.delete(other);
     assert.equal(other.health().failure, undefined, stage);

@@ -85,7 +85,7 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
 
 it.each([
   "normal", "leak", "late content", "spurious overflow", "shared overflow", "detailed loss",
-  "backend loss", "lost recovery", "delayed deletion", "delayed deletion with recovery", "late leak",
+  "backend loss", "lost recovery", "loss then hint", "delayed deletion", "delayed deletion with recovery", "late leak",
 ])("checks an independent subscription through retirement (%s)", async scenario => {
   let directory = "", primaryCloses = 0, leak: (() => void) | undefined;
   const observedRoot: typeof root = async (name, defaults) => {
@@ -114,13 +114,16 @@ it.each([
             return;
           }
           const delayed = scenario === "delayed deletion" || scenario === "delayed deletion with recovery";
-          if (scenario === "backend loss" || scenario === "lost recovery" || delayed) {
+          const earlyHint = scenario === "loss then hint";
+          if (scenario === "backend loss" || scenario === "lost recovery" || delayed || earlyHint) {
             if (observed.length === 1) {
               recordNativeLoss(directory, "reconciled");
-              return options.onInvalidate({ reason: "overflow" });
+              options.onInvalidate({ reason: "overflow" });
+              if (earlyHint) options.onInvalidate(event);
+              return;
             }
             if (delayed) options.onInvalidate({ reason: "event", changes: [{ path: scope.path, type: "structural" }] });
-            if (scenario === "lost recovery" || scenario === "delayed deletion") return;
+            if (earlyHint || scenario === "lost recovery" || scenario === "delayed deletion") return;
           }
         }
         options.onInvalidate(event);
@@ -145,7 +148,7 @@ it.each([
     expect(observed).toEqual(recovered ? ["after", "after"] : ["after"]);
   } else if (scenario === "late leak") {
     await expect(result).rejects.toThrow("second subscription received unrelated change");
-  } else if (scenario === "lost recovery" || scenario === "delayed deletion") {
+  } else if (scenario === "lost recovery" || scenario === "delayed deletion" || scenario === "loss then hint") {
     await expect(result).rejects.toThrow("second subscription missed recovery");
   } else if (scenario === "leak" || scenario === "detailed loss") {
     await expect(result).rejects.toThrow("cross-subscription invalidation");
