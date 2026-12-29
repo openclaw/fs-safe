@@ -83,24 +83,20 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
   expect(passes).toBe(4); // Count from creation, excluding filesystem-dependent setup.
 }, 30_000);
 
-it.each(["delay", "leak", "drop"])("isolates a second subscription through retirement (%s)", async scenario => {
-  let retire: (() => void) | undefined, retired = false, delivered = 0;
+it.each(["normal", "leak", "late content"])("checks an independent subscription through retirement (%s)", async scenario => {
+  let retired = false, leak: (() => void) | undefined;
+  const observed: string[] = [];
   const observe: typeof watch = (capability, options) => {
     const scope = options.scopes[0];
     if (scope?.kind === "entry") {
-      const notify = options.onInvalidate;
-      if (scenario === "leak") {
-        retire = () => notify({ reason: "event", changes: [{ path: scope.path, type: "content" }] });
-      }
+      const content = () => options.onInvalidate({ reason: "event", changes: [{ path: scope.path, type: "content" }] });
+      if (scenario === "leak") leak = content;
       return watch(capability, { ...options, onInvalidate(event) {
-        if (!event.changes) return notify(event);
-        if (scenario === "drop") return;
-        if (!retired && scenario === "delay") {
-          retire = () => notify(event);
-          return;
+        if (event.changes) {
+          observed.push(retired ? "after" : "before");
+          if (scenario === "late content") return content();
         }
-        delivered++;
-        notify(event);
+        options.onInvalidate(event);
       } });
     }
     const owner = watch(capability, options);
@@ -108,15 +104,15 @@ it.each(["delay", "leak", "drop"])("isolates a second subscription through retir
       await owner.close();
       if (!retired) {
         retired = true;
-        retire?.();
+        leak?.();
       }
     } };
   };
   const result = runTransitions({ root, watch: observe }, 264, { mode: "poll" });
-  if (scenario === "delay") {
+  if (scenario === "normal") {
     await expect(result).resolves.toMatchObject({ overflows: 0 });
-    expect(delivered).toBeGreaterThan(0);
+    expect(observed).toEqual(["after"]);
   } else {
-    await expect(result).rejects.toThrow(scenario === "leak" ? "cross-subscription invalidation" : "second subscription lost its own write");
+    await expect(result).rejects.toThrow(scenario === "leak" ? "cross-subscription invalidation" : "second subscription missed deletion");
   }
 }, 30_000);

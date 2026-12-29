@@ -200,9 +200,9 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     assert.equal(other.health().failure, undefined, "other subscription failed closed");
     assert.ok(["ready", "reconciling"].includes(other.health().state), "other subscription stopped");
     assert.deepEqual(unrelated, [], "cross-subscription invalidation");
-    await fs.writeFile(full(steady), "still observed");
+    await fs.unlink(full(steady));
     await other.reconcile();
-    assert.ok(unrelated.some(event => event.changes?.some(change => change.path === steady)), "second subscription lost its own write");
+    assert.ok(unrelated.some(event => event.changes?.some(change => change.path === steady && change.type === "structural")), "second subscription missed deletion");
     checks++;
     assert.equal(health.some(value => value.state === "unavailable"), features.undecodable);
     return { checks, features, maxPendingPaths, invalidations: events.length, overflows: events.filter(event => event.reason === "overflow").length, ...writer.metrics };
