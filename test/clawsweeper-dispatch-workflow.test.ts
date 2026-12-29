@@ -98,6 +98,8 @@ async function executeExactReview(
   const curlPath = join(directory, "curl");
 
   try {
+    // The extensionless curl stub uses require even when tmpdir() is under an ESM project.
+    writeFileSync(join(directory, "package.json"), '{"type":"commonjs"}');
     writeFileSync(eventPath, JSON.stringify(event), "utf8");
     writeFileSync(scriptPath, `#!/usr/bin/env bash\nset -euo pipefail\n${run}\n`, "utf8");
     writeFileSync(

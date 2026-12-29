@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
+- Build a standalone guest executable from source to read, copy, replace, or exclusively create files, list entries, create directories, and remove entries or trees on Linux and macOS without Python.
+
 ## 0.32.0 - 2026-12-24
 
 - Preserve directory access on local Windows NTFS.

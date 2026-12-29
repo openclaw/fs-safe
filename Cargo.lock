@@ -202,6 +202,7 @@ dependencies = [
  "bzip2",
  "flate2",
  "fs-safe-archive-core",
+ "fs-safe-posix",
  "libc",
  "napi",
  "napi-build",
@@ -213,6 +214,16 @@ dependencies = [
  "windows-sys 0.101.0",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "fs-safe-posix"
+version = "0.1.0"
+dependencies = [
+ "ctor",
+ "getrandom",
+ "libc",
+ "rustix",
 ]
 
 [[package]]

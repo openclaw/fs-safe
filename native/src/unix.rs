@@ -265,8 +265,7 @@ pub(crate) const RENAME_NOREPLACE_UNSUPPORTED: &str = "FS_SAFE_INTERNAL_RENAME_N
 
 fn no_replace_error(error: rustix::io::Errno) -> crate::NativeError {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if matches!(error, rustix::io::Errno::INVAL | rustix::io::Errno::NOSYS)
-        || error == rustix::io::Errno::NOTSUP || error == rustix::io::Errno::OPNOTSUPP {
+    if fs_safe_posix::no_replace_unsupported(error) {
         // VFS requires EINVAL for unsupported flags (rename(2), VFS rename docs).
         // Flags are fixed here. Sibling regular-file publication has no other
         // EINVAL cause; even an invalid directory ancestry is a definite rejection.
@@ -490,7 +489,7 @@ pub(crate) fn create_exclusive_target(root_fd: i32, rel_path: &str) -> NativeRes
 }
 
 pub(crate) fn validate_child_basename(name: &str) -> NativeResult<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+    if !fs_safe_posix::is_child_basename(name.as_bytes()) {
         return Err(native_error(
             "EINVAL",
             "staging requires one direct-child basename",
@@ -507,10 +506,7 @@ pub(crate) fn file_matches_child(parent_fd: i32, name: &str, file_fd: i32) -> Na
     let parent_fd = nonnegative_fd(parent_fd, "inspect staged child")?;
     let current = rustix::fs::statat(borrowed(parent_fd), name, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|error| os_error(error, "inspect staged child"))?;
-    Ok(FileType::from_raw_mode(created.st_mode).is_file()
-        && FileType::from_raw_mode(current.st_mode).is_file()
-        && created.st_dev == current.st_dev
-        && created.st_ino == current.st_ino)
+    Ok(fs_safe_posix::same_regular_file(&created, &current))
 }
 
 pub(crate) fn remove_matching_child(
@@ -624,7 +620,7 @@ pub fn owned_tree_removal_available(parent_fd: i32) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResult<OwnedFd> {
-    use rustix::fs::{ResolveFlags, openat2};
+    use std::os::unix::ffi::OsStrExt;
 
     if !crate::linux_open::openat2_available() {
         return Err(native_error(
@@ -632,17 +628,12 @@ pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResul
             "bounded cleanup requires openat2 with RESOLVE_NO_XDEV",
         ));
     }
-    openat2(
-        borrowed(parent_fd),
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_MAGICLINKS | ResolveFlags::NO_XDEV,
-    )
-    .map_err(|error| match error {
-        rustix::io::Errno::NOSYS => native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"),
-        error => os_error(error, "open owned cleanup child without mount crossing"),
-    })
+    let name = std::ffi::OsStr::from_bytes(name.to_bytes());
+    fs_safe_posix::open_same_mount_directory_component(borrowed(parent_fd), name)
+        .map_err(|error| match error {
+            rustix::io::Errno::NOSYS => native_error("ENOTSUP", "bounded cleanup requires openat2 with RESOLVE_NO_XDEV"),
+            error => os_error(error, "open owned cleanup child without mount crossing"),
+        })
 }
 
 #[cfg(target_os = "android")]
@@ -652,26 +643,15 @@ pub(crate) fn open_cleanup_directory(_parent_fd: i32, _name: &CStr) -> NativeRes
 
 #[cfg(target_os = "macos")]
 pub(crate) fn open_cleanup_directory(parent_fd: i32, name: &CStr) -> NativeResult<OwnedFd> {
-    let child = rustix::fs::openat(
-        borrowed(parent_fd),
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|error| os_error(error, "open owned cleanup child"))?;
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(name.to_bytes());
+    let child = fs_safe_posix::open_directory_component(borrowed(parent_fd), name)
+        .map_err(|error| os_error(error, "open owned cleanup child"))?;
     let parent_fs = rustix::fs::fstatfs(borrowed(parent_fd))
         .map_err(|error| os_error(error, "inspect owned cleanup parent mount"))?;
     let child_fs = rustix::fs::fstatfs(child.as_fd())
         .map_err(|error| os_error(error, "inspect owned cleanup child mount"))?;
-    // SAFETY: macOS fsid_t is exactly two initialized i32 values in statfs.
-    let same_mount = unsafe {
-        libc::memcmp(
-            (&parent_fs.f_fsid as *const libc::fsid_t).cast(),
-            (&child_fs.f_fsid as *const libc::fsid_t).cast(),
-            std::mem::size_of::<libc::fsid_t>(),
-        ) == 0
-    };
-    if !same_mount {
+    if !fs_safe_posix::same_mount(&parent_fs, &child_fs) {
         return Err(native_error("EXDEV", "owned tree cleanup cannot cross mounts"));
     }
     Ok(child)

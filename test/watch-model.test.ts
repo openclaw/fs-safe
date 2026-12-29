@@ -5,7 +5,7 @@ import { root } from "../src/root.js";
 import { watch } from "../src/watch.js";
 import { watchBinding } from "../src/watch-native.js";
 import { sequences } from "../scripts/watch-stress/model-operations.mjs";
-import { runTransitions } from "../scripts/watch-stress/model-transitions.mjs";
+import { recordNativeLoss, runTransitions } from "../scripts/watch-stress/model-transitions.mjs";
 import { runSequence } from "../scripts/watch-stress/model.mjs";
 
 it.each([1, 42, 702])("keeps an invalidation-only cache coherent (poll seed %i)", async seed => {
@@ -81,4 +81,78 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
   await expect(runTransitions({ root, watch: dropChanges }, 7, { mode: "poll", nativeOnly }))
     .rejects.toThrow("lost invalidation: missing descendant plus sibling churn");
   expect(passes).toBe(4); // Count from creation, excluding filesystem-dependent setup.
+}, 30_000);
+
+it.each([
+  "normal", "leak", "late content", "spurious overflow", "shared overflow", "detailed loss",
+  "backend loss", "lost recovery", "loss then hint", "delayed deletion", "delayed deletion with recovery", "late leak",
+])("checks an independent subscription through retirement (%s)", async scenario => {
+  let directory = "", primaryCloses = 0, leak: (() => void) | undefined;
+  const observedRoot: typeof root = async (name, defaults) => {
+    directory = await fs.realpath(name);
+    return root(name, defaults);
+  };
+  const observed: string[] = [];
+  const observe: typeof watch = (capability, options) => {
+    const scope = options.scopes[0];
+    if (scope?.kind === "entry") {
+      const content = () => options.onInvalidate({ reason: "event", changes: [{ path: scope.path, type: "content" }] });
+      if (scenario === "leak") leak = content;
+      if (scenario === "shared overflow" || scenario === "detailed loss") leak = () => {
+        recordNativeLoss(directory, "reconciled");
+        options.onInvalidate(scenario === "shared overflow" ? { reason: "overflow" } :
+          { reason: "overflow", changes: [{ path: "anchor", type: "structural" }] });
+      };
+      const survivor = watch(capability, { ...options, onInvalidate(event) {
+        if (event.changes) {
+          observed.push(primaryCloses === 2 ? "after" : "before");
+          if (scenario === "late content") return content();
+          if (scenario === "spurious overflow") {
+            options.onInvalidate({ reason: "overflow" });
+            // A later loss cannot explain an earlier undetailed callback.
+            recordNativeLoss(directory, "reconciled");
+            return;
+          }
+          const delayed = scenario === "delayed deletion" || scenario === "delayed deletion with recovery";
+          const earlyHint = scenario === "loss then hint";
+          if (scenario === "backend loss" || scenario === "lost recovery" || delayed || earlyHint) {
+            if (observed.length === 1) {
+              recordNativeLoss(directory, "reconciled");
+              options.onInvalidate({ reason: "overflow" });
+              if (earlyHint) options.onInvalidate(event);
+              return;
+            }
+            if (delayed) options.onInvalidate({ reason: "event", changes: [{ path: scope.path, type: "structural" }] });
+            if (earlyHint || scenario === "lost recovery" || scenario === "delayed deletion") return;
+          }
+        }
+        options.onInvalidate(event);
+      } });
+      return { ...survivor, async close() {
+        if (scenario === "late leak") options.onInvalidate({
+          reason: "event", changes: [{ path: "anchor", type: "structural" }],
+        });
+        await survivor.close();
+      } };
+    }
+    const owner = watch(capability, options);
+    return { ...owner, async close() {
+      await owner.close();
+      if (++primaryCloses === 1) leak?.();
+    } };
+  };
+  const result = runTransitions({ root: observedRoot, watch: observe }, 264, { mode: "poll" });
+  const recovered = scenario === "backend loss" || scenario === "delayed deletion with recovery";
+  if (scenario === "normal" || scenario === "shared overflow" || recovered) {
+    await expect(result).resolves.toMatchObject({ overflows: 0 });
+    expect(observed).toEqual(recovered ? ["after", "after"] : ["after"]);
+  } else if (scenario === "late leak") {
+    await expect(result).rejects.toThrow("second subscription received unrelated change");
+  } else if (scenario === "lost recovery" || scenario === "delayed deletion" || scenario === "loss then hint") {
+    await expect(result).rejects.toThrow("second subscription missed recovery");
+  } else if (scenario === "leak" || scenario === "detailed loss") {
+    await expect(result).rejects.toThrow("cross-subscription invalidation");
+  } else {
+    await expect(result).rejects.toThrow("second subscription missed deletion");
+  }
 }, 30_000);

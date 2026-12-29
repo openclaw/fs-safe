@@ -68,6 +68,115 @@ policy does not apply. macOS and other errors retain their fail-closed behavior.
 
 ## Invocation protocol
 
+### Standalone guest commands
+
+Build the standalone Linux or macOS executable from this source checkout with
+`cargo build --release --locked -p fs-safe-posix --bin fs-safe-guest`.
+Install the resulting `target/release/fs-safe-guest` executable in the guest.
+It runs without Node.js, Python, or the native addon.
+
+`fs-safe-guest capabilities` prints a JSON object with `protocolVersion` (1)
+and `operations` (currently `["read","readdir","mkdirp","write","create","copy","remove"]` on Linux and macOS). Pass
+`fs-safe-guest read root parent basename [maxBytes]` as literal arguments.
+The caller still owns root admission and process lifetime. A successful read
+writes raw bytes to stdout. Exit 2 means the parent or leaf was missing after
+opening the root. Exit 27 means the file exceeded the optional nonnegative
+decimal byte limit. A missing root or another failure has a different nonzero
+status. Discard stdout on every nonzero status, including when a file grew
+past its limit during streaming.
+
+Pass `fs-safe-guest readdir root directory` to list immediate entries as a JSON
+array of `name`, `isDirectory`, and `isFile` fields. Entry order follows the
+filesystem. Symlinks and special files have both flags set to false. The
+standalone executable decodes names as UTF-8 and emits each undecodable byte
+as a JSON low-surrogate escape (`\udc80` through `\udcff`). This matches
+the Python guest when its filesystem encoding is UTF-8. A Python guest
+configured with a different filesystem encoding can report different names.
+
+Pass `fs-safe-guest mkdirp root directory` to create missing components with
+mode 0777 subject to the process umask and sync the final directory. Success
+produces no output. An empty directory argument selects the admitted root
+for either command. A missing root or another directory operation failure
+returns exit 1. A mkdirp failure can leave components already created.
+
+Pass `fs-safe-guest write root parent basename mkdir` with file contents on
+an open stdin. An empty pipe or an explicitly supplied `/dev/null` writes
+an empty file. A closed or unreadable stdin returns an error and preserves the
+destination. The Linux and macOS executable records whether fd 0 is open at
+load time, before Rust can reopen missing standard descriptors. Pass `1` to
+create missing parent directories or `0` to require them to exist. Write
+creates a sibling staging file with mode 0600 subject to the process umask.
+Once the payload is written, the guest applies the existing regular file's
+mode, if any. It then syncs and closes its writing descriptor before replacement.
+A second descriptor pins the staged file through publication or cleanup.
+After replacement, the guest verifies the destination against the pin, closes
+the pin, and syncs the parent directory.
+Success produces no output. If a step after replacement fails, the diagnostic
+names that step. Check the destination before retrying because the new contents
+may be visible, including on filesystems that change file identity across a
+rename. If the staging file cannot be identified for cleanup, the guest reports
+an error and retains its name.
+
+Use `fs-safe-guest create root parent basename mkdir` to publish a new regular
+file from stdin. The parent flag and input format match `write`. Create stages
+the bytes in a private directory, syncs and closes the payload, and publishes
+without replacing an existing name. The new file uses mode 0600 subject to the
+process umask. Exit 0 means success. Exit 17 with empty output means the
+destination already exists. Create requires an open stdin even for this check.
+It only reads the input when the destination is absent. Other failures return
+exit 1 with a diagnostic. A directory supplied as stdin is rejected before
+creating parent directories.
+Create publishes a nonblocking input stream only when it reaches EOF. If a
+read would block before EOF, it returns exit 1 and discards the staged bytes.
+The v0.29.1 Python guest can publish the available prefix in this case.
+If the payload exceeds the process file-size limit, create reports an error
+and removes the partial stage.
+If an error occurs after publication, check the destination before retrying.
+On Linux, when the filesystem rejects the no-replace rename capability, create
+checks the admitted destination's filesystem type. On 9p it rechecks the
+destination and returns exit 17 if it exists. If the name is absent, create
+returns exit 1 before publishing because an NFS-backed 9p mount can retain a
+second link after staging cleanup. Use a destination that supports atomic no-replace
+rename. Other Linux filesystems use the checked regular-file link fallback
+described above.
+
+Use `fs-safe-guest copy srcRoot srcParent srcBasename dstRoot dstParent dstBasename mkdir`
+to atomically replace the destination with a completed copy of a regular file.
+The source must have at most one link. Pass `1` to create missing destination
+parents or `0` to require them to exist. The guest opens both roots and walks
+both parents before opening the source file. If the source leaf is missing,
+directories created for the destination can remain. The guest writes the payload to a mode-0600
+sibling staging file subject to umask. The v0.29.1 Python helper uses the source
+mode for this intermediate file. The standalone guest applies source permissions
+after the complete payload arrives, syncs the file, replaces the destination,
+and syncs its parent. An error before replacement leaves the
+previous destination intact. After replacement, the standalone guest checks
+that the published name still identifies its own staged file. If a second
+writer replaces it before that check, the earlier copy returns exit 1 and
+leaves the later writer's file in place. The v0.29.1 Python helper checks
+only the parent sync after replacement. Inspect the destination before
+retrying a reported post-replacement failure.
+
+Use `fs-safe-guest remove root parent basename recursive force` to unlink a
+leaf or remove an empty directory. Set `recursive` to `1` to also remove
+nonempty trees. Final symlinks are unlinked as entries. Set `force` to `1` to
+tolerate missing entries after the root and parent open. Neither flag creates
+missing parents. Success returns exit 0 with empty stdout. Other failures
+return exit 1. Tree removal is incremental and can leave a partially removed
+tree. The admitted parent is synced after a completed removal. If an entry
+disappears during forced recursion, the helper returns success immediately,
+as in v0.29.1. Later siblings can remain and the final parent sync is skipped.
+Callers that require an absent tree should check it after forced removal.
+
+During recursive descent the standalone guest retains and checks directory
+identities and stays on the same mount at each directory open. Linux requires
+`openat2` with `RESOLVE_NO_XDEV`; an unavailable or denied call fails the
+operation. macOS compares the filesystem identifiers of the parent and opened
+child directories. The v0.29.1 Python helper can descend into nested mounts.
+The caller still owns admission of the root and parent above the entry.
+
+### Python source program
+
 Pass the source through `python3 -c` and arguments as literal argv elements.
 Do not concatenate untrusted values into a shell command. Transport adapters
 that require a shell must apply their existing quoting rules to every element.
