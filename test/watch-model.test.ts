@@ -83,7 +83,7 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
   expect(passes).toBe(4); // Count from creation, excluding filesystem-dependent setup.
 }, 30_000);
 
-it.each(["normal", "leak", "late content"])("checks an independent subscription through retirement (%s)", async scenario => {
+it.each(["normal", "leak", "late content", "spurious overflow"])("checks an independent subscription through retirement (%s)", async scenario => {
   let retired = false, leak: (() => void) | undefined;
   const observed: string[] = [];
   const observe: typeof watch = (capability, options) => {
@@ -95,6 +95,7 @@ it.each(["normal", "leak", "late content"])("checks an independent subscription 
         if (event.changes) {
           observed.push(retired ? "after" : "before");
           if (scenario === "late content") return content();
+          if (scenario === "spurious overflow") return options.onInvalidate({ reason: "overflow" });
         }
         options.onInvalidate(event);
       } });

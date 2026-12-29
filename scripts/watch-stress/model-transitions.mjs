@@ -69,11 +69,13 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
       return result;
     }
     const sorted = map => [...map].sort(([a], [b]) => a.localeCompare(b));
+    function advance(subscription) {
+      return mode === "poll" || !nativeOnly ? subscription.reconcile() : delay(25);
+    }
     async function checkpoint(label, requiredEvent) {
       stage = label;
       for (let pass = 0; pass < passes; pass++) {
-        if (mode === "poll" || !nativeOnly) await owner.reconcile();
-        else await delay(25);
+        await advance(owner);
         if (callbackError) throw callbackError;
         assert.equal(owner.health().failure, undefined, label);
         if (pending) {
@@ -200,9 +202,17 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     assert.equal(other.health().failure, undefined, "other subscription failed closed");
     assert.ok(["ready", "reconciling"].includes(other.health().state), "other subscription stopped");
     assert.deepEqual(unrelated, [], "cross-subscription invalidation");
+    stage = "second subscription deletion";
+    const lossesBefore = native.losses;
     await fs.unlink(full(steady));
-    await other.reconcile();
-    assert.ok(unrelated.some(event => event.changes?.some(change => change.path === steady && change.type === "structural")), "second subscription missed deletion");
+    // A late content hint cannot stand in for deletion. Only a fresh transport
+    // loss can legitimately replace the structural detail with an overflow.
+    const deleted = () => unrelated.some(event =>
+      event.reason === "overflow" ? native.losses > lossesBefore :
+        event.changes?.some(change => change.path === steady && change.type === "structural"));
+    for (let pass = 0; pass < passes && !deleted(); pass++) await advance(other);
+    assert.equal(other.health().failure, undefined, stage);
+    assert.ok(deleted(), "second subscription missed deletion");
     checks++;
     assert.equal(health.some(value => value.state === "unavailable"), features.undecodable);
     return { checks, features, maxPendingPaths, invalidations: events.length, overflows: events.filter(event => event.reason === "overflow").length, ...writer.metrics };
