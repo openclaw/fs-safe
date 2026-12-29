@@ -83,8 +83,11 @@ it.each([false, true])("rejects a lost polling invalidation within four passes (
   expect(passes).toBe(4); // Count from creation, excluding filesystem-dependent setup.
 }, 30_000);
 
-it.each(["normal", "leak", "late content", "spurious overflow", "backend loss", "lost recreation", "late leak", "shared overflow"])("checks an independent subscription through retirement (%s)", async scenario => {
-  let directory = "", retired = false, leak: (() => void) | undefined;
+it.each([
+  "normal", "leak", "late content", "spurious overflow", "shared overflow", "detailed loss",
+  "backend loss", "lost recovery", "delayed deletion", "delayed deletion with recovery", "late leak",
+])("checks an independent subscription through retirement (%s)", async scenario => {
+  let directory = "", primaryCloses = 0, leak: (() => void) | undefined;
   const observedRoot: typeof root = async (name, defaults) => {
     directory = await fs.realpath(name);
     return root(name, defaults);
@@ -95,52 +98,58 @@ it.each(["normal", "leak", "late content", "spurious overflow", "backend loss", 
     if (scope?.kind === "entry") {
       const content = () => options.onInvalidate({ reason: "event", changes: [{ path: scope.path, type: "content" }] });
       if (scenario === "leak") leak = content;
-      if (scenario === "shared overflow") leak = () => {
+      if (scenario === "shared overflow" || scenario === "detailed loss") leak = () => {
         recordNativeLoss(directory, "reconciled");
-        options.onInvalidate({ reason: "overflow" });
+        options.onInvalidate(scenario === "shared overflow" ? { reason: "overflow" } :
+          { reason: "overflow", changes: [{ path: "anchor", type: "structural" }] });
       };
-      return watch(capability, { ...options, onInvalidate(event) {
+      const survivor = watch(capability, { ...options, onInvalidate(event) {
         if (event.changes) {
-          observed.push(retired ? "after" : "before");
+          observed.push(primaryCloses === 2 ? "after" : "before");
           if (scenario === "late content") return content();
-          if (scenario === "late leak") options.onInvalidate({
-            reason: "event", changes: [{ path: "anchor", type: "structural" }],
-          });
           if (scenario === "spurious overflow") {
             options.onInvalidate({ reason: "overflow" });
             // A later loss cannot explain an earlier undetailed callback.
             recordNativeLoss(directory, "reconciled");
             return;
           }
-          if (scenario === "backend loss" || scenario === "lost recreation") {
+          const delayed = scenario === "delayed deletion" || scenario === "delayed deletion with recovery";
+          if (scenario === "backend loss" || scenario === "lost recovery" || delayed) {
             if (observed.length === 1) {
               recordNativeLoss(directory, "reconciled");
               return options.onInvalidate({ reason: "overflow" });
             }
-            if (scenario === "lost recreation") return;
+            if (delayed) options.onInvalidate({ reason: "event", changes: [{ path: scope.path, type: "structural" }] });
+            if (scenario === "lost recovery" || scenario === "delayed deletion") return;
           }
         }
         options.onInvalidate(event);
       } });
+      return { ...survivor, async close() {
+        if (scenario === "late leak") options.onInvalidate({
+          reason: "event", changes: [{ path: "anchor", type: "structural" }],
+        });
+        await survivor.close();
+      } };
     }
     const owner = watch(capability, options);
     return { ...owner, async close() {
       await owner.close();
-      if (!retired) {
-        retired = true;
-        leak?.();
-      }
+      if (++primaryCloses === 1) leak?.();
     } };
   };
   const result = runTransitions({ root: observedRoot, watch: observe }, 264, { mode: "poll" });
-  if (scenario === "normal" || scenario === "shared overflow" || scenario === "backend loss") {
+  const recovered = scenario === "backend loss" || scenario === "delayed deletion with recovery";
+  if (scenario === "normal" || scenario === "shared overflow" || recovered) {
     await expect(result).resolves.toMatchObject({ overflows: 0 });
-    expect(observed).toEqual(scenario === "backend loss" ? ["after", "after"] : ["after"]);
+    expect(observed).toEqual(recovered ? ["after", "after"] : ["after"]);
   } else if (scenario === "late leak") {
     await expect(result).rejects.toThrow("second subscription received unrelated change");
-  } else if (scenario === "lost recreation") {
-    await expect(result).rejects.toThrow("second subscription missed recreation");
+  } else if (scenario === "lost recovery" || scenario === "delayed deletion") {
+    await expect(result).rejects.toThrow("second subscription missed recovery");
+  } else if (scenario === "leak" || scenario === "detailed loss") {
+    await expect(result).rejects.toThrow("cross-subscription invalidation");
   } else {
-    await expect(result).rejects.toThrow(scenario === "leak" ? "cross-subscription invalidation" : "second subscription missed deletion");
+    await expect(result).rejects.toThrow("second subscription missed deletion");
   }
 }, 30_000);
