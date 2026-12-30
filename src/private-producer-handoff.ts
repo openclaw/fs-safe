@@ -1,6 +1,7 @@
 import fsSync, { type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import { FsSafeError } from "./errors.js";
+import { publishByExclusiveCopy } from "./exclusive-copy-publication.js";
 import { sameFileIdentityForCleanup } from "./file-identity.js";
 import { isHardlinkFallbackError } from "./hardlink-fallback.js";
 import { assertSynchronousCallbackResult } from "./mutation-authority.js";
@@ -51,7 +52,7 @@ export function assertInitialSource(stat: BigIntStats): void {
 
 export function inspectLinkedFile(
   inspect: () => BigIntStats,
-  expected: BigIntStats,
+  expected: BigIntStats | undefined,
   links: bigint,
   label: string,
 ): BigIntStats {
@@ -231,6 +232,13 @@ export class FileHandoff {
   publication: "not-published" | "published" | "indeterminate" = "not-published";
   cleanup: "preserved" | "removed" | "failed" = "preserved";
   closeFailed = false;
+  // True when publication degraded to a fenced exclusive copy because link(2)
+  // is denied on this filesystem (non-Windows producer handoff only; the
+  // created-file and Windows private-creation routes stay fail-closed). The
+  // published target then has a fresh inode with nlink 1, pinned by
+  // destinationIdentity instead of the staging identity.
+  copyFallback = false;
+  destinationIdentity: BigIntStats | undefined;
 
   constructor(
     private readonly paths: HandoffPaths,
@@ -240,17 +248,28 @@ export class FileHandoff {
 
   inspect(owner: { readonly fd: number }, links: bigint): { opened: BigIntStats; named?: BigIntStats } {
     assertParents(this.paths);
-    const opened = inspectLinkedFile(() => fsSync.fstatSync(owner.fd, { bigint: true }), this.identity, links,
+    // In copy-fallback mode the descriptor pin and the published target are
+    // the fresh destination inode (nlink 1), so the fence runs against
+    // destinationIdentity with the link count relaxed to 1. The staged source
+    // path keeps its original identity fence while it still exists.
+    const fenceLinks = this.copyFallback ? 1n : links;
+    const pinIdentity = this.pinIdentity();
+    const opened = inspectLinkedFile(() => fsSync.fstatSync(owner.fd, { bigint: true }), pinIdentity, fenceLinks,
       this.createdLabels ? "created file descriptor" : "isolated producer descriptor");
     if (this.cleanup !== "removed") {
-      inspectLinkedFile(() => fsSync.lstatSync(this.paths.sourcePath, { bigint: true }), this.identity, links,
+      inspectLinkedFile(() => fsSync.lstatSync(this.paths.sourcePath, { bigint: true }), this.identity, fenceLinks,
         this.createdLabels ? "created file stage" : "isolated producer path");
     }
     const named = this.publication === "published"
-      ? inspectLinkedFile(() => fsSync.lstatSync(this.paths.targetPath, { bigint: true }), this.identity, links,
+      ? inspectLinkedFile(() => fsSync.lstatSync(this.paths.targetPath, { bigint: true }), pinIdentity, fenceLinks,
         this.createdLabels ? "created file destination" : "isolated producer sibling")
       : undefined;
     return { opened, named };
+  }
+
+  /** The identity settlement must fence against: the published inode. */
+  pinIdentity(): BigIntStats {
+    return this.copyFallback ? this.destinationIdentity! : this.identity;
   }
 
   publish(): void {
@@ -260,12 +279,49 @@ export class FileHandoff {
     } catch (error) {
       const normalized = normalizeLinkError(error);
       if (normalized instanceof FsSafeError &&
-        (normalized.code === "already-exists" || normalized.code === "helper-unavailable")) {
+        normalized.code === "already-exists") {
         this.publication = "not-published";
+        throw normalized;
+      }
+      if (normalized instanceof FsSafeError &&
+        normalized.code === "helper-unavailable") {
+        // Created-file handoff (private creation) and Windows keep the
+        // fail-closed contract: those callers must observe either a definite
+        // publication or a definite non-publication, so they retain the
+        // original helper-unavailable refusal.
+        // EXDEV/EPERM stay fail-closed: upstream pins them in
+        // test/sibling-producer-isolation.test.ts.
+        const linkCode = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (this.createdLabels || process.platform === "win32" ||
+          linkCode === "EXDEV" || linkCode === "EPERM") {
+          this.publication = "not-published";
+          throw normalized;
+        }
+        this.degradeToExclusiveCopy();
+        return;
       }
       throw normalized;
     }
     this.publication = "published";
+  }
+
+  // Delegates to the extracted fenced-copy module; kept as a method so the
+  // FileHandoff state machine owns the publication bookkeeping.
+  private degradeToExclusiveCopy(): void {
+    const outcome = publishByExclusiveCopy({
+      sourcePath: this.paths.sourcePath,
+      targetPath: this.paths.targetPath,
+      sourceIdentity: this.identity,
+      fence: inspectLinkedFile,
+    });
+    if (outcome.status === "published") {
+      this.destinationIdentity = outcome.destinationIdentity;
+      this.copyFallback = true;
+      this.publication = "published";
+      return;
+    }
+    this.publication = outcome.status === "indeterminate" ? "indeterminate" : "not-published";
+    throw outcome.error;
   }
 
   retireSource(): void {
@@ -306,7 +362,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
   const owners = new Set<FileHandle>(handle ? [handle] : []);
   const failures: unknown[] = [];
   let unregister: TempPathRegistration | undefined;
-  const state = new FileHandoff(params, identity);
+  const state = new FileHandoff(params, identity, Boolean(created));
 
   async function close(owned: FileHandle): Promise<void> {
     // Final creation consumes its pin before close can release and recycle it.
@@ -332,7 +388,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
     if (!created) {
       unregister = registerTempPathForExit(params.targetPath, {
         cleanupSync: () => removeSiblingIfOwned({
-          assertTargetParent: params.assertTargetParent, identity, state, targetPath: params.targetPath,
+          assertTargetParent: params.assertTargetParent, identity: state.pinIdentity(), state, targetPath: params.targetPath,
         }),
       });
     }
@@ -341,6 +397,23 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
     state.inspect(handle, 1n);
     state.publish();
     state.siblingOwned = !created;
+    if (state.copyFallback) {
+      // Pin transfer: publication created a fresh destination inode. Reopen it
+      // by path and pin it by identity (the exclusive-create descriptor above
+      // guarantees no other inode ever held this name), then release the
+      // staging descriptor. Every settlement check below then verifies the
+      // published file, not the staging file.
+      const destination = await fs.open(params.targetPath,
+        ("readWrite" in params && params.readWrite ? fsSync.constants.O_RDWR : fsSync.constants.O_RDONLY)
+        | resolveReadOpenFlags());
+      owners.add(destination);
+      inspectLinkedFile(
+        () => fsSync.fstatSync(destination.fd, { bigint: true }),
+        state.destinationIdentity!, 1n, "isolated producer copy destination",
+      );
+      await close(handle);
+      handle = destination;
+    }
     try {
       assertSynchronousCallbackResult(created?.onPublished?.(), "onPublished");
     } catch (error) {
@@ -394,7 +467,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
         registered();
       }) as TempPathRegistration;
       release.setIdentity = registered.setIdentity;
-      return { handle, identity, unregister: release };
+      return { handle, identity: state.pinIdentity(), unregister: release };
     }
   } catch (error) {
     failures.push(error);
@@ -403,7 +476,7 @@ async function handoffFile(params: CreatedHandoffParams | ProducerHandoffParams)
   if (failures.length === 0) return handle!;
   if (unregister) {
     try {
-      removeSiblingIfOwned({ assertTargetParent: params.assertTargetParent, identity, state, targetPath: params.targetPath });
+      removeSiblingIfOwned({ assertTargetParent: params.assertTargetParent, identity: state.pinIdentity(), state, targetPath: params.targetPath });
       unregister();
     } catch (error) {
       failures.push(error);

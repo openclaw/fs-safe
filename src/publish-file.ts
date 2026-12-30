@@ -424,6 +424,9 @@ export async function publishFileExclusive(params: {
       assertSourceCurrent();
       return await finishPublication("hardlink", source, sourceExactIdentity);
     } catch (error) {
+      // Only copy-capable strategies degrade to the fenced exclusive copy
+      // below. "link-required" keeps its documented contract: the caller
+      // observes the original refusal and the target stays absent.
       if (
         failure.targetCreated ||
         !isHardlinkFallbackError(error) ||
