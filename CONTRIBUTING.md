@@ -36,20 +36,14 @@ does not ship, parse configuration itself, or change compiler wrappers.
 
 ## Crabbox Validation
 
-Install the [canonical Crabbox skill](https://github.com/openclaw/crabbox/blob/6b3bbea1b6b999e440c5f945280e2a58841602f9/skills/crabbox/SKILL.md)
-at user scope with [GitHub CLI](https://cli.github.com/manual/gh_skill_install).
-Before installing, move any existing `crabbox` skill directory or symlink to a
-backup location outside your agent's skill discovery paths. If it is a symlink,
-move the link itself to keep its target in place. Run the command once the skill
-location is empty.
+Use the [Crabbox owner's installation guide](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
+and review the [pinned Crabbox skill](https://github.com/openclaw/crabbox/blob/6b3bbea1b6b999e440c5f945280e2a58841602f9/skills/crabbox/SKILL.md).
 
-```sh
-gh skill install openclaw/crabbox skills/crabbox \
-  --pin 6b3bbea1b6b999e440c5f945280e2a58841602f9 --scope user
-```
-
-Select your agent when prompted. Read the complete installed skill and its
-required references before use.
+If you already have a working installation, keep it active until the owner guide
+publishes a staged migration procedure. For a first installation, choose a skills
+directory you own that resolves outside any shared catalog checkout and has no
+`crabbox` entry. Read the complete installed skill and its required references
+before use.
 
 Repository validation commands, toolchain requirements, and approval rules remain
 in force. Keep targeted local checks within the current task's authority; inherited
