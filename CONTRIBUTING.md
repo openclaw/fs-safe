@@ -38,6 +38,10 @@ does not ship, parse configuration itself, or change compiler wrappers.
 
 Install the [canonical Crabbox skill](https://github.com/openclaw/crabbox/blob/6b3bbea1b6b999e440c5f945280e2a58841602f9/skills/crabbox/SKILL.md)
 at user scope with [GitHub CLI](https://cli.github.com/manual/gh_skill_install).
+Before installing, move any existing `crabbox` skill directory or symlink to a
+backup location outside your agent's skill discovery paths. If it is a symlink,
+move the link itself to keep its target in place. Run the command once the skill
+location is empty.
 
 ```sh
 gh skill install openclaw/crabbox skills/crabbox \
@@ -45,8 +49,7 @@ gh skill install openclaw/crabbox skills/crabbox \
 ```
 
 Select your agent when prompted. Read the complete installed skill and its
-required references before use. Review any existing installation before choosing
-to replace it.
+required references before use.
 
 Repository validation commands, toolchain requirements, and approval rules remain
 in force. Keep targeted local checks within the current task's authority; inherited
