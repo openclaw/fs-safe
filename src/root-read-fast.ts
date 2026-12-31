@@ -7,12 +7,17 @@ import { assertNoUnsafeDeviceReadPath } from "./device-path.js";
 import { FsSafeError } from "./errors.js";
 import { exactFileIdentity, numberStats } from "./exact-identity.js";
 import { recordFileOpenFailure } from "./opened-file-failure.js";
-import { isNotFoundPathError, isSymlinkOpenError } from "./path.js";
+import { hasNodeErrorCode, isNotFoundPathError, isSymlinkOpenError } from "./path.js";
 import { readOpenedFileSafely, type ReadResult } from "./read-opened-file.js";
 import { resolveReadOpenFlags } from "./read-open-flags.js";
 import { realpathNative } from "./realpath.js";
 import { assertRootIdentityCurrent, assertValidRootRelativePath, type RootContext } from "./root-context.js";
-import { fileNotFoundError, hardlinkedPathNotAllowedError } from "./root-errors.js";
+import {
+  errorCauseOptions,
+  fileNotFoundError,
+  hardlinkedPathNotAllowedError,
+  pathTraversalPermissionError,
+} from "./root-errors.js";
 import { rootHandleContext } from "./root-handle-context.js";
 import type { Root } from "./root-impl.js";
 import { readDefaults, type RootReadFastOptions } from "./root-options.js";
@@ -47,16 +52,31 @@ async function descriptorPathMatches(handle: FileHandle, identity: BigIntStats, 
   return current !== undefined && sameIdentity(current, identity);
 }
 
+function admissionError(error: unknown, filePath: string): unknown {
+  if (isNotFoundPathError(error)) return fileNotFoundError(error instanceof Error ? error : undefined);
+  if (isSymlinkOpenError(error)) return new FsSafeError("symlink", "symlink open blocked", { cause: error });
+  if (hasNodeErrorCode(error, "ENAMETOOLONG")) {
+    return new FsSafeError("invalid-path", "relative path is too long", errorCauseOptions(error));
+  }
+  return pathTraversalPermissionError(error, filePath) ?? error;
+}
+
 export async function readRootFileFast(
   root: Root,
   relativePath: string,
   options: RootReadFastOptions = {},
 ): Promise<ReadResult> {
+  let context: RootContext;
+  try {
+    context = rootHandleContext(root);
+  } catch {
+    throw new FsSafeError("invalid-path", "readRootFileFast requires a Root created by fs-safe");
+  }
   const maxBytes = normalizeMaxBytes(options.maxBytes, { defaultValue: readDefaults(root.defaults).maxBytes });
   if (!canReadFileInRootFast(relativePath)) {
     return await root.read(relativePath, { maxBytes, symlinks: "reject", hardlinks: "reject" });
   }
-  return await readFileInRootFast(rootHandleContext(root), relativePath, maxBytes);
+  return await readFileInRootFast(context, relativePath, maxBytes);
 }
 
 async function readFileInRootFast(
@@ -67,11 +87,11 @@ async function readFileInRootFast(
   assertValidRootRelativePath(relativePath);
   const filePath = path.join(root.rootReal, relativePath);
   assertNoUnsafeDeviceReadPath(filePath);
+  await assertRootIdentityCurrent(root);
   const parent = path.dirname(filePath);
   if (parent !== root.rootReal) {
     const realParent = await realpathNative(parent).catch((error: unknown) => {
-      if (isNotFoundPathError(error)) throw fileNotFoundError(error instanceof Error ? error : undefined);
-      throw error;
+      throw admissionError(error, filePath);
     });
     if (realParent !== parent) throw pathMismatchError();
   }
@@ -86,9 +106,7 @@ async function readFileInRootFast(
     handle = await fs.open(filePath, FAST_READ_FLAGS).catch((error: unknown) =>
       recordFileOpenFailure(error, filePath));
   } catch (error) {
-    if (isNotFoundPathError(error)) throw fileNotFoundError(error instanceof Error ? error : undefined);
-    if (isSymlinkOpenError(error)) throw new FsSafeError("symlink", "symlink open blocked", { cause: error });
-    throw error;
+    throw admissionError(error, filePath);
   }
   try {
     if (hooks?.afterOpen) await hooks.afterOpen(filePath, handle);

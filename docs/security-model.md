@@ -155,14 +155,14 @@ rejects with `path-mismatch`; escaped fresh containment rejects with
 `outside-workspace`. This is not an atomic kernel pathname/open primitive, so the
 namespace can still change after the final observation.
 
-`readRootFileFast()` replaces the per-component traversal with a canonical
-parent check and a no-follow `lstat` before opening, then checks the opened
+`readRootFileFast()` replaces the per-component traversal with a root identity
+check, a canonical parent check and a no-follow `lstat` before opening, then checks the opened
 descriptor: `O_NOFOLLOW` on the final component, the pre-open identity, the
 descriptor's path equal to the requested path under the canonical root (from
 `/proc/self/fd` on Linux, by canonicalizing the requested path elsewhere), a
 fresh no-follow `lstat` naming the same single-link regular file, and an
-unchanged root identity before any bytes are read. A stable symlinked parent is
-rejected before any open. Like `read()`, a concurrent swap between the last
+unchanged root identity before any bytes are read. A stable symlinked parent or
+replaced root is rejected before any open. Like `read()`, a concurrent swap between the last
 observation and the open can still reach a file outside the root, which is then
 rejected without reading, and the namespace can change after the final
 observation.

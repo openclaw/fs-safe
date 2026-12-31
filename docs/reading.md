@@ -124,8 +124,9 @@ const { buffer } = await readRootFileFast(workspace, "notes/plan.md", { maxBytes
 
 Instead of observing every path component, it checks:
 
-1. The parent directory's canonical path must equal its lexical path inside the
-   canonical root, and the unsafe device path check must pass. A path behind a
+1. The root identity must be unchanged, the parent directory's canonical path
+   must equal its lexical path inside the canonical root, and the unsafe device
+   path check must pass. A path behind a
    symlinked parent fails with `path-mismatch` without being opened; a missing
    parent fails with `not-found`.
 2. A no-follow `lstat` must show a regular file. Its exact identity must match
@@ -136,8 +137,10 @@ Instead of observing every path component, it checks:
 4. A fresh no-follow `lstat` must name the descriptor's file with a single link,
    and the root identity must be unchanged, before any bytes are read.
 
-All metadata calls are asynchronous. Failures use `symlink`, `hardlink`,
-`not-file`, `not-found`, `too-large`, `device-path` or `path-mismatch`. As with
+All metadata calls are asynchronous. Failures use the same codes as `read()`,
+including `symlink`, `hardlink`, `not-file`, `not-found`, `too-large`,
+`device-path`, `permission-denied`, `invalid-path` and `path-mismatch`. The
+function requires a `Root` created by fs-safe. As with
 `read()`, a parent swapped between the checks and the open can make one open
 land outside the root; that file is rejected without reading any bytes.
 

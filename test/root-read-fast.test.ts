@@ -35,6 +35,12 @@ function recordOpens(): string[] {
   return opened;
 }
 
+itPosix("requires a Root created by fs-safe", async () => {
+  const { scoped } = await fixture();
+  const lookalike = { ...scoped, read: scoped.read.bind(scoped), defaults: scoped.defaults } as unknown as Root;
+  await expect(readFast(lookalike, "notes/plan.md")).rejects.toMatchObject({ code: "invalid-path" });
+});
+
 itPosix("reads a listed file with the same result as read()", async () => {
   const { scoped } = await fixture();
   const fast = await readFast(scoped, "notes/plan.md");
@@ -151,6 +157,17 @@ itPosix.each(["linux", "darwin"] as const)(
     await expect(readFast(scoped, "notes/plan.md")).rejects.toMatchObject({ category: "policy" });
   },
 );
+
+itPosix("refuses a root that was replaced before the call without opening anything", async () => {
+  const { base, active, scoped } = await fixture();
+  await fs.writeFile(path.join(base, "outside", "secret.md"), "outside");
+  await fs.rename(active, path.join(base, "root-moved"));
+  await fs.symlink(path.join(base, "outside"), active);
+  const opened = recordOpens();
+  await expect(readFast(scoped, "secret.md")).rejects.toMatchObject({ code: "path-mismatch" });
+  await expect(readFast(scoped, "folder/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
+  expect(opened).toEqual([]);
+});
 
 itPosix("rejects a root replaced by another directory with the same contents", async () => {
   const { base, active, scoped } = await fixture();
