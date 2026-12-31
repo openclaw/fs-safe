@@ -11,6 +11,7 @@
         "getFsSafeNativeConfig",
         "getFsSafeNativeStatus",
         "isNoReplaceUnsupported",
+        "readRootFileFast",
         "root",
         "writeExternalFileWithinRoot"
       ],
@@ -104,6 +105,7 @@
         "DEFAULT_ROOT_MAX_BYTES",
         "openLocalFileSafely",
         "readLocalFileSafely",
+        "readRootFileFast",
         "resolveOpenedFileRealPathForHandle",
         "root"
       ],
