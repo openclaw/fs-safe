@@ -16,6 +16,7 @@ export type {
   RootOpenOptions,
   RootOpenWritableOptions,
   RootOptions,
+  RootReadFastOptions,
   RootReadOptions,
   RootRemoveOptions,
   RootWriteJsonOptions,

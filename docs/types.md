@@ -133,6 +133,7 @@ import type {
   RootMoveOptions,
   RootOpenOptions,
   RootOpenWritableOptions,
+  RootReadFastOptions,
   RootReadOptions,
   RootRemoveOptions,
   RootWriteJsonOptions,
@@ -145,6 +146,7 @@ Each method accepts only its applicable defaults and method-specific options:
 | Types | Contract |
 |---|---|
 | `RootReadOptions` | Read symlink/hardlink policy and `maxBytes`; see [read options](reading.md#read-options). |
+| `RootReadFastOptions` | `maxBytes` for [`readFast()`](reading.md#readfast), which always rejects symlinks and hardlinks. |
 | `RootOpenOptions` | Read link policies, without `maxBytes`. The returned handle's I/O belongs to the caller. |
 | `RootWriteOptions`, `RootWriteJsonOptions`, `RootAppendOptions` | [Write options](writing.md#write-options), JSON formatting, and append newline handling. |
 | `RootCreateOptions`, `RootCreateJsonOptions`, `RootCreateStreamOptions` | [Exclusive creation](writing.md#atomic-buffered-creation), private permissions, and `durable: "file"`; streamed creation also accepts byte limits and cancellation. |

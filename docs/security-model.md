@@ -155,6 +155,20 @@ rejects with `path-mismatch`; escaped fresh containment rejects with
 `outside-workspace`. This is not an atomic kernel pathname/open primitive, so the
 namespace can still change after the final observation.
 
+`readFast()` replaces the per-component traversal with a no-follow `lstat` that
+must show a regular file before opening and checks on the opened descriptor
+afterwards: `O_NOFOLLOW` on
+the final component, the descriptor's path equal to the requested path under the
+canonical root (from `/proc/self/fd` on Linux, by canonicalizing the requested
+path elsewhere), a fresh no-follow `lstat` naming the same single-link regular
+file, and an unchanged root identity before any bytes are read. Unlike `read()`,
+its checks follow a symlinked parent, so a file behind it, or any file reachable
+through a concurrent parent swap, can be opened before it is rejected; no bytes
+are read. Rejections before the open compare the parent's canonical path and the
+root identity, so outside paths report `path-mismatch` unless the parent is
+swapped back during the check. Like `read()`, the namespace can change after the
+final observation.
+
 Other regular-file readers, root-file adapters, and archive input staging retain
 their documented descriptor/path admission. The exported unrooted
 `openLocalFileSafely()` and `readLocalFileSafely()` helpers have no captured `Root`

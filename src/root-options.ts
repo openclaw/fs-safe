@@ -36,6 +36,8 @@ export type RootReadOptions = Pick<
   "hardlinks" | "maxBytes" | "symlinks"
 >;
 
+export type RootReadFastOptions = Pick<RootDefaults, "maxBytes">;
+
 export type RootOpenOptions = Omit<RootReadOptions, "maxBytes">;
 
 export type RootWriteOptions = Pick<RootDefaults, "assertBeforeMutation" | "denyMutations" | "mutationSymlinks" | "durable" | "mkdir" | "mode" | "renameIdentity" | "allowDrvfsRenameRecovery"> & {

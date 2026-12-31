@@ -33,6 +33,7 @@ import {
   isSymlinkOpenError,
 } from "./path.js";
 import { readOpenedFileSafely, type ReadResult } from "./read-opened-file.js";
+import { canReadFileInRootFast, readFileInRootFast } from "./root-read-fast.js";
 import { cleanupPinnedFilePath } from "./file-cleanup.js";
 import { sameFileIdentity } from "./file-identity.js";
 import { removePathIfIdentityUnchanged } from "./replace-file-temp-owner.js";
@@ -113,7 +114,7 @@ import {
   type HardlinkPolicy, type RootAppendOptions, type RootCopyOptions, type RootCopySource,
   type RootCreateJsonOptions, type RootCreateOptions, type RootCreateStreamOptions, type RootDefaults,
   type RootMkdirOptions, type RootMoveOptions, type RootOpenOptions,
-  type RootOpenWritableOptions, type RootReadOptions, type RootReadParams, type RootRemoveOptions,
+  type RootOpenWritableOptions, type RootReadFastOptions, type RootReadOptions, type RootReadParams, type RootRemoveOptions,
   type RootWriteJsonOptions, type RootWriteOptions,
 } from "./root-options.js";
 import { composeMutationAssertions, rethrowMutationAuthorityError } from "./mutation-authority.js";
@@ -237,6 +238,7 @@ export interface Root {
     options?: RootReadOptions & { encoding?: BufferEncoding },
   ): Promise<T>;
   readAbsolute(filePath: string, options?: RootReadOptions): Promise<ReadResult>;
+  readFast(relativePath: string, options?: RootReadFastOptions): Promise<ReadResult>;
   reader(options?: RootReadOptions): (filePath: string) => Promise<Buffer>;
   openWritable(
     relativePath: string,
@@ -371,6 +373,14 @@ export class RootHandle implements Root {
       relativePath: rootRelativeReadPath(context, filePath),
       ...readOptions,
     });
+  }
+
+  async readFast(relativePath: string, options: RootReadFastOptions = {}): Promise<ReadResult> {
+    const maxBytes = normalizeMaxBytes(options.maxBytes, { defaultValue: readDefaults(this.defaults).maxBytes });
+    if (!canReadFileInRootFast(relativePath)) {
+      return await this.read(relativePath, { maxBytes, symlinks: "reject", hardlinks: "reject" });
+    }
+    return await readFileInRootFast(this.context, { relativePath, maxBytes });
   }
 
   reader(options: RootReadOptions = {}) {
