@@ -107,41 +107,45 @@ from both the main entry and `@openclaw/fs-safe/root`. With a finite cap, the li
 
 Safe reads always add the platform's nonblocking open flag where available so a raced FIFO cannot pin a worker indefinitely. Whole-file reads continue after short chunks, including on WSL 9p mounts; a short read alone is not treated as EOF. This also applies when the byte cap is disabled.
 
-## `readFast()`
+## `readRootFileFast()`
 
-`fs.readFast(rel, { maxBytes? })` returns the same `ReadResult` as `read()` for
-callers that read many files they just listed, such as a search over a
-directory tree. It always rejects symlinks and files with multiple links,
-whatever the Root defaults say.
+`readRootFileFast(fs, rel, { maxBytes? })` returns the same `ReadResult` as
+`fs.read(rel)` for callers that read many files they just listed, such as a
+search over a directory tree. It always rejects symlinks and files with
+multiple links, whatever the Root defaults say. It is a separate export, so
+custom `Root` implementations are unaffected.
 
-Instead of observing every path component, it checks the opened descriptor:
+```ts
+import { readRootFileFast, root } from "@openclaw/fs-safe";
 
-1. A no-follow `lstat` of the final name must show a regular file. When
-   anything is rejected before the open, the parent directory's canonical path
-   is compared with its lexical path and the root identity is checked, so paths
-   behind a symlinked parent fail with the same `path-mismatch`.
-2. The file is opened once with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`.
+const workspace = await root("/srv/workspace");
+const { buffer } = await readRootFileFast(workspace, "notes/plan.md", { maxBytes: 256 * 1024 });
+```
+
+Instead of observing every path component, it checks:
+
+1. The parent directory's canonical path must equal its lexical path inside the
+   canonical root, and the unsafe device path check must pass. A path behind a
+   symlinked parent fails with `path-mismatch` without being opened; a missing
+   parent fails with `not-found`.
+2. A no-follow `lstat` must show a regular file. Its exact identity must match
+   the descriptor opened next with `O_NOFOLLOW`, `O_NONBLOCK` and `O_NOCTTY`.
 3. The descriptor's path must equal the requested path. On Linux this is read
    from `/proc/self/fd`; elsewhere the requested path is canonicalized and must
    name the same file as the descriptor.
 4. A fresh no-follow `lstat` must name the descriptor's file with a single link,
    and the root identity must be unchanged, before any bytes are read.
 
-Failures use `symlink`, `hardlink`, `not-file`, `not-found`, `too-large` or
-`path-mismatch`.
-
-Unlike `read()`, which stops at a symlinked component, these checks follow a
-symlinked parent: a regular file behind it is opened read-only and rejected at
-step 3, and a stale network mount behind it can delay the call. If the parent
-is swapped concurrently, any file reachable through the swap, including a
-device or FIFO, can be opened (non-blocking, without a controlling terminal)
-before it is rejected. No bytes are read from a rejected file.
+All metadata calls are asynchronous. Failures use `symlink`, `hardlink`,
+`not-file`, `not-found`, `too-large`, `device-path` or `path-mismatch`. As with
+`read()`, a parent swapped between the checks and the open can make one open
+land outside the root; that file is rejected without reading any bytes.
 
 `rel` should use the on-disk spelling with plain name segments, such as a name
 returned by `list()` or `walk()`. On macOS a case or Unicode variant that
-`read()` would canonicalize fails with `path-mismatch`.
-Paths with `..`, `.`, empty segments or a trailing slash, absolute paths,
-`~` paths, and Windows use `read()` with the same symlink and hardlink rejection.
+`read()` would canonicalize fails with `path-mismatch`. Paths with `..`, `.`,
+empty segments or a trailing slash, absolute paths, `~` paths, and Windows use
+`read()` with the same symlink and hardlink rejection.
 
 ## `readAbsolute()` and `reader()`
 

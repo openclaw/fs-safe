@@ -2,16 +2,20 @@ import fsSync, { type BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { normalizeMaxBytes } from "./byte-budget.js";
+import { assertNoUnsafeDeviceReadPath } from "./device-path.js";
 import { FsSafeError } from "./errors.js";
 import { exactFileIdentity, numberStats } from "./exact-identity.js";
 import { recordFileOpenFailure } from "./opened-file-failure.js";
-import { resolveOpenedFileRealPathForFd } from "./opened-realpath.js";
 import { isNotFoundPathError, isSymlinkOpenError } from "./path.js";
 import { readOpenedFileSafely, type ReadResult } from "./read-opened-file.js";
 import { resolveReadOpenFlags } from "./read-open-flags.js";
 import { realpathNative } from "./realpath.js";
 import { assertRootIdentityCurrent, assertValidRootRelativePath, type RootContext } from "./root-context.js";
 import { fileNotFoundError, hardlinkedPathNotAllowedError } from "./root-errors.js";
+import { rootHandleContext } from "./root-handle-context.js";
+import type { Root } from "./root-impl.js";
+import { readDefaults, type RootReadFastOptions } from "./root-options.js";
 import { inspectFileIdentity } from "./strict-file-identity.js";
 import { getFsSafeTestHooks } from "./test-hooks.js";
 
@@ -21,56 +25,80 @@ function pathMismatchError(): FsSafeError {
   return new FsSafeError("path-mismatch", "opened file is not at the requested root path");
 }
 
-export function canReadFileInRootFast(relativePath: string): boolean {
+function sameIdentity(a: { dev: bigint; ino: bigint }, b: { dev: bigint; ino: bigint }): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function canReadFileInRootFast(relativePath: string): boolean {
   return process.platform !== "win32" &&
     relativePath.split("/").every(segment => segment !== "" && segment !== "." && segment !== "..") &&
     relativePath !== "~" &&
     !relativePath.startsWith("~/");
 }
 
-export async function readFileInRootFast(
-  root: RootContext,
-  params: { relativePath: string; maxBytes?: number },
+async function descriptorPathMatches(handle: FileHandle, identity: BigIntStats, filePath: string): Promise<boolean> {
+  if (process.platform === "linux" || process.platform === "android") {
+    const linked = await fs.readlink(`/proc/self/fd/${handle.fd}`).catch(() => undefined);
+    if (linked !== undefined) return linked === filePath;
+  }
+  const real = await realpathNative(filePath).catch(() => undefined);
+  if (real !== filePath) return false;
+  const current = await fs.stat(filePath, { bigint: true }).catch(() => undefined);
+  return current !== undefined && sameIdentity(current, identity);
+}
+
+export async function readRootFileFast(
+  root: Root,
+  relativePath: string,
+  options: RootReadFastOptions = {},
 ): Promise<ReadResult> {
-  assertValidRootRelativePath(params.relativePath);
-  const filePath = path.join(root.rootReal, params.relativePath);
+  const maxBytes = normalizeMaxBytes(options.maxBytes, { defaultValue: readDefaults(root.defaults).maxBytes });
+  if (!canReadFileInRootFast(relativePath)) {
+    return await root.read(relativePath, { maxBytes, symlinks: "reject", hardlinks: "reject" });
+  }
+  return await readFileInRootFast(rootHandleContext(root), relativePath, maxBytes);
+}
+
+async function readFileInRootFast(
+  root: RootContext,
+  relativePath: string,
+  maxBytes: number | undefined,
+): Promise<ReadResult> {
+  assertValidRootRelativePath(relativePath);
+  const filePath = path.join(root.rootReal, relativePath);
+  assertNoUnsafeDeviceReadPath(filePath);
   const parent = path.dirname(filePath);
-  const rejectInsideRoot = async (error: unknown): Promise<never> => {
-    if (parent !== root.rootReal && await realpathNative(parent).catch(() => undefined) !== parent) {
-      throw pathMismatchError();
-    }
-    await assertRootIdentityCurrent(root);
-    throw error;
-  };
+  if (parent !== root.rootReal) {
+    const realParent = await realpathNative(parent).catch((error: unknown) => {
+      if (isNotFoundPathError(error)) throw fileNotFoundError(error instanceof Error ? error : undefined);
+      throw error;
+    });
+    if (realParent !== parent) throw pathMismatchError();
+  }
   const hooks = getFsSafeTestHooks();
+  let listed: BigIntStats;
   let handle: FileHandle;
   try {
-    const listed = await fs.lstat(filePath, { bigint: true });
+    listed = await fs.lstat(filePath, { bigint: true });
     if (listed.isSymbolicLink()) throw new FsSafeError("symlink", "symlink not allowed");
     if (!listed.isFile()) throw new FsSafeError("not-file", "not a file");
     if (hooks?.beforeOpen) await hooks.beforeOpen(filePath, FAST_READ_FLAGS);
     handle = await fs.open(filePath, FAST_READ_FLAGS).catch((error: unknown) =>
       recordFileOpenFailure(error, filePath));
   } catch (error) {
-    if (isNotFoundPathError(error)) {
-      return await rejectInsideRoot(fileNotFoundError(error instanceof Error ? error : undefined));
-    }
-    if (isSymlinkOpenError(error)) {
-      return await rejectInsideRoot(new FsSafeError("symlink", "symlink open blocked", { cause: error }));
-    }
-    return await rejectInsideRoot(error);
+    if (isNotFoundPathError(error)) throw fileNotFoundError(error instanceof Error ? error : undefined);
+    if (isSymlinkOpenError(error)) throw new FsSafeError("symlink", "symlink open blocked", { cause: error });
+    throw error;
   }
   try {
     if (hooks?.afterOpen) await hooks.afterOpen(filePath, handle);
     const identity: BigIntStats = await inspectFileIdentity(() => handle.stat({ bigint: true }));
-    const { realPath } = await resolveOpenedFileRealPathForFd(handle.fd, identity, filePath)
-      .catch(() => ({ realPath: undefined }));
-    if (realPath !== filePath) {
+    if (!sameIdentity(identity, listed) || !(await descriptorPathMatches(handle, identity, filePath))) {
       throw pathMismatchError();
     }
     if (!identity.isFile()) throw new FsSafeError("not-file", "not a file");
     const current = await fs.lstat(filePath, { bigint: true }).catch(() => undefined);
-    if (!current || current.dev !== identity.dev || current.ino !== identity.ino) {
+    if (!current || !sameIdentity(current, identity)) {
       throw pathMismatchError();
     }
     if (identity.nlink > 1n || current.nlink > 1n) {
@@ -81,11 +109,11 @@ export async function readFileInRootFast(
       opened: {
         handle,
         containment: "best-effort",
-        realPath,
+        realPath: filePath,
         stat: numberStats(identity),
         exactIdentity: exactFileIdentity(identity),
       },
-      maxBytes: params.maxBytes,
+      maxBytes,
     });
   } finally {
     await handle.close().catch(() => {});

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `readRootFileFast()` to read many listed files about twice as fast as `Root.read()`, with descriptor checks that still reject symlinks, hardlinks, replaced files and replaced roots.
 - Accept the `utf-16le` encoding when appending text or bytes asynchronously on Bun.
 - Build a standalone guest executable from source to read, copy, replace, or exclusively create files, list entries, create directories, and remove entries or trees on Linux and macOS without Python.
 

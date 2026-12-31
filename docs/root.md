@@ -75,7 +75,6 @@ fs.readText(rel, options?)     // string
 fs.readJson<T>(rel, options?)  // parsed T
 fs.open(rel, options?)         // { handle, containment, exactIdentity, realPath, stat, [Symbol.asyncDispose] }
 fs.readAbsolute(absPath, options?) // ReadResult; absPath must already be inside the root
-fs.readFast(rel, options?)     // ReadResult; checks the opened file instead of each path component
 fs.reader(options?)            // (path) => Promise<Buffer>; useful for loader APIs
 fs.walk(rel, options)          // root-bounded AsyncIterable<{ relativePath, kind, size }>
 ```

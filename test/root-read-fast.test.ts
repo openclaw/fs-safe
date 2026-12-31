@@ -3,7 +3,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect } from "vitest";
-import { root } from "../src/root.js";
+import { readRootFileFast, root, type Root } from "../src/root.js";
 import { __setFsSafeTestHooksForTest } from "../src/test-hooks.js";
 import { itDarwin, itPosix, useRealTempDirs } from "./helpers/vitest.js";
 
@@ -26,6 +26,9 @@ async function fixture() {
   return { base, active, outside, scoped: await root(active) };
 }
 
+const readFast = (scoped: Root, relativePath: string, options?: { maxBytes?: number }) =>
+  readRootFileFast(scoped, relativePath, options);
+
 function recordOpens(): string[] {
   const opened: string[] = [];
   __setFsSafeTestHooksForTest({ beforeOpen(filePath) { opened.push(filePath); } });
@@ -34,7 +37,7 @@ function recordOpens(): string[] {
 
 itPosix("reads a listed file with the same result as read()", async () => {
   const { scoped } = await fixture();
-  const fast = await scoped.readFast("notes/plan.md");
+  const fast = await readFast(scoped, "notes/plan.md");
   const slow = await scoped.read("notes/plan.md");
   expect(fast.buffer.toString()).toBe("inside");
   expect(fast.realPath).toBe(slow.realPath);
@@ -53,34 +56,35 @@ itPosix("rejects symlinks, hardlinks, oversize files and non-files", async () =>
   execFileSync("mkfifo", [path.join(active, "notes", "pipe")]);
   const opened = recordOpens();
 
-  await expect(scoped.readFast("notes/linked.md")).rejects.toMatchObject({ code: "symlink" });
-  await expect(scoped.readFast("notes/inside-link.md")).rejects.toMatchObject({ code: "symlink" });
-  await expect(scoped.readFast("notes")).rejects.toMatchObject({ code: "not-file" });
-  await expect(scoped.readFast("notes/pipe")).rejects.toMatchObject({ code: "not-file" });
-  await expect(scoped.readFast("notes/missing.md")).rejects.toMatchObject({ code: "not-found" });
+  await expect(readFast(scoped, "notes/linked.md")).rejects.toMatchObject({ code: "symlink" });
+  await expect(readFast(scoped, "notes/inside-link.md")).rejects.toMatchObject({ code: "symlink" });
+  await expect(readFast(scoped, "notes")).rejects.toMatchObject({ code: "not-file" });
+  await expect(readFast(scoped, "notes/pipe")).rejects.toMatchObject({ code: "not-file" });
+  await expect(readFast(scoped, "notes/missing.md")).rejects.toMatchObject({ code: "not-found" });
   expect(opened, "links, folders and FIFOs are refused before opening").toEqual([]);
-  await expect(scoped.readFast("notes/hardlinked.md")).rejects.toMatchObject({ code: "hardlink" });
-  await expect(scoped.readFast("notes/big.log", { maxBytes: 16 })).rejects.toMatchObject({ code: "too-large" });
+  await expect(readFast(scoped, "notes/hardlinked.md")).rejects.toMatchObject({ code: "hardlink" });
+  await expect(readFast(scoped, "notes/big.log", { maxBytes: 16 })).rejects.toMatchObject({ code: "too-large" });
 });
 
-itPosix("gives one code for paths behind a symlinked parent and opens no devices there", async () => {
+itPosix("refuses paths behind a symlinked parent before opening anything", async () => {
   const { active, outside, scoped } = await fixture();
   await fs.symlink(outside, path.join(active, "linked-dir"));
   await fs.symlink("/dev", path.join(active, "devices"));
   const opened = recordOpens();
   for (const target of ["linked-dir/plan.md", "linked-dir/missing.md", "linked-dir/folder", "devices/null"]) {
-    await expect(scoped.readFast(target)).rejects.toMatchObject({ code: "path-mismatch" });
+    await expect(readFast(scoped, target)).rejects.toMatchObject({ code: "path-mismatch" });
   }
-  expect(opened).toEqual([path.join(scoped.rootReal, "linked-dir", "plan.md")]);
+  expect(opened).toEqual([]);
+  await expect(readFast(scoped, "gone/plan.md")).rejects.toMatchObject({ code: "not-found" });
 });
 
 itPosix("hands non-canonical spellings to read() and its symlink rejection", async () => {
   const { active, outside, scoped } = await fixture();
   await fs.symlink(outside, path.join(active, "linked-dir"));
   const opened = recordOpens();
-  await expect(scoped.readFast("linked-dir/../notes/plan.md")).rejects.toMatchObject({ category: "policy" });
-  await expect(scoped.readFast("notes/plan.md/")).rejects.toBeInstanceOf(Error);
-  await expect(scoped.readFast("notes/./plan.md")).resolves.toMatchObject({ realPath: path.join(scoped.rootReal, "notes", "plan.md") });
+  await expect(readFast(scoped, "linked-dir/../notes/plan.md")).rejects.toMatchObject({ category: "policy" });
+  await expect(readFast(scoped, "notes/plan.md/")).rejects.toBeInstanceOf(Error);
+  await expect(readFast(scoped, "notes/./plan.md")).resolves.toMatchObject({ realPath: path.join(scoped.rootReal, "notes", "plan.md") });
   expect(opened.every(filePath => !filePath.includes(".."))).toBe(true);
 });
 
@@ -90,9 +94,9 @@ itPosix("applies the Root maxBytes default and ignores permissive link defaults"
   await fs.writeFile(path.join(outside, "linked-source.md"), "outside");
   await fs.link(path.join(outside, "linked-source.md"), path.join(active, "notes", "hardlinked.md"));
   const permissive = await root(active, { maxBytes: 3, symlinks: "follow-within-root", hardlinks: "allow" });
-  await expect(permissive.readFast("notes/plan.md")).rejects.toMatchObject({ code: "too-large" });
-  await expect(permissive.readFast("notes/inside-link.md", { maxBytes: 64 })).rejects.toMatchObject({ code: "symlink" });
-  await expect(permissive.readFast("notes/hardlinked.md", { maxBytes: 64 })).rejects.toMatchObject({ code: "hardlink" });
+  await expect(readFast(permissive, "notes/plan.md")).rejects.toMatchObject({ code: "too-large" });
+  await expect(readFast(permissive, "notes/inside-link.md", { maxBytes: 64 })).rejects.toMatchObject({ code: "symlink" });
+  await expect(readFast(permissive, "notes/hardlinked.md", { maxBytes: 64 })).rejects.toMatchObject({ code: "hardlink" });
 });
 
 itPosix("rejects a parent directory swapped for an outside symlink just before open", async () => {
@@ -103,7 +107,18 @@ itPosix("rejects a parent directory swapped for an outside symlink just before o
       fsSync.symlinkSync(path.join(base, "outside"), path.join(active, "notes"));
     },
   });
-  await expect(scoped.readFast("notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
+  await expect(readFast(scoped, "notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
+});
+
+itPosix("rejects a file replaced between the first observation and open", async () => {
+  const { active, scoped } = await fixture();
+  __setFsSafeTestHooksForTest({
+    beforeOpen() {
+      fsSync.writeFileSync(path.join(active, "notes", "replacement.md"), "replacement");
+      fsSync.renameSync(path.join(active, "notes", "replacement.md"), path.join(active, "notes", "plan.md"));
+    },
+  });
+  await expect(readFast(scoped, "notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
 });
 
 itPosix("rejects a parent directory moved away after open", async () => {
@@ -114,7 +129,7 @@ itPosix("rejects a parent directory moved away after open", async () => {
       fsSync.symlinkSync(path.join(base, "notes-moved"), path.join(active, "notes"));
     },
   });
-  await expect(scoped.readFast("notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
+  await expect(readFast(scoped, "notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
 });
 
 itPosix.each(["linux", "darwin"] as const)(
@@ -133,7 +148,7 @@ itPosix.each(["linux", "darwin"] as const)(
         fsSync.linkSync(path.join(outside, "plan.md"), path.join(active, "notes", "plan.md"));
       },
     });
-    await expect(scoped.readFast("notes/plan.md")).rejects.toMatchObject({ category: "policy" });
+    await expect(readFast(scoped, "notes/plan.md")).rejects.toMatchObject({ category: "policy" });
   },
 );
 
@@ -146,10 +161,10 @@ itPosix("rejects a root replaced by another directory with the same contents", a
       fsSync.writeFileSync(path.join(active, "notes", "plan.md"), "replacement");
     },
   });
-  await expect(scoped.readFast("notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
+  await expect(readFast(scoped, "notes/plan.md")).rejects.toMatchObject({ code: "path-mismatch" });
 });
 
 itDarwin("rejects a case variant instead of canonicalizing it", async () => {
   const { scoped } = await fixture();
-  await expect(scoped.readFast("NOTES/plan.md")).rejects.toMatchObject({ category: "policy" });
+  await expect(readFast(scoped, "NOTES/plan.md")).rejects.toMatchObject({ category: "policy" });
 });
