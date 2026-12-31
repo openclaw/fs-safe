@@ -62,7 +62,7 @@ function admissionError(error: unknown, filePath: string): unknown {
 }
 
 export async function readRootFileFast(
-  root: Root,
+  root: Pick<Root, "defaults" | "read">,
   relativePath: string,
   options: RootReadFastOptions = {},
 ): Promise<ReadResult> {
