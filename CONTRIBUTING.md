@@ -36,13 +36,14 @@ does not ship, parse configuration itself, or change compiler wrappers.
 
 ## Crabbox Validation
 
-Install the canonical Crabbox skill using the
-[shared installation instructions](https://github.com/openclaw/agent-skills#codex-and-claude),
-then read the complete installed skill and its required references before use.
-The [portable procedure](https://github.com/openclaw/agent-skills/tree/main/skills/crabbox)
-is maintained in that catalog. Installation guidance follows
-[agent-skills#416](https://github.com/openclaw/agent-skills/pull/416).
-Existing installation targets are skipped; review them before explicit replacement.
+Use the [Crabbox owner's installation guide](https://github.com/openclaw/crabbox/blob/main/docs/integrations/agents.md#install-through-ecosystem-skill-managers)
+and review the [pinned Crabbox skill](https://github.com/openclaw/crabbox/blob/6b3bbea1b6b999e440c5f945280e2a58841602f9/skills/crabbox/SKILL.md).
+
+If you already have a working installation, keep it active until the owner guide
+publishes a staged migration procedure. For a first installation, choose a skills
+directory you own that resolves outside any shared catalog checkout and has no
+`crabbox` entry. Read the complete installed skill and its required references
+before use.
 
 Repository validation commands, toolchain requirements, and approval rules remain
 in force. Keep targeted local checks within the current task's authority; inherited

@@ -300,6 +300,10 @@ function decodeCappedAppend(content: string | Uint8Array, encoding: BufferEncodi
   return buffer.subarray(0, buffer.write(content, encoding));
 }
 
+function appendExceedsCap(fileBytes: number, contentBytes: number, maxFileBytes: number): boolean {
+  return fileBytes + contentBytes > maxFileBytes;
+}
+
 export async function appendRegularFile(options: AppendRegularFileOptions): Promise<void> {
   const { filePath, content, encoding, mode, maxFileBytes, rejectSymlinkParents } = captureAppendOptions(options);
   const preOpenStat = prepareRegularAppend(filePath, rejectSymlinkParents);
@@ -308,10 +312,7 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
   const beforeSize = maxFileBytes === undefined ? 0 : Number(preOpenStat?.size ?? 0n);
   const decoded = decodeCappedAppend(content, encoding, estimate, maxFileBytes === undefined ? undefined : maxFileBytes - beforeSize);
   const contentBytes = decoded?.byteLength ?? estimate;
-  if (
-    maxFileBytes !== undefined &&
-    beforeSize + contentBytes > maxFileBytes
-  ) {
+  if (maxFileBytes !== undefined && appendExceedsCap(beforeSize, contentBytes, maxFileBytes)) {
     return;
   }
 
@@ -330,13 +331,14 @@ export async function appendRegularFile(options: AppendRegularFileOptions): Prom
     const identity = inspectOpenedRegularAppend(handle.fd, filePath, preOpenStat);
     if (
       maxFileBytes !== undefined &&
-      Number(identity.size) + contentBytes > maxFileBytes
+      appendExceedsCap(Number(identity.size), contentBytes, maxFileBytes)
     ) {
       return;
     }
     // Tighten before writing; restore explicit special bits only after content is complete.
     await handle.chmod(mode);
-    await handle.appendFile(decoded ?? content, encoding);
+    // Bun’s FileHandle accepts the canonical spelling for the UTF-16LE alias.
+    await handle.appendFile(decoded ?? content, encoding === "utf-16le" ? "utf16le" : encoding);
     if (mode & 0o7000) await handle.chmod(mode);
   } finally {
     await handle.close();
@@ -351,7 +353,7 @@ export function appendRegularFileSync(options: AppendRegularFileOptions): void {
     typeof content === "string" ? Buffer.from(content, encoding) : Buffer.from(content);
   if (
     maxFileBytes !== undefined &&
-    Number(preOpenStat?.size ?? 0n) + contentBuffer.byteLength > maxFileBytes
+    appendExceedsCap(Number(preOpenStat?.size ?? 0n), contentBuffer.byteLength, maxFileBytes)
   ) {
     return;
   }
@@ -371,7 +373,7 @@ export function appendRegularFileSync(options: AppendRegularFileOptions): void {
     const identity = inspectOpenedRegularAppend(fd, filePath, preOpenStat);
     if (
       maxFileBytes !== undefined &&
-      Number(identity.size) + contentBuffer.byteLength > maxFileBytes
+      appendExceedsCap(Number(identity.size), contentBuffer.byteLength, maxFileBytes)
     ) {
       return;
     }

@@ -7,10 +7,10 @@ import { createRenameWriter } from "./rename-writer.mjs";
 
 const lossObservers = new Map();
 export function recordNativeLoss(root, phase) {
-  if (phase === "received") {
-    const observer = lossObservers.get(root);
-    if (observer) observer.losses++;
-  }
+  const observer = lossObservers.get(root);
+  if (!observer) return;
+  if (phase === "received") observer.losses++;
+  if (phase === "reconciled") observer.reconciled = true;
 }
 
 // Native-only diagnosis separates transport latency from the bounded guarded
@@ -18,9 +18,11 @@ export function recordNativeLoss(root, phase) {
 export async function runTransitions({ root, watch }, seed, { mode, maxPendingPaths = 2 + seed % 7, nativeOnly = false, passes = nativeOnly && mode === "events" ? 400 : 4 } = {}) {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), "watch-transitions-"));
   const full = name => path.join(temporary, name);
+  const steady = path.join("other", "steady");
+  const recovery = path.join("recovery", "probe");
   const writer = createRenameWriter();
   let canonical, failure;
-  const native = { losses: 0 }, opaqueNames = [];
+  const native = { losses: 0, reconciled: false }, opaqueNames = [];
   const owners = new Set(), events = [], health = [];
   const observed = new Set(), expected = new Map(), cache = new Map();
   let stage = "setup", pending = false, callbackError, owner, checks = 0;
@@ -30,7 +32,8 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     lossObservers.set(canonical, native);
     await fs.mkdir(full("anchor"));
     await fs.mkdir(full("other"));
-    await fs.writeFile(full("other/steady"), "unchanged");
+    await fs.mkdir(full("recovery"));
+    await fs.writeFile(full(steady), "unchanged");
     await fs.writeFile(full("anchor/Caf\u00e9"), "probe");
     const probe = await fs.stat(full("anchor/Caf\u00e9"), { bigint: true });
     for (const [feature, name] of [["caseAlias", "anchor/CAF\u00c9"], ["normalizationAlias", "anchor/Cafe\u0301"]]) {
@@ -68,11 +71,13 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
       return result;
     }
     const sorted = map => [...map].sort(([a], [b]) => a.localeCompare(b));
+    function advance(subscription) {
+      return mode === "poll" || !nativeOnly ? subscription.reconcile() : delay(25);
+    }
     async function checkpoint(label, requiredEvent) {
       stage = label;
       for (let pass = 0; pass < passes; pass++) {
-        if (mode === "poll" || !nativeOnly) await owner.reconcile();
-        else await delay(25);
+        await advance(owner);
         if (callbackError) throw callbackError;
         assert.equal(owner.health().failure, undefined, label);
         if (pending) {
@@ -96,6 +101,8 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
         exclude: entry => excluded(entry.path),
         onHealth: value => { health.push(value); },
         onInvalidate: event => {
+          // The reconciled loss hook runs immediately before the affected callback.
+          native.reconciled = false;
           try {
             if (event.reason === "overflow") {
               const differences = new Set([...cache.keys(), ...expected.keys()].filter(name => cache.get(name) !== expected.get(name))).size;
@@ -117,12 +124,18 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
     await subscribe().ready;
     await checkpoint("missing baseline");
     const unrelated = [];
-    const other = watch(capability, { mode, scopes: [{ path: path.join("other", "steady"), kind: "entry" }], intervalMs: 60_000,
-      onInvalidate: event => { unrelated.push(event); } });
+    let confirmedLosses = 0;
+    const other = watch(capability, { mode, intervalMs: 60_000,
+      scopes: [{ path: steady, kind: "entry" }, { path: recovery, kind: "entry" }],
+      onInvalidate: event => {
+        if (native.reconciled && event.reason === "overflow" && event.changes === undefined) confirmedLosses++;
+        else unrelated.push(event);
+        native.reconciled = false;
+      } });
     owners.add(other); await other.ready;
-    await fs.writeFile(full("other/steady"), "drain setup activity");
-    for (let pass = 0; pass < 8; pass++) { await delay(25); if (mode === "poll") await other.reconcile(); }
-    unrelated.length = 0;
+    const baseline = unrelated.shift();
+    assert.equal(baseline?.reason, "reconcile", "missing second subscription baseline");
+    assert.equal(baseline.changes, undefined);
     const churn = async () => {
       for (let i = 0; i < 12 + seed % 13; i++) {
         const sibling = full(`anchor/sibling-${i}`);
@@ -194,11 +207,43 @@ export async function runTransitions({ root, watch }, seed, { mode, maxPendingPa
       await fs.unlink(bad);
       checks++;
     }
+    // Join the last primary owner before attributing Root-wide loss to the survivor.
+    await owner.close(); owners.delete(owner);
     if (mode === "poll") await other.reconcile();
     await delay(100);
     assert.equal(other.health().failure, undefined, "other subscription failed closed");
     assert.ok(["ready", "reconciling"].includes(other.health().state), "other subscription stopped");
     assert.deepEqual(unrelated, [], "cross-subscription invalidation");
+    stage = "second subscription deletion";
+    const lossesBefore = confirmedLosses;
+    await fs.unlink(full(steady));
+    async function structuralChange(target, since) {
+      for (let pass = 0; pass < passes; pass++) {
+        await advance(other);
+        assert.equal(other.health().failure, undefined, stage);
+        if (unrelated.slice(since).some(event => event.changes?.some(change =>
+          change.path === target && change.type === "structural"))) return true;
+      }
+      return false;
+    }
+    const deleted = await structuralChange(steady, 0);
+    let recoveryStart = Infinity;
+    if (confirmedLosses > lossesBefore) {
+      // A late deletion hint can still describe steady. Only a fresh change
+      // under a previously untouched parent proves delivery after that loss.
+      stage = "second subscription recovery";
+      recoveryStart = unrelated.length;
+      await fs.writeFile(full(recovery), "probe", { flag: "wx" });
+      assert.ok(await structuralChange(recovery, recoveryStart), "second subscription missed recovery");
+    } else {
+      assert.ok(deleted, "second subscription missed deletion");
+    }
+    await other.close(); owners.delete(other);
+    assert.equal(other.health().failure, undefined, stage);
+    assert.ok(unrelated.every((event, index) => event.reason !== "overflow" && event.changes?.length &&
+      event.changes.every(change => change.path === steady || (index >= recoveryStart && change.path === recovery))),
+      "second subscription received unrelated change");
+    checks++;
     assert.equal(health.some(value => value.state === "unavailable"), features.undecodable);
     return { checks, features, maxPendingPaths, invalidations: events.length, overflows: events.filter(event => event.reason === "overflow").length, ...writer.metrics };
   } catch (cause) {
