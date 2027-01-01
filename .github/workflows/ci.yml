@@ -724,6 +724,8 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node and pnpm
         uses: ./.github/actions/setup-node-pnpm
@@ -764,6 +766,30 @@ jobs:
 
       - name: Load and test on glibc 2.28
         run: bash scripts/test-linux-glibc-floor.sh
+
+      - name: Check out exact standalone guest candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: guest-source
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Package and test the detached Linux guest
+        id: qualify_guest
+        working-directory: guest-source
+        env:
+          FS_SAFE_EXPECTED_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          FS_SAFE_ALLOW_LEGACY_GUEST: ${{ github.event_name == 'pull_request' }}
+        run: node ../scripts/qualify-linux-guest.mjs ${{ matrix.target }}
+
+      - name: Upload tested standalone guest candidate
+        if: steps.qualify_guest.outputs.guest == 'qualified'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fs-safe-guest-${{ matrix.target }}-${{ github.event.pull_request.head.sha || github.sha }}-attempt-${{ github.run_attempt }}
+          path: guest-source/artifacts/guest/
+          if-no-files-found: error
 
   native-musl:
     if: github.event_name != 'workflow_dispatch' || !inputs.windows_package_capacity_proof
